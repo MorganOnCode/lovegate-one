@@ -15,10 +15,8 @@ import { createOwnerSigner, readUnreconciled, type Unreconciled, type VaultInfo 
 const ORIGIN = "http://100.116.155.128:5180";
 const ID = "86d47b7932894a3ea6a242368f4df82c4e0bb629616fccc96e63a98dec564374";
 const HASH = "0b15b95efadb18b6ed835f11483d0e7e30ce05684b4670274f0699a246da1d0c";
-// A disposable marker standing in for what a raw error can carry (a file's text, a URL).
-const MARKER = "disposable-marker-91c2";
-// Each vault's identity as a press names it: its name and the output it was created from.
-const idOf = (name: string) => `${name}@${"a".repeat(64)}#0`;
+// The fleet the deployment record names: its network and seed output.
+const FLEET = "preprod:7ebfe491358b8f55175de60b78dd6b7972722623fac658b4ace3dde850610a8b#1";
 const VAULTS: VaultInfo[] = [
   { name: "agent-1", ada: true, id: idOf("agent-1") },
   { name: "agent-3", ada: true, id: idOf("agent-3") },
@@ -73,7 +71,7 @@ async function start(
   const server = createOwnerSigner({
     connection: "preprod via Koios public API",
     origins: [ORIGIN],
-    fleet: () => fleet,
+    fleet: () => FLEET,
     vaults: opts.vaults ?? (() => VAULTS),
     depositVault: "agent-3",
     waiting: (vault) => (opts.waitingFor ?? []).includes(vault),
@@ -118,20 +116,10 @@ async function start(
     server.close();
   };
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  // A press names the fleet shown (this record's unless given; null names
-  // none) and, for a body naming a vault, that vault's identity unless given.
-  const post = (path: string, body?: unknown, origin = ORIGIN, request?: string, shownFleet: string | null = FLEET, shownVault?: string) => {
-    const named = (body as { name?: unknown } | undefined)?.name;
-    const vault = shownVault ?? (typeof named === "string" ? idOf(named) : undefined);
-    return fetch(`${base}${path}`, {
+  const post = (path: string, body?: unknown, origin = ORIGIN, request?: string, fleet: string | null = FLEET) =>
+    fetch(`${base}${path}`, {
       method: "POST",
-      headers: {
-        origin,
-        "content-type": "application/json",
-        ...(request ? { "x-owner-request": request } : {}),
-        ...(shownFleet ? { "x-owner-fleet": shownFleet } : {}),
-        ...(vault ? { "x-owner-vault": vault } : {}),
-      },
+      headers: { origin, "content-type": "application/json", ...(request ? { "x-owner-request": request } : {}), ...(fleet ? { "x-owner-fleet": fleet } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   };
@@ -496,6 +484,17 @@ describe("the owner signer", () => {
     const s = await start();
     const statuses = [(await s.post("/owner/freeze", undefined, "https://example.com")).status, (await s.post("/owner/freeze", undefined, "")).status];
     expect(statuses).toEqual([403, 403]);
+    expect(s.runs).toEqual([]);
+  });
+
+  it("runs nothing for a press made for another fleet than the one it acts on", async () => {
+    // Review finding bind-owner-press-to-displayed-fleet: a page still
+    // showing the fleet a redeploy replaced, or one that names none.
+    const s = await start();
+    const other = "preprod:4d1e2c3b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f00f#0";
+    const answers = [await s.post("/owner/freeze", undefined, ORIGIN, undefined, other), await s.post(`/owner/cosign/${ID}`, undefined, ORIGIN, undefined, null)];
+    expect(answers.map((r) => r.status)).toEqual([409, 409]);
+    expect((await answers[0]!.json()).error).toBe("the page shows another fleet than the one this signer acts on; refresh the page before acting");
     expect(s.runs).toEqual([]);
   });
 

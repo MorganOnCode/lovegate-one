@@ -382,7 +382,9 @@ relayed for this network:
   and only when its `--host` is loopback or `OWNER_CONSOLE_HOST`, which must
   be this machine's own Tailscale address. The page sends owner actions only
   to the signer, and turns them off while the signer is unreachable or acts
-  on another deployment than the page shows.
+  on another deployment than the page shows. Each press names the fleet its
+  control was drawn for, and the signer runs nothing for a press naming
+  another fleet than the one it acts on.
 - Keep the files holding keys outside the console's tree: run the signer, the
   CLI and the agent from a separate copy and point the console at it with
   `CONSOLE_DATA_ROOT`, which it reads the deployment record, the co-sign

@@ -380,16 +380,16 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
       }
       const cmd = ownerCommand(req.method ?? "", path, body, opts.vaults, opts.depositVault, opts.waiting);
       if ("error" in cmd) return json(cmd.status, { error: cmd.error });
-      // A vault's own action also names that exact vault, never only its name.
-      const vaultName = cmd.argv[0] === "deposit" || cmd.argv[0] === "vault-limits" ? cmd.argv[1]! : null;
-      let vaultId: string | null = null;
-      if (vaultName) {
-        try {
-          vaultId = opts.vaults().find((v) => v.name === vaultName)?.id ?? null;
-        } catch {
-          vaultId = null;
-        }
-        if (vaultId === null || req.headers["x-owner-vault"] !== vaultId) return json(409, { error: "the vault this page shows is not the one in this server's record; refresh before acting" });
+      // The page names the fleet its controls were drawn for; a press made
+      // for another fleet than the one this signer acts on now runs nothing.
+      let fleet: string | null = null;
+      try {
+        fleet = opts.fleet();
+      } catch {
+        fleet = null;
+      }
+      if (fleet === null || req.headers["x-owner-fleet"] !== fleet) {
+        return json(409, { error: "the page shows another fleet than the one this signer acts on; refresh the page before acting" });
       }
       if (running) return json(409, { error: `busy: ${running.action}`, job: running.id });
 

@@ -16,6 +16,8 @@ import { ownerActions } from "../src/owner-actions";
 
 const JOB = "9b1d4c07e2a85f36";
 const COSIGN = "c6eddfe0f627fb9961995024a206112d898ac536171acc6e79ea9485d27ab1f9";
+// The fleet the page's deployment record names: its network and seed output.
+const FLEET = "preprod:7ebfe491358b8f55175de60b78dd6b7972722623fac658b4ace3dde850610a8b#1";
 
 /** The browser's site storage, kept between loads of the page and shared by its tabs. */
 function siteStorage() {
@@ -37,10 +39,10 @@ const refused = () => {
   throw new DOMException("The operation is insecure.", "SecurityError");
 };
 
-type Call = { method: string; url: string; requestId?: string; storedAtSend?: string };
+type Call = { method: string; url: string; requestId?: string; fleet?: string; storedAtSend?: string };
 
 /** One load of the page against a server answering `answer`; it records every request and what the page had saved when it went. */
-function page(storage: ReturnType<typeof siteStorage> | (() => never), answer: (c: Call) => Response | Promise<Response>, signer = { ready: true }) {
+function page(storage: ReturnType<typeof siteStorage> | (() => never), answer: (c: Call) => Response | Promise<Response>, signer = { ready: true, fleet: FLEET }) {
   const calls: Call[] = [];
   const said: string[] = [];
   const recoveries: { text: string; ack: boolean; retry: () => void }[] = [];
@@ -51,13 +53,14 @@ function page(storage: ReturnType<typeof siteStorage> | (() => never), answer: (
         method: init?.method ?? "GET",
         url: String(input),
         requestId: (init?.headers as Record<string, string> | undefined)?.["x-owner-request"],
+        fleet: (init?.headers as Record<string, string> | undefined)?.["x-owner-fleet"],
         storedAtSend: typeof storage === "function" ? "" : [...storage.kept.keys()].join(),
       };
       calls.push(c);
       return answer(c);
     },
     storage: typeof storage === "function" ? storage : () => storage,
-    signerReady: () => signer.ready,
+    signerReady: (fleet) => signer.ready && (fleet === undefined || fleet === signer.fleet),
     offReason: () => "Owner actions are off.",
     wait: async () => {},
     ui: {
@@ -81,7 +84,7 @@ describe("an owner press whose answer was lost", () => {
     // answer is lost and the lookup gets no answer either.
     const first = page(storage, () => Promise.reject(new TypeError("Failed to fetch")));
     let released = false;
-    await first.owner.run("/freeze", undefined, () => (released = true));
+    await first.owner.run("/freeze", undefined, () => (released = true), FLEET);
     const [sent] = posts(first.calls);
     expect(sent!.url).toBe("/api/owner/freeze");
     // The press was saved before it went, under the id it went with.
@@ -109,7 +112,7 @@ describe("an owner press whose answer was lost", () => {
   it("stays off after a reload while the server keeps no record of it, until the operator has checked the chain", async () => {
     const storage = siteStorage();
     const first = page(storage, () => Promise.reject(new TypeError("Failed to fetch")));
-    await first.owner.run("/unfreeze", undefined, () => {});
+    await first.owner.run("/unfreeze", undefined, () => {}, FLEET);
     const second = page(storage, () => json(404, { error: "no such request" }));
     await second.owner.resume()!();
     expect(second.owner.ready()).toBe(false);
@@ -131,7 +134,7 @@ describe("an owner job that ends failed", () => {
         : json(200, { id: JOB, action: "cosign", state: "failed", log: [last] }),
     );
     let released = false;
-    await p.owner.run(`/cosign/${COSIGN}`, undefined, () => (released = true));
+    await p.owner.run(`/cosign/${COSIGN}`, undefined, () => (released = true), FLEET);
     return { ...p, storage, released };
   }
 
@@ -143,7 +146,7 @@ describe("an owner job that ends failed", () => {
     expect(p.recoveries.at(-1)!.ack).toBe(true);
     expect(p.storage.kept.size).toBe(1);
     // A second press sends nothing.
-    await p.owner.run("/freeze", undefined, () => {});
+    await p.owner.run("/freeze", undefined, () => {}, FLEET);
     expect(posts(p.calls)).toHaveLength(1);
   });
 
@@ -171,9 +174,9 @@ describe("an owner action checked before it is sent", () => {
     // the chain), and meanwhile a freeze's answer and lookup are lost.
     let checked!: () => void;
     const check = new Promise<void>((r) => (checked = r));
-    const cosign = check.then(() => p.owner.run(`/cosign/${COSIGN}`, undefined, () => {}));
+    const cosign = check.then(() => p.owner.run(`/cosign/${COSIGN}`, undefined, () => {}, FLEET));
     answer = () => Promise.reject(new TypeError("Failed to fetch"));
-    await p.owner.run("/freeze", undefined, () => {});
+    await p.owner.run("/freeze", undefined, () => {}, FLEET);
     checked();
     await cosign;
     expect(posts(p.calls).map((c) => c.url)).toEqual(["/api/owner/freeze"]);
@@ -181,13 +184,25 @@ describe("an owner action checked before it is sent", () => {
   });
 
   it("sends nothing when the signer stopped answering for this deployment during the check", async () => {
-    const signer = { ready: true };
+    const signer = { ready: true, fleet: FLEET };
     const p = page(siteStorage(), () => json(500, {}), signer);
     signer.ready = false;
     let released = false;
-    await p.owner.run(`/cosign/${COSIGN}`, undefined, () => (released = true));
+    await p.owner.run(`/cosign/${COSIGN}`, undefined, () => (released = true), FLEET);
     expect(p.calls).toEqual([]);
     expect(released).toBe(false);
+  });
+
+  it("sends nothing from a control drawn for another fleet than the signer now acts on, and names its fleet when it sends", async () => {
+    // Review finding bind-owner-press-to-displayed-fleet: a refresh read a
+    // signer acting on a redeployed fleet before the old controls were replaced.
+    const signer = { ready: true, fleet: FLEET };
+    const p = page(siteStorage(), () => json(202, { id: JOB, action: "freeze the fleet", state: "done", log: [] }), signer);
+    signer.fleet = "preprod:4d1e2c3b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f00f#0";
+    await p.owner.run("/freeze", undefined, () => {}, FLEET);
+    expect(p.calls).toEqual([]);
+    await p.owner.run("/freeze", undefined, () => {}, signer.fleet);
+    expect(posts(p.calls).map((c) => c.fleet)).toEqual([signer.fleet]);
   });
 });
 
@@ -197,10 +212,10 @@ describe("two tabs of the hosted console", () => {
     // Both tabs open; the first tab's freeze loses its answer and its lookup.
     const first = page(storage, () => Promise.reject(new TypeError("Failed to fetch")));
     const second = page(storage, (c) => (c.method === "POST" ? json(409, { error: "busy: freeze the fleet" }) : json(404, { error: "no such request" })));
-    await first.owner.run("/freeze", undefined, () => {});
+    await first.owner.run("/freeze", undefined, () => {}, FLEET);
     const [saved] = [...storage.kept.keys()];
     // The second tab's press sends nothing: it looks the first tab's press up, read-only.
-    await second.owner.run(`/cosign/${COSIGN}`, undefined, () => {});
+    await second.owner.run(`/cosign/${COSIGN}`, undefined, () => {}, FLEET);
     expect(posts(second.calls)).toEqual([]);
     expect(second.calls.map((c) => c.url)).toEqual([`/api/owner/requests/${saved!.split(":")[1]}`]);
     expect(second.owner.ready()).toBe(false);
@@ -214,7 +229,7 @@ describe("a browser with site storage off", () => {
     const p = page(refused, () => json(202, { id: JOB, state: "running" }));
     expect(p.owner.resume()).toBeNull();
     let released = false;
-    await p.owner.run("/freeze", undefined, () => (released = true));
+    await p.owner.run("/freeze", undefined, () => (released = true), FLEET);
     expect(p.calls).toEqual([]);
     expect(released).toBe(true);
   });
@@ -233,7 +248,7 @@ describe("an owner job that confirmed a step before it failed", () => {
             log: [`fleet frozen (propose): ${COSIGN}`, "failed: refused before signing: the request does not match its transaction or has expired"],
           }),
     );
-    await p.owner.run("/freeze", undefined, () => {});
+    await p.owner.run("/freeze", undefined, () => {}, FLEET);
     expect(p.owner.ready()).toBe(false);
     expect(storage.kept.size).toBe(1);
   });

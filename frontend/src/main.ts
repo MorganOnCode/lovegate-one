@@ -210,7 +210,7 @@ function showRecovery(text: string, retry: () => void, ack: boolean): void {
 const owner = ownerActions({
   fetch: (input, init) => fetch(input, init),
   storage: () => localStorage,
-  signerReady: () => ownerSigner !== null,
+  signerReady: (fleet) => ownerSigner !== null && (fleet === undefined || ownerSigner.fleet === fleet),
   offReason: () => ownerOffReason(),
   ui: {
     say,
@@ -351,13 +351,13 @@ async function agentCard(
     h("h4", {}, "Recent spends"),
     filledLater(reading("the history"), history.then((x) => spendsSection(v, x)), (err) => failedPanel("Recent spends", err)),
   );
-  if (hosted && unit === "lovelace") card.append(limitsForm(v));
+  if (hosted && unit === "lovelace") card.append(limitsForm(d, v));
   if (unit === "lovelace") card.append(dripSection(vault, now, vesting));
   return card;
 }
 
 /** Change an ADA vault's budget per period and co-sign amount through the owner signer. */
-function limitsForm(v: VaultDeployment): HTMLElement {
+function limitsForm(d: DeploymentRecord, v: VaultDeployment): HTMLElement {
   const field = (label: string, name: string, value: bigint) =>
     h("label", {}, `${label} `, h("input", { name, type: "number", min: "0", step: "any", value: String(Number(value) / 1e6), required: "" }), " ADA");
   const form = h(
@@ -374,7 +374,7 @@ function limitsForm(v: VaultDeployment): HTMLElement {
     const data = new FormData(form);
     const button = form.querySelector("button")!;
     button.setAttribute("disabled", "");
-    void owner.run("/limits", { name: v.name, budget: String(data.get("budget")), cosign: String(data.get("cosign")) }, () => button.removeAttribute("disabled"));
+    void owner.run("/limits", { name: v.name, budget: String(data.get("budget")), cosign: String(data.get("cosign")) }, () => button.removeAttribute("disabled"), fleetIdentity(d));
   });
   return form;
 }
@@ -512,7 +512,7 @@ async function fleetPanel(d: DeploymentRecord): Promise<HTMLElement> {
     if (route === "off") return say(ownerOffReason());
     if (route === "server") {
       button.setAttribute("disabled", "");
-      return owner.run(f.frozen ? "/unfreeze" : "/freeze", undefined, () => button.removeAttribute("disabled"));
+      return owner.run(f.frozen ? "/unfreeze" : "/freeze", undefined, () => button.removeAttribute("disabled"), fleetIdentity(d));
     }
     if (!wallet) return say("Connect the owner's wallet first.");
     button.setAttribute("disabled", "");
@@ -603,7 +603,7 @@ function pendingRow(d: DeploymentRecord, file: string, p: PendingCosign, now: nu
         return say(`Not signed: ${problems.join("; ")}`);
       }
       // The server's CLI checks the request again before it signs (cosignAndSubmit).
-      if (route === "server") return await owner.run(`/cosign/${file}`, undefined, release);
+      if (route === "server") return await owner.run(`/cosign/${file}`, undefined, release, fleetIdentity(d));
       if (!wallet) {
         release();
         return say("Connect the owner's wallet first.");

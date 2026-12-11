@@ -33,8 +33,8 @@ export function ownerActions(deps: {
   /** The browser's site storage, read only when an owner action needs it: a browser that refuses it still shows the readings. */
   storage: () => Store;
   ui: OwnerUi;
-  /** Whether the server's signer answers and acts on the deployment this page shows. */
-  signerReady: () => boolean;
+  /** Whether the server's signer answers and acts on the deployment this page shows, and, given one, on that fleet. */
+  signerReady: (fleet?: string | null) => boolean;
   /** Why owner actions are off, for a press while they are. */
   offReason: () => string;
   wait?: (ms: number) => Promise<void>;
@@ -172,13 +172,13 @@ export function ownerActions(deps: {
     }
   }
 
-  async function send(path: string, body: unknown, release: () => void, requestId: string, action: string): Promise<void> {
+  async function send(path: string, body: unknown, release: () => void, requestId: string, action: string, fleet: string): Promise<void> {
     let res: Response;
     let job: OwnerJob;
     try {
       res = await deps.fetch(`/api/owner${path}`, {
         method: "POST",
-        headers: { "content-type": "application/json", "x-owner-request": requestId },
+        headers: { "content-type": "application/json", "x-owner-request": requestId, "x-owner-fleet": fleet },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
       job = await res.json();
@@ -214,11 +214,13 @@ export function ownerActions(deps: {
      * check that came before it: an action that became unresolved, a signer
      * that changed or a job still running sends nothing. The request's id is
      * saved before it is sent; a browser that cannot save it sends nothing.
+     * `fleet` is the fleet the pressed control was drawn for: the signer must
+     * act on it now, here and again on the server before anything runs.
      * `release` gives the pressed control back when nothing was sent and
      * owner actions are still on.
      */
-    async run(path: string, body: unknown, release: () => void): Promise<void> {
-      if (!deps.signerReady() || unresolved) return void ui.say(deps.offReason());
+    async run(path: string, body: unknown, release: () => void, fleet: string | null): Promise<void> {
+      if (fleet === null || !deps.signerReady(fleet) || unresolved) return void ui.say(deps.offReason());
       if (running) {
         ui.say("Another owner action is still running; wait for it.");
         return release();
@@ -240,7 +242,7 @@ export function ownerActions(deps: {
       }
       running = true;
       try {
-        await send(path, body, release, requestId, action);
+        await send(path, body, release, requestId, action, fleet);
       } finally {
         running = false;
       }
