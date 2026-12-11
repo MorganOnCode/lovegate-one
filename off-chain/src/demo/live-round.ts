@@ -164,9 +164,10 @@ export type SettleReads = {
  * - landed: the chain shows it with its scripts passed and exactly the
  *   outputs it was signed with, and at each `watched` address (the float and
  *   the vault) the index lists none of the outputs it spent and every output
- *   the signed transaction made there, or for one the chain says a later
- *   transaction spent, an output of that later transaction, which the chain
- *   shows spending it; balances read now count it;
+ *   the signed transaction made there (none the chain says was spent), or
+ *   for one the chain says a later valid transaction spent, an output that
+ *   later transaction made at the same address, which the chain shows
+ *   spending it; balances read now count it;
  * - lagging: it landed, but an address index is behind it;
  * - failed: the chain shows it with its scripts failed: only its collateral moved;
  * - lapsed: the chain's own time is a margin past its end of validity and it
@@ -196,10 +197,18 @@ export async function settle(u: Unsettled, chain: SettleReads, watched: string[]
     const held = await chain.utxosAt(address);
     if (u.inputs.some((i) => held.includes(i))) return "lagging";
     for (const [index, o] of listed.entries()) {
-      if (o.address !== address || held.includes(`${u.txHash}#${index}`)) continue;
+      if (o.address !== address) continue;
       const spender = o.shown!.spentBy;
-      if (spender === null || !held.some((h) => h.startsWith(`${spender}#`))) return "lagging";
-      if (!(await chain.tx(spender))?.inputs.includes(`${u.txHash}#${index}`)) return "lagging";
+      // An output listed at its address while the chain says it was spent is
+      // two views that disagree: neither balance can be trusted yet.
+      if (held.includes(`${u.txHash}#${index}`)) {
+        if (spender !== null) return "lagging";
+        continue;
+      }
+      if (spender === null) return "lagging";
+      const next = await chain.tx(spender);
+      if (!next?.valid || !next.inputs.includes(`${u.txHash}#${index}`)) return "lagging";
+      if (!next.outputs.some((x) => x.address === address && held.includes(`${spender}#${x.index}`))) return "lagging";
     }
   }
   return "landed";
