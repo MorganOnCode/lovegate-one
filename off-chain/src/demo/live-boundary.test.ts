@@ -86,6 +86,15 @@ describe("the live demo's network gate", () => {
     );
   });
 
+  // A malformed answer's fields are the provider's own text, which must not
+  // reach a journal or the top-up's output (review finding sanitize-float-funding-diagnostics).
+  it("names a malformed genesis field without repeating it", async () => {
+    const malformed = { network_magic: "1 DIAGMARKER-7f3a", system_start: { note: "DIAGMARKER-7f3a" } };
+    const refusal = requirePublicPreprod(connect(demeter), "The signer", answering(malformed));
+    await expect(refusal).rejects.toThrow("serves network magic an unreadable value started at an unreadable value, not preprod");
+    await expect(refusal).rejects.not.toThrow(/DIAGMARKER/);
+  });
+
   it("stops when the API cannot show its chain", async () => {
     const refusing: GenesisReader = async () => {
       throw new Error("its /genesis answered HTTP 403");

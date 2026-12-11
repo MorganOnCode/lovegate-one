@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { keepsReserve, reserveRefill, roundStep } from "./live-round.js";
+import { keepsReserve, reserveRefill, roundStep, signCallKeepingReserve } from "./live-round.js";
 
 // The live demo's float drained while the owner left 9 ADA refill requests
 // unanswered: each expired, the agent kept paying 1 ADA calls, and at
@@ -97,6 +97,29 @@ describe("a call's built payment", () => {
   it("is not signed when its fee is above the bound the gate assumed", () => {
     expect(keepsReserve(ada("6.00"), ADA, ada("1.01"))).toBe(false);
   });
+
+  // The float's outputs the payment is built from, not a balance read earlier.
+  const outputs = (...amounts: string[]) => ({ utxos: amounts.map((a) => ({ value: { lovelace: ada(a) } })) });
+  const payment = (fee: string) => {
+    const signed: string[] = [];
+    return { signed, built: { fee: ada(fee), sign: async () => void signed.push("signed") } };
+  };
+
+  it("is signed when the outputs it is built from keep the reserve after it", async () => {
+    const p = payment("0.17");
+    expect(await signCallKeepingReserve(outputs("3.00", "3.00"), ADA, async () => p.built)).toEqual({ signed: p.built });
+    expect(p.signed).toEqual(["signed"]);
+  });
+
+  it("is refused before signing when those outputs would fall under the reserve", async () => {
+    // 5.00 ADA held when it is built, as in the first live round, though an
+    // earlier read may have said more.
+    const p = payment("0.17");
+    expect(await signCallKeepingReserve(outputs("5.00"), ADA, async () => p.built)).toEqual({ refused: { held: ada("5.00"), fee: ada("0.17") } });
+    const q = payment("1.01");
+    expect(await signCallKeepingReserve(outputs("6.00"), ADA, async () => q.built)).toEqual({ refused: { held: ada("6.00"), fee: ada("1.01") } });
+    expect([...p.signed, ...q.signed]).toEqual([]);
+  });
 });
 
 describe("the refill asked for near the reserve", () => {
@@ -104,7 +127,7 @@ describe("the refill asked for near the reserve", () => {
   // vault on top of the payout (review finding size-reserve-refill-within-current-budget).
   const outflow = async (a: bigint) => a + (a / 100n > ADA ? a / 100n : ADA);
   const at = (over: Partial<Parameters<typeof reserveRefill>[0]>) =>
-    reserveRefill({ cosignAbove: 8n * ADA, float: ada("4.00"), price: ADA, budgetLeft: 30n * ADA, ...over }, outflow);
+    reserveRefill({ cosignAbove: 8n * ADA, price: ADA, budgetLeft: 30n * ADA, ...over }, outflow);
 
   it("is the co-sign amount when the budget left pays it and its fee", async () => {
     expect(await at({})).toBe(8n * ADA);
@@ -120,7 +143,11 @@ describe("the refill asked for near the reserve", () => {
     expect(await at({ cosignAbove: 0n })).toBe(6n * ADA);
   });
 
-  it("is none when the budget left cannot pay what one call needs with its fee", async () => {
-    expect(await at({ budgetLeft: 2n * ADA })).toBe(null);
+  it("is none when the budget left cannot pay the least refill with its fee", async () => {
+    // 3 ADA left would pay a 2 ADA refill and its 1 ADA fee, but the float
+    // pays that refill's network fee too and would still not reach a call.
+    expect(await at({ budgetLeft: 3n * ADA })).toBe(null);
+    expect(await at({ budgetLeft: 6n * ADA })).toBe(null);
+    expect(await at({ budgetLeft: 7n * ADA })).toBe(6n * ADA);
   });
 });

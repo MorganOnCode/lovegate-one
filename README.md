@@ -369,11 +369,15 @@ relayed for this network:
   It keeps 4 ADA in its float for the next refill's own fee: below that plus
   a call's price and its network fee (at most 1 ADA: a plain payment's fee on
   preprod's parameters) it asks for a refill instead of paying, and it signs a
-  call only when the built payment's own fee leaves the 4 ADA. The refill is
-  the co-sign amount, or 6 ADA when that is more, cut to what the budget left
-  pays with its protocol fee. With that fee a co-sign-sized refill is above
-  the co-sign amount, so it waits for the owner too; an unanswered request
-  that expires never leaves the float unable to build its replacement.
+  call only when the float's outputs the payment is built from, less the call
+  and the payment's own fee, keep the 4 ADA. The refill is the co-sign amount,
+  or 6 ADA when that is more, cut to what the budget left pays with its
+  protocol fee; when not even 6 ADA fits, it asks for none and says so. A
+  refill it sends is logged with its hash before it waits for it to land, and
+  one not seen landing is an unknown outcome, never sent again. With the
+  protocol fee a co-sign-sized refill is above the co-sign amount, so it
+  waits for the owner too; an unanswered request that expires never leaves
+  the float unable to build its replacement.
 - `src/demo/fund-float.ts` tops up a float from the owner's test wallet once,
   for a float that can no longer pay a refill's fee: on public preprod only,
   under the units' connection pin, to the float its vault's record names, with

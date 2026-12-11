@@ -111,7 +111,7 @@ const DAY = 86_400_000;
       // and keep its reserve, so the agent asks for a refill instead.
       expect(roundStep({ frozen: false, waiting: false, round: 3, cosignEvery: 6, float: floatAtStart, price: LIVE_ADA })).toBe("refill-reserve");
       const amount = await reserveRefill(
-        { cosignAbove: deployment.cosignAbove, float: floatAtStart, price: LIVE_ADA, budgetLeft: (await client.status()).budgetLeft },
+        { cosignAbove: deployment.cosignAbove, price: LIVE_ADA, budgetLeft: (await client.status()).budgetLeft },
         async (a) => (await client.refillCost(a)).outflow,
       );
       expect(amount).toBe(8n * ADA);

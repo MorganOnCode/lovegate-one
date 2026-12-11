@@ -40,7 +40,9 @@ export async function requirePublicPreprod(env: NodeEnv, who: string, genesisOf:
     throw refuse(`the API at BLOCKFROST_URL could not show its chain: ${(err as Error).message}`);
   }
   if (genesis?.network_magic !== PREPROD_GENESIS.network_magic || genesis?.system_start !== PREPROD_GENESIS.system_start) {
-    throw refuse(`the API at BLOCKFROST_URL serves network magic ${String(genesis?.network_magic)} started at ${String(genesis?.system_start)}, not preprod`);
+    // Only integers are shown: any other field is the provider's own text.
+    const shown = (v: unknown) => (Number.isSafeInteger(v) ? String(v) : "an unreadable value");
+    throw refuse(`the API at BLOCKFROST_URL serves network magic ${shown(genesis?.network_magic)} started at ${shown(genesis?.system_start)}, not preprod`);
   }
 }
 

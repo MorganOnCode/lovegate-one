@@ -30,22 +30,40 @@ export function keepsReserve(float: bigint, price: bigint, fee: bigint): boolean
 }
 
 /**
+ * Build a call's payment from one read of the float's outputs (`payer`, the
+ * snapshot `build` spends) and sign it only when those outputs, less the
+ * price and the built payment's own fee, keep the reserve.
+ */
+export async function signCallKeepingReserve<T extends { fee: bigint | string; sign(): Promise<unknown> }>(
+  payer: { readonly utxos: readonly { readonly value: { readonly lovelace: bigint } }[] },
+  price: bigint,
+  build: () => Promise<T>,
+): Promise<{ signed: T } | { refused: { held: bigint; fee: bigint } }> {
+  const held = payer.utxos.reduce((sum, u) => sum + u.value.lovelace, 0n);
+  const built = await build();
+  const fee = BigInt(built.fee);
+  if (!keepsReserve(held, price, fee)) return { refused: { held, fee } };
+  await built.sign();
+  return { signed: built };
+}
+
+/**
  * The refill to ask for when the float is near its reserve: the co-sign
  * amount, and never less than a call with its fee plus the reserve, so it is
  * positive whatever the co-sign amount (zero included); cut to what the
  * budget left can pay with its protocol fee (`outflowOf`, the vault's quote),
- * as long as the float can then pay a call and keep its reserve. Null when no
- * such refill fits. Whether it needs the owner is the quote's to say.
+ * as long as it is still that least refill. Null when no such refill fits. Whether it needs the owner is the quote's to say.
  */
 export async function reserveRefill(
-  s: { cosignAbove: bigint; float: bigint; price: bigint; budgetLeft: bigint },
+  s: { cosignAbove: bigint; price: bigint; budgetLeft: bigint },
   outflowOf: (amount: bigint) => Promise<bigint>,
 ): Promise<bigint | null> {
   const least = s.price + PAYMENT_FEE_BOUND + FLOAT_FEE_RESERVE;
-  const needed = least - s.float;
   const wanted = s.cosignAbove > least ? s.cosignAbove : least;
   if ((await outflowOf(wanted)) <= s.budgetLeft) return wanted;
   // The fee on the whole budget left is at least the fee on any smaller amount.
   const most = s.budgetLeft - ((await outflowOf(s.budgetLeft)) - s.budgetLeft);
-  return most >= needed && (await outflowOf(most)) <= s.budgetLeft ? most : null;
+  // The float also pays the refill's own network fee, so less than the least
+  // refill could leave it unable to pay a call while spending the last budget.
+  return most >= least && (await outflowOf(most)) <= s.budgetLeft ? most : null;
 }
