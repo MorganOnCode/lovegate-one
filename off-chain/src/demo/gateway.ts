@@ -13,8 +13,10 @@ import {
   checkPayment,
   checkTransaction,
   type Invoice,
+  INVOICE_LIFE_MS,
   invoiceMemo,
   normalInput,
+  ogmiosNetworkMagic,
   readAddress,
   requestDigest,
   TOOL_INFO,
@@ -29,38 +31,48 @@ import {
 // request once it sees, confirmed on chain, a payment of the invoice's price to
 // the gateway's address whose CIP-20 memo names that invoice and that request
 // (see src/tools.ts). It is a local, preprod-only demo: it listens on
-// 127.0.0.1, and its chain provider key stays in this process. It never signs,
+// 127.0.0.1, and its chain provider keys stay in this process. It never signs,
 // so it holds no wallet key.
 //
 //   GATEWAY_ADDRESS    the address payments go to
+//   OGMIOS_URL         the transaction check's evaluator (the .env seam or the
+//                      provider file); without one serving preprod, that tool
+//                      is listed as unavailable
 //   GATEWAY_PORT       default 4403
 //   GATEWAY_PRICE_ADA  price of one call of any tool, default 1
 
 const env = loadEnv(demoEnvFiles());
-if (env.network === "mainnet") throw new Error("The tool gateway is a testnet demo; it does not run on mainnet");
 const provider = createProvider(env.provider);
-const network = await resolveNetwork(env, provider);
+// The resolved connection, not only the label: a local devnet labelled preprod resolves to its own network.
+if ((await resolveNetwork(env, provider)) !== "preprod") throw new Error("The tool gateway runs on preprod only");
 const payTo = (process.env.GATEWAY_ADDRESS ?? "").trim();
 if (!payTo) throw new Error("GATEWAY_ADDRESS is not set");
 if (!payTo.startsWith("addr_test1")) throw new Error("GATEWAY_ADDRESS must be a testnet address");
 const price = BigInt(Math.round(Number(process.env.GATEWAY_PRICE_ADA ?? "1") * 1e6));
 if (price < 1_000_000n) throw new Error("GATEWAY_PRICE_ADA must be at least 1: a smaller output is below the ledger's minimum");
 const port = Number(process.env.GATEWAY_PORT ?? "4403");
-// The trail reads Blockfrost-shaped routes (Blockfrost, Demeter's port, Yaci Store).
+// The trail reads Blockfrost-shaped routes (Blockfrost, Demeter's port).
 const trailServed = env.provider.kind !== "koios";
+// 1 is preprod's network magic. The URL may carry a key: it is never printed.
+const ogmiosUrl = (process.env.OGMIOS_URL ?? "").trim();
+const checkServed = ogmiosUrl !== "" && (await ogmiosNetworkMagic(ogmiosUrl).catch(() => 0)) === 1;
 
 // Open invoices and served payments, kept across restarts, so a payment made
 // before a restart can still be claimed and cannot be claimed twice.
 const STATE_FILE = ".gateway-state.json";
 type State = { invoices: Record<string, Invoice>; used: Record<string, string> };
-const state: State = existsSync(STATE_FILE) ? (JSON.parse(readFileSync(STATE_FILE, "utf-8")) as State) : { invoices: {}, used: {} };
-const INVOICE_LIFE_MS = 24 * 3600_000;
-function save(): void {
+let state: State = existsSync(STATE_FILE) ? (JSON.parse(readFileSync(STATE_FILE, "utf-8")) as State) : { invoices: {}, used: {} };
+/** Write `next` (expired invoices dropped) and only then make it the gateway's state; a failed write changes nothing. */
+function commit(next: State): void {
   const now = Date.now();
-  for (const [id, inv] of Object.entries(state.invoices)) if (now - inv.createdAt > INVOICE_LIFE_MS) delete state.invoices[id];
-  writeFileSync(`${STATE_FILE}.tmp`, JSON.stringify(state, null, 1), { mode: 0o600 });
+  const invoices = Object.fromEntries(Object.entries(next.invoices).filter(([, inv]) => now <= inv.createdAt + INVOICE_LIFE_MS));
+  const kept = { invoices, used: next.used };
+  writeFileSync(`${STATE_FILE}.tmp`, JSON.stringify(kept, null, 1), { mode: 0o600 });
   renameSync(`${STATE_FILE}.tmp`, STATE_FILE);
+  state = kept;
 }
+
+const served = (tool: ToolName) => (tool === "trail" ? trailServed : tool === "tx-check" ? checkServed : true);
 
 function catalog(): CatalogEntry[] {
   return TOOL_NAMES.map((name) => ({
@@ -71,7 +83,7 @@ function catalog(): CatalogEntry[] {
     unit: "lovelace",
     payTo,
     network: env.network,
-    available: name !== "trail" || trailServed,
+    available: served(name),
   }));
 }
 
@@ -108,7 +120,7 @@ function inputOf(tool: ToolName, url: URL, body: string): ToolInput | string {
 async function run(tool: ToolName, input: ToolInput): Promise<unknown> {
   if (tool === "trail") return addressTrail(provider, input.address!, input.limit!);
   if (tool === "read") return readAddress(provider, input.address!);
-  return checkTransaction(provider, network, input.tx!);
+  return checkTransaction(provider, ogmiosUrl, input.tx!);
 }
 
 async function bodyOf(req: IncomingMessage): Promise<string> {
@@ -120,20 +132,18 @@ async function bodyOf(req: IncomingMessage): Promise<string> {
   return text;
 }
 
-// Payments being checked now, so one payment cannot serve two requests at once.
+// Payments and invoices being checked now, so neither can serve two requests at once.
 const inFlight = new Set<string>();
 
-createServer(async (req, res) => {
-  const json = (status: number, body: unknown) => {
-    res.writeHead(status, { "content-type": "application/json" });
-    res.end(JSON.stringify(body, (_k, v) => (typeof v === "bigint" ? v.toString() : v)));
-  };
+type Json = (status: number, body: unknown) => void;
+
+async function handle(req: IncomingMessage, json: Json): Promise<void> {
   const url = new URL(req.url ?? "/", "http://localhost");
   if (url.pathname === "/tools" && req.method === "GET") return json(200, { gateway: "devex-hackathon tool gateway", network: env.network, tools: catalog() });
   const tool = TOOL_NAMES.find((t) => url.pathname === `/tools/${t}`);
   if (!tool) return json(404, { error: "no such tool; GET /tools lists them" });
   if (req.method !== TOOL_INFO[tool].method) return json(405, { error: `use ${TOOL_INFO[tool].method} for ${tool}` });
-  if (tool === "trail" && !trailServed) return json(503, { error: "this gateway's chain provider cannot serve the trail; nothing to pay" });
+  if (!served(tool)) return json(503, { error: `this gateway cannot serve ${tool} with its chain connection; nothing to pay` });
   let body = "";
   try {
     body = req.method === "POST" ? await bodyOf(req) : "";
@@ -148,8 +158,7 @@ createServer(async (req, res) => {
     const id = randomBytes(16).toString("hex");
     const request = requestDigest(tool, input);
     const invoice: Invoice = { id, tool, request, price: price.toString(), unit: "lovelace", payTo, network: env.network, createdAt: Date.now(), memo: invoiceMemo(id, tool, request) };
-    state.invoices[id] = invoice;
-    save();
+    commit({ invoices: { ...state.invoices, [id]: invoice }, used: state.used });
     const { id: _id, ...rest } = invoice;
     return json(402, {
       invoice: id,
@@ -176,23 +185,43 @@ createServer(async (req, res) => {
       input,
       invoices: new Map(Object.entries(state.invoices)),
       used: new Set(Object.keys(state.used)),
+      now: Date.now(),
     });
     if (!verdict.ok) return json(402, { error: verdict.reason });
-    let result: unknown;
+    const invoiceId = verdict.invoice.id;
+    if (inFlight.has(invoiceId)) return json(409, { error: "another payment for this invoice is being checked" });
+    inFlight.add(invoiceId);
     try {
-      result = await run(tool, input);
-    } catch (e) {
-      // The payment stays unused: the same request with the same payment can try again.
-      return json(502, { error: `the tool failed: ${failureText(e)}`, retry: "send the same request with the same x-payment-tx" });
+      let result: unknown;
+      try {
+        result = await run(tool, input);
+      } catch (e) {
+        // The payment stays unused: the same request with the same payment can try again.
+        return json(502, { error: `the tool failed: ${failureText(e)}`, retry: "send the same request with the same x-payment-tx" });
+      }
+      const { [invoiceId]: _served, ...open } = state.invoices;
+      commit({ invoices: open, used: { ...state.used, [proof]: invoiceId } });
+      console.log(`${new Date().toISOString()} served ${tool} for ${proof} (invoice ${invoiceId})`);
+      json(200, { tool, result, receipt: { paymentTx: proof, invoice: invoiceId, request: verdict.invoice.request, price: verdict.invoice.price } });
+    } finally {
+      inFlight.delete(invoiceId);
     }
-    state.used[proof] = verdict.invoice.id;
-    delete state.invoices[verdict.invoice.id];
-    save();
-    console.log(`${new Date().toISOString()} served ${tool} for ${proof} (invoice ${verdict.invoice.id})`);
-    json(200, { tool, result, receipt: { paymentTx: proof, invoice: verdict.invoice.id, request: verdict.invoice.request, price: verdict.invoice.price } });
   } finally {
     inFlight.delete(proof);
   }
+}
+
+createServer((req, res) => {
+  const json: Json = (status, body) => {
+    res.writeHead(status, { "content-type": "application/json" });
+    res.end(JSON.stringify(body, (_k, v) => (typeof v === "bigint" ? v.toString() : v)));
+  };
+  handle(req, json).catch((e) => {
+    // A bad request or a failed state write ends this request only; a payment it did not record stays claimable.
+    console.error(`${new Date().toISOString()} request failed: ${failureText(e)}`);
+    if (!res.headersSent) json(500, { error: "the gateway failed on this request; a payment it was checking stays unused, so the same request can try again" });
+    else res.end();
+  });
 }).listen(port, "127.0.0.1", () => {
   console.log(`Tool gateway on http://localhost:${port}/tools (${env.network}), ${Number(price) / 1e6} ADA a call to ${payTo}`);
 });

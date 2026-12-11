@@ -32,7 +32,9 @@ import { Vault } from "../vault.js";
 
 const args = process.argv.slice(2);
 const paidAt = args.indexOf("--paid");
-const paymentTx = paidAt >= 0 ? args.splice(paidAt, 2)[1] : undefined;
+const paymentTx = paidAt >= 0 ? (args.splice(paidAt, 2)[1] ?? "") : undefined;
+// A request to claim a payment already made must never start a new one.
+if (paymentTx !== undefined && !/^[0-9a-f]{64}$/.test(paymentTx)) throw new Error("--paid needs the payment's transaction hash; nothing was paid");
 const [name, tool, arg, limitArg] = args;
 if (!name || !tool) throw new Error("usage: rent <vault-name> list | trail <address> [limit] | read <address> | tx-check <cbor file>");
 const gatewayUrl = (process.env.GATEWAY_URL ?? "http://127.0.0.1:4403").trim();

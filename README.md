@@ -629,9 +629,9 @@ catalog; each tool costs 1 ADA a call:
 
 | Tool | Route | What it answers |
 |------|-------|-----------------|
-| Spending trail | `GET /tools/trail?address=…&limit=20` | Every payment out of an address in its latest transactions, as CSV and JSON |
+| Spending trail | `GET /tools/trail?address=…&limit=20` | Every payment out of an address in its latest transactions, as CSV and JSON; a transaction that also spends other addresses counts net, and one whose scripts failed counts only its collateral |
 | Chain read | `GET /tools/read?address=…` | An address's UTxOs, its ADA and other assets, with no API key of the caller's own |
-| Transaction check | `POST /tools/tx-check` with `{"tx": "<CBOR hex>"}` | Whether an unsigned transaction's scripts accept it, and for each that refuses it, the script's hash, the redeemer and its message |
+| Transaction check | `POST /tools/tx-check` with `{"tx": "<CBOR hex>"}` | Whether an unsigned transaction's scripts accept it, and for each that refuses it, the script's hash, the redeemer and its message; evaluated by the node behind `OGMIOS_URL`, and listed as unavailable without one serving preprod |
 
 A paid route answers 402 with an invoice made for that tool and that request
 (a Blake2b digest of the tool name and its input). The agent pays the price to
@@ -640,9 +640,11 @@ the gateway's address in a transaction whose CIP-20 message (metadata label
 with the payment's hash in `x-payment-tx`. The gateway waits for the payment
 in a block, reads its bytes, and serves the request only if the memo names an
 open invoice of that tool and that request and the transaction pays at least
-the price to its address. Each payment and each invoice serves once; a payment
-for one request cannot buy another. If the tool fails after a good payment,
-the same request with the same payment can try again.
+the price to its address. The memo is read only when its hash matches the one
+the transaction body commits to. Each payment and each invoice serves once,
+and an invoice can be claimed for 24 hours; a payment for one request cannot
+buy another. If the tool fails after a good payment, or the gateway cannot
+check the payment, the same request with the same payment can try again.
 
 ```bash
 cd off-chain
@@ -657,8 +659,11 @@ just rent agent-1 tx-check refill.cbor   # which script refuses it, and why
 With `GATEWAY_ADDRESS` set, the MCP server adds `tools_list` (the catalog) and
 `tool_rent` (rent one call; the payment goes through the same path as
 `vault_pay`, so every vault limit applies). The agent pays only an invoice
-addressed to `GATEWAY_ADDRESS`, made for the request it sent, and priced at
-most `TOOL_MAX_PRICE_ADA` (default 2). The gateway gets no wallet key; its
+addressed to `GATEWAY_ADDRESS`, in lovelace on preprod, made for the request
+it sent, and priced at most `TOOL_MAX_PRICE_ADA` (default 2); a vault budgeted
+in a token rents nothing. Once a payment is sent, every answer carries its
+hash, and `paymentTx` (`--paid` in the terminal) claims it again without
+paying. The gateway gets no wallet key; its
 chain provider key stays in its own process.
 
 ## Tests
@@ -751,8 +756,8 @@ Known limits of the demo tooling, none of which the chain relies on:
   the request), but it too listens on 127.0.0.1 only and runs on test
   networks only: a public gateway would resell its chain provider's access.
 - The tool gateway's invoices are its own record (`.gateway-state.json`):
-  an unpaid invoice lapses after 24 hours, and a payment made for it after
-  that is not served. Anyone who sees a payment on chain before it is claimed
+  an invoice lapses 24 hours after the gateway made it, and a payment for it
+  claimed after that is not served. Anyone who sees a payment on chain before it is claimed
   can claim it with the same request, which is a request the payer asked for
   and paid for anyway.
 - The demo script checks that the server on its port quotes the configured

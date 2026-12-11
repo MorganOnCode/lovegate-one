@@ -5,7 +5,9 @@ import { DEFAULT_PROTOCOL_PARAMETERS, metadata, output, TxBuilder } from "@meshs
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import type { AgentClient } from "./agent.js";
-import { checkPayment, type Invoice, invoiceMemo, requestDigest, rentTool, type ToolInput, type ToolName } from "./tools.js";
+import { core } from "@meshsdk/core";
+
+import { checkPayment, type Invoice, INVOICE_LIFE_MS, invoiceMemo, requestDigest, rentTool, type ToolInput, type ToolName } from "./tools.js";
 
 // The approved tool gateway plan: "A payment is tied to the tool and request
 // it was made for". A payment serves only the invoice its memo names, for that
@@ -23,10 +25,12 @@ const FLOAT_UTXO = {
 };
 const INVOICE_ID = "5f0c2d6e1a9b4c3d8e7f60718293a4b5";
 const PRICE = "1000000";
+const CREATED = 1_796_995_000_000;
+const NOW = CREATED + 60_000;
 
 function invoiceFor(tool: ToolName, input: ToolInput, id = INVOICE_ID): Invoice {
   const request = requestDigest(tool, input);
-  return { id, tool, request, price: PRICE, unit: "lovelace", payTo: GATEWAY, network: "preprod", createdAt: 1_796_995_000_000, memo: invoiceMemo(id, tool, request) };
+  return { id, tool, request, price: PRICE, unit: "lovelace", payTo: GATEWAY, network: "preprod", createdAt: CREATED, memo: invoiceMemo(id, tool, request) };
 }
 
 /** A payment built by the same builder and parts the agent's pay path uses. */
@@ -46,46 +50,78 @@ describe("checkPayment", () => {
   it("serves the request its invoice was made for", async () => {
     const inv = invoiceFor("trail", trail);
     const tx = await payment(PRICE, inv.memo);
-    const verdict = checkPayment({ ...tx, tool: "trail", input: trail, invoices: new Map([[inv.id, inv]]), used: new Set() });
+    const verdict = checkPayment({ ...tx, tool: "trail", input: trail, invoices: new Map([[inv.id, inv]]), used: new Set(), now: NOW });
     expect(verdict).toMatchObject({ ok: true, paid: 1_000_000n });
   });
 
   it("refuses the payment for another request of the same tool", async () => {
     const inv = invoiceFor("trail", trail);
     const tx = await payment(PRICE, inv.memo);
-    const verdict = checkPayment({ ...tx, tool: "trail", input: { address: ADDRESS, limit: 5 }, invoices: new Map([[inv.id, inv]]), used: new Set() });
+    const verdict = checkPayment({ ...tx, tool: "trail", input: { address: ADDRESS, limit: 5 }, invoices: new Map([[inv.id, inv]]), used: new Set(), now: NOW });
     expect(verdict).toEqual({ ok: false, reason: "the payment's invoice is for another request" });
   });
 
   it("refuses the payment for another tool", async () => {
     const inv = invoiceFor("trail", trail);
     const tx = await payment(PRICE, inv.memo);
-    const verdict = checkPayment({ ...tx, tool: "read", input: { address: ADDRESS }, invoices: new Map([[inv.id, inv]]), used: new Set() });
+    const verdict = checkPayment({ ...tx, tool: "read", input: { address: ADDRESS }, invoices: new Map([[inv.id, inv]]), used: new Set(), now: NOW });
     expect(verdict).toEqual({ ok: false, reason: "the payment's invoice is for the trail tool, not read" });
   });
 
   it("refuses a payment already served, and an invoice already served", async () => {
     const inv = invoiceFor("trail", trail);
     const tx = await payment(PRICE, inv.memo);
-    expect(checkPayment({ ...tx, tool: "trail", input: trail, invoices: new Map([[inv.id, inv]]), used: new Set([tx.txHash]) })).toEqual({
+    expect(checkPayment({ ...tx, tool: "trail", input: trail, invoices: new Map([[inv.id, inv]]), used: new Set([tx.txHash]), now: NOW })).toEqual({
       ok: false,
       reason: "payment already used",
     });
-    expect(checkPayment({ ...tx, tool: "trail", input: trail, invoices: new Map(), used: new Set() })).toEqual({
+    expect(checkPayment({ ...tx, tool: "trail", input: trail, invoices: new Map(), used: new Set(), now: NOW })).toEqual({
       ok: false,
       reason: "the payment's invoice is unknown or already served",
     });
   });
 
+  it("refuses a claim after the invoice's life", async () => {
+    const inv = invoiceFor("trail", trail);
+    const tx = await payment(PRICE, inv.memo);
+    const late = CREATED + INVOICE_LIFE_MS + 1;
+    expect(checkPayment({ ...tx, tool: "trail", input: trail, invoices: new Map([[inv.id, inv]]), used: new Set(), now: late })).toEqual({
+      ok: false,
+      reason: "the payment's invoice has expired",
+    });
+  });
+
+  it("refuses a memo swapped in outside the hashed body", async () => {
+    // The transaction hash covers the body, which commits to the metadata's hash: a provider
+    // serving the paid transaction with another invoice's memo keeps the hash but breaks that commitment.
+    const paidFor = invoiceFor("trail", trail);
+    const other = invoiceFor("trail", { address: ADDRESS, limit: 5 }, "0123456789abcdef0123456789abcdef");
+    const tx = await payment(PRICE, paidFor.memo);
+    const swapped = core.deserializeTx((await payment(PRICE, other.memo)).txCbor);
+    const forged = core.deserializeTx(tx.txCbor);
+    forged.setAuxiliaryData(swapped.auxiliaryData()!);
+    expect(forged.getId()).toBe(tx.txHash);
+    const verdict = checkPayment({
+      txHash: tx.txHash,
+      txCbor: forged.toCbor(),
+      tool: "trail",
+      input: { address: ADDRESS, limit: 5 },
+      invoices: new Map([[other.id, other]]),
+      used: new Set(),
+      now: NOW,
+    });
+    expect(verdict).toEqual({ ok: false, reason: "the payment carries no tool-rent memo naming an invoice" });
+  });
+
   it("refuses a payment without a memo, and one below the price", async () => {
     const inv = invoiceFor("trail", trail);
     const bare = await payment(PRICE);
-    expect(checkPayment({ ...bare, tool: "trail", input: trail, invoices: new Map([[inv.id, inv]]), used: new Set() })).toEqual({
+    expect(checkPayment({ ...bare, tool: "trail", input: trail, invoices: new Map([[inv.id, inv]]), used: new Set(), now: NOW })).toEqual({
       ok: false,
       reason: "the payment carries no tool-rent memo naming an invoice",
     });
     const short = await payment("999999", inv.memo);
-    expect(checkPayment({ ...short, tool: "trail", input: trail, invoices: new Map([[inv.id, inv]]), used: new Set() })).toEqual({
+    expect(checkPayment({ ...short, tool: "trail", input: trail, invoices: new Map([[inv.id, inv]]), used: new Set(), now: NOW })).toEqual({
       ok: false,
       reason: "the payment sends 999999 lovelace to the gateway; the invoice asks 1000000",
     });
@@ -93,14 +129,17 @@ describe("checkPayment", () => {
 });
 
 describe("rentTool before paying", () => {
-  // A gateway answering every request with one fixed 402 invoice.
+  // A gateway answering every request with one fixed 402 invoice, or a claim with a fixed 200.
   let invoiceBody: Record<string, unknown> = {};
+  // What a claim (a request with x-payment-tx) is answered with, as 200.
+  let claimBody: Record<string, unknown> | undefined;
   let server: Server;
   let url = "";
   beforeAll(async () => {
-    server = createServer((_req, res) => {
-      res.writeHead(402, { "content-type": "application/json" });
-      res.end(JSON.stringify(invoiceBody));
+    server = createServer((req, res) => {
+      const claiming = req.headers["x-payment-tx"] !== undefined && claimBody !== undefined;
+      res.writeHead(claiming ? 200 : 402, { "content-type": "application/json" });
+      res.end(JSON.stringify(claiming ? claimBody : invoiceBody));
     });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
     url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -108,7 +147,11 @@ describe("rentTool before paying", () => {
   afterAll(() => server.close());
 
   const pays: string[] = [];
-  const client = { pay: async (to: string) => (pays.push(to), Promise.reject(new Error("paid"))) } as unknown as AgentClient;
+  const vaultOf = (budget: { policyId: string; assetName: string }) => ({ input: { network: "preprod" }, deployment: { budget } });
+  const client = {
+    vault: vaultOf({ policyId: "", assetName: "" }),
+    pay: async (to: string) => (pays.push(to), Promise.reject(new Error("paid"))),
+  } as unknown as AgentClient;
   const opts = { payTo: GATEWAY, network: "preprod", maxPrice: 2_000_000n, wait: async () => {}, confirmed: async () => {} };
   const asInvoice = (inv: Invoice, over: Record<string, unknown> = {}) => {
     const { id, ...rest } = inv;
@@ -133,6 +176,32 @@ describe("rentTool before paying", () => {
       reason: "the invoice is for another request than the one asked",
     });
     expect(pays).toEqual([]);
+  });
+
+  it("pays nothing from a token vault, off preprod, or for an empty claim hash", async () => {
+    invoiceBody = asInvoice(invoiceFor("read", { address: ADDRESS }));
+    // A preprod vault budgeted in a token: the pay path would send the token, not the lovelace priced.
+    const tokenClient = { ...client, vault: vaultOf({ policyId: "ea1760a0cc1b9b5660b51be5926b70204d3a89ad998a5dd4363eab49", assetName: "7661756c74" }) } as unknown as AgentClient;
+    expect(await rentTool(tokenClient, { ...opts, gatewayUrl: url }, "read", { address: ADDRESS })).toMatchObject({ status: "refused" });
+    expect(await rentTool(client, { ...opts, network: "preview", gatewayUrl: url }, "read", { address: ADDRESS })).toEqual({
+      status: "refused",
+      reason: "tools are rented on preprod only",
+    });
+    expect(await rentTool(client, { ...opts, gatewayUrl: url }, "read", { address: ADDRESS }, "")).toEqual({
+      status: "refused",
+      reason: "paymentTx must be a transaction hash; nothing was paid",
+    });
+    expect(pays).toEqual([]);
+  });
+
+  it("keeps its own payment hash when the gateway's answer names another", async () => {
+    const mine = "a7d8613dba06d33c99302fe0cf8fb5947d790d7ad9bd5ab4594993e35eee5e18";
+    const inv = invoiceFor("read", { address: ADDRESS });
+    const saved = invoiceBody;
+    claimBody = { tool: "read", result: {}, receipt: { paymentTx: "da367509417e78512c99d5c1e5a02eabf05e4873161dc740a976dc0d0e69735a", invoice: inv.id, request: inv.request, price: PRICE } };
+    expect(await rentTool(client, { ...opts, gatewayUrl: url }, "read", { address: ADDRESS }, mine)).toMatchObject({ status: "paid-not-served", paymentTx: mine });
+    claimBody = undefined;
+    invoiceBody = saved;
   });
 
   it("goes on to pay an invoice within the cap at the configured address", async () => {

@@ -1,7 +1,8 @@
-import { core, type IFetcher, type MetadataValueInput, type NetworkInput, ScriptEvaluationError, type UTxO } from "@meshsdk/core";
+import { core, type IFetcher, type MetadataValueInput, type UTxO } from "@meshsdk/core";
 
 import type { AgentClient, PayResult } from "./agent.js";
-import { readAddressUTxOs } from "./providers.js";
+import { httpStatusOf, readAddressUTxOs } from "./providers.js";
+import { unitOf } from "./vault.js";
 
 // The tool gateway's shared part: the tools an agent can rent, the invoice a
 // paid route answers with (HTTP 402), the memo that ties a payment to that
@@ -58,6 +59,9 @@ export const TOOL_INFO: Record<ToolName, { title: string; purpose: string; metho
   },
 };
 
+/** How long an invoice can be paid and claimed, from when the gateway made it. */
+export const INVOICE_LIFE_MS = 24 * 3600_000;
+
 /** CIP-20 transaction message label. */
 export const MEMO_LABEL = 674;
 const MEMO_HEAD = "devex-hackathon tool rent";
@@ -95,9 +99,18 @@ export function invoiceMemo(id: string, tool: ToolName, request: string): Invoic
   return { label: MEMO_LABEL, value: { msg: [MEMO_HEAD, `tool ${tool} invoice ${id}`, request] } };
 }
 
-/** The tool, invoice id and request digest a transaction's CIP-20 message names, or undefined. */
+/**
+ * The tool, invoice id and request digest a transaction's CIP-20 message
+ * names, or undefined. The metadata sits outside the body that the
+ * transaction hash covers, so it is read only when its hash matches the one
+ * the body commits to.
+ */
 export function readMemo(txCbor: string): { tool: string; invoice: string; request: string } | undefined {
-  const meta = core.deserializeTx(txCbor).auxiliaryData()?.metadata()?.metadata()?.get(BigInt(MEMO_LABEL));
+  const tx = core.deserializeTx(txCbor);
+  const aux = tx.auxiliaryData();
+  const committed = tx.body().auxiliaryDataHash();
+  if (!aux || !committed || core.blake2b.hash(aux.toCbor(), 32) !== String(committed)) return undefined;
+  const meta = aux.metadata()?.metadata()?.get(BigInt(MEMO_LABEL));
   if (!meta) return undefined;
   const value = core.fromCardanoMetadatum(meta) as unknown;
   const msg = value instanceof Map ? value.get("msg") : undefined;
@@ -112,7 +125,8 @@ export type PaymentVerdict = { ok: true; invoice: Invoice; paid: bigint } | { ok
 /**
  * Whether a confirmed transaction pays for this request. `txCbor` must be the
  * transaction's own bytes, already checked to hash to `txHash`. `invoices`
- * holds the open (unserved) invoices; `used` the payments already served.
+ * holds the open (unserved) invoices; `used` the payments already served;
+ * `now` is POSIX ms, against which an invoice past INVOICE_LIFE_MS is refused.
  */
 export function checkPayment(args: {
   txHash: string;
@@ -121,18 +135,21 @@ export function checkPayment(args: {
   input: ToolInput;
   invoices: ReadonlyMap<string, Invoice>;
   used: ReadonlySet<string>;
+  now: number;
 }): PaymentVerdict {
-  const { txHash, txCbor, tool, input, invoices, used } = args;
+  const { txHash, txCbor, tool, input, invoices, used, now } = args;
   if (used.has(txHash)) return { ok: false, reason: "payment already used" };
   const memo = readMemo(txCbor);
   if (!memo) return { ok: false, reason: "the payment carries no tool-rent memo naming an invoice" };
   const invoice = invoices.get(memo.invoice);
   if (!invoice) return { ok: false, reason: "the payment's invoice is unknown or already served" };
+  if (now > invoice.createdAt + INVOICE_LIFE_MS) return { ok: false, reason: "the payment's invoice has expired" };
   if (invoice.tool !== tool || memo.tool !== tool) return { ok: false, reason: `the payment's invoice is for the ${invoice.tool} tool, not ${tool}` };
   const request = requestDigest(tool, input);
   if (invoice.request !== request || memo.request !== request) return { ok: false, reason: "the payment's invoice is for another request" };
   const tx = core.deserializeTx(txCbor);
-  // A transaction whose scripts failed pays only its collateral.
+  // A transaction whose scripts failed pays only its collateral. This flag is
+  // outside the hashed body: it is the chain provider's report of the block.
   if (!tx.isValid()) return { ok: false, reason: "the payment transaction failed phase-2 validation" };
   const paid = tx
     .body()
@@ -179,9 +196,11 @@ export async function readAddress(provider: IFetcher, address: string) {
  * that also spends other addresses' outputs (a vault refill the float pays
  * the network fee of, say), where outputs cannot be told apart by payer; the
  * row is what left this address net of what came back, with `to` empty, and
- * there is no row when nothing left net.
+ * there is no row when nothing left net. "collateral": a transaction whose
+ * scripts failed, where only collateral moved; the row is what this address
+ * lost to it.
  */
-export type TrailPayment = { time?: string; txHash: string; kind: "payment" | "net"; to: string; lovelace: string; assets: Record<string, string> };
+export type TrailPayment = { time?: string; txHash: string; kind: "payment" | "net" | "collateral"; to: string; lovelace: string; assets: Record<string, string> };
 
 type BlockfrostTxRef = { tx_hash: string; block_time?: number };
 type BlockfrostTxUtxos = {
@@ -194,34 +213,49 @@ type BlockfrostTxUtxos = {
  * Spending trail: in the address's latest `limit` transactions that spend
  * from it, each output to another address (see TrailPayment for a
  * transaction that also spends other addresses). Change back to the address
- * is not a payment. Reads a Blockfrost-shaped provider (Blockfrost, Demeter's
+ * is not a payment. A transaction whose scripts failed moved only its
+ * collateral, so for it only the collateral inputs and the collateral return
+ * count. Reads a Blockfrost-shaped provider (Blockfrost, Demeter's
  * Blockfrost-compatible port, Yaci Store).
  */
 export async function addressTrail(provider: IFetcher, address: string, limit: number) {
-  const refs = (await provider.get(`addresses/${address}/transactions?count=${limit}&page=1&order=desc`)) as BlockfrostTxRef[];
+  let refs: BlockfrostTxRef[];
+  try {
+    refs = (await provider.get(`addresses/${address}/transactions?count=${limit}&page=1&order=desc`)) as BlockfrostTxRef[];
+  } catch (e) {
+    // Blockfrost answers 404 for an address that has never been used.
+    if (httpStatusOf(e) !== 404) throw e;
+    refs = [];
+  }
   if (!Array.isArray(refs)) throw new Error("The chain provider's answer was not a transaction list");
   const payments: TrailPayment[] = [];
   let spent = 0;
   for (const ref of refs) {
+    const info = (await provider.get(`txs/${ref.tx_hash}`)) as { hash?: string; valid_contract?: boolean };
     const tx = (await provider.get(`txs/${ref.tx_hash}/utxos`)) as BlockfrostTxUtxos;
-    if (tx?.hash !== ref.tx_hash) throw new Error(`The chain provider answered for another transaction than ${ref.tx_hash}`);
-    const from = tx.inputs.filter((i) => i.address === address && !i.collateral && !i.reference);
+    if (info?.hash !== ref.tx_hash || tx?.hash !== ref.tx_hash) throw new Error(`The chain provider answered for another transaction than ${ref.tx_hash}`);
+    if (typeof info.valid_contract !== "boolean") throw new Error(`The chain provider did not say whether ${ref.tx_hash} settled`);
+    const valid = info.valid_contract;
+    const inputs = tx.inputs.filter((i) => !i.reference && Boolean(i.collateral) !== valid);
+    const outputs = tx.outputs.filter((o) => Boolean(o.collateral) !== valid);
+    const from = inputs.filter((i) => i.address === address);
     if (from.length === 0) continue;
     spent++;
     const time = ref.block_time ? new Date(ref.block_time * 1000).toISOString() : undefined;
-    const spending = tx.inputs.filter((i) => !i.collateral && !i.reference);
-    if (spending.some((i) => i.address !== address)) {
+    if (!valid || inputs.some((i) => i.address !== address)) {
       const net = totals(from.flatMap((i) => i.amount));
-      for (const [unit, q] of totals(tx.outputs.filter((o) => o.address === address && !o.collateral).flatMap((o) => o.amount))) {
+      for (const [unit, q] of totals(outputs.filter((o) => o.address === address).flatMap((o) => o.amount))) {
         net.set(unit, (net.get(unit) ?? 0n) - q);
       }
       // Only what left net is a payment: a refill the float pays the fee of brings more in than it sends.
       const out = new Map([...net].filter(([, q]) => q > 0n));
-      if (out.size > 0) payments.push({ time, txHash: tx.hash, kind: "net", to: "", lovelace: (out.get("lovelace") ?? 0n).toString(), assets: assetsOf(out) });
+      if (out.size > 0) {
+        payments.push({ time, txHash: tx.hash, kind: valid ? "net" : "collateral", to: "", lovelace: (out.get("lovelace") ?? 0n).toString(), assets: assetsOf(out) });
+      }
       continue;
     }
     const byRecipient = new Map<string, Amount[]>();
-    for (const o of tx.outputs.filter((o) => o.address !== address && !o.collateral)) {
+    for (const o of outputs.filter((o) => o.address !== address)) {
       byRecipient.set(o.address, [...(byRecipient.get(o.address) ?? []), ...o.amount]);
     }
     for (const [to, amounts] of byRecipient) {
@@ -250,16 +284,21 @@ export type ScriptVerdict = {
   logs: string[];
 };
 
-/** Which script a redeemer runs: the spent output's, the withdrawal's or the policy's. */
+type Credential = { type: number; hash: string };
+const scriptCred = (c: unknown): string | undefined => {
+  const cred = c as Credential | undefined;
+  return cred && cred.type === core.CredentialType.ScriptHash ? String(cred.hash) : undefined;
+};
+
+/** Which script a redeemer runs: the spent output's, the withdrawal's, the policy's, the certificate's, the voter's or the proposal's. */
 async function scriptOf(provider: IFetcher, tx: ReturnType<typeof core.deserializeTx>, tag: string, index: number): Promise<string | undefined> {
   const body = tx.body().toCore();
   if (tag === "SPEND") {
     const input = [...body.inputs].sort((a, b) => (a.txId === b.txId ? a.index - b.index : a.txId < b.txId ? -1 : 1))[index];
     if (!input) return undefined;
     const out = (await provider.fetchUTxOs(String(input.txId))).find((u: UTxO) => u.input.outputIndex === input.index);
-    if (!out) return undefined;
-    const cred = core.Address.fromBech32(out.output.address).getProps().paymentPart;
-    return cred?.type === core.CredentialType.ScriptHash ? String(cred.hash) : undefined;
+    if (!out) throw new Error(`The chain provider did not return the spent output ${input.txId}#${input.index}`);
+    return scriptCred(core.Address.fromBech32(out.output.address).getProps().paymentPart);
   }
   if (tag === "REWARD") {
     // Withdrawal redeemers index the reward accounts in the ledger's order: by their bytes.
@@ -267,57 +306,90 @@ async function scriptOf(provider: IFetcher, tx: ReturnType<typeof core.deseriali
       .map((w) => core.Address.fromBech32(w.stakeAddress))
       .sort((a, b) => (a.toBytes() < b.toBytes() ? -1 : a.toBytes() > b.toBytes() ? 1 : 0));
     const props = accounts[index]?.getProps();
-    const cred = props?.delegationPart ?? props?.paymentPart;
-    return cred?.type === core.CredentialType.ScriptHash ? String(cred.hash) : undefined;
+    return scriptCred(props?.delegationPart ?? props?.paymentPart);
   }
   if (tag === "MINT") {
     const policies = [...new Set([...(body.mint?.keys() ?? [])].map((id) => String(id).slice(0, 56)))].sort();
     return policies[index];
   }
+  if (tag === "CERT") {
+    // Certificates are indexed in the order the body lists them; the script is whichever credential the certificate names.
+    const cert = (body.certificates ?? [])[index] as unknown as Record<string, unknown> | undefined;
+    return cert ? Object.values(cert).map(scriptCred).find(Boolean) : undefined;
+  }
+  if (tag === "VOTE") {
+    const voter = (body.votingProcedures ?? [])[index]?.voter as unknown as { credential?: unknown } | undefined;
+    return scriptCred(voter?.credential);
+  }
+  if (tag === "PROPOSE") {
+    const action = (body.proposalProcedures ?? [])[index]?.governanceAction as unknown as { policyHash?: string } | undefined;
+    return action?.policyHash ? String(action.policyHash) : undefined;
+  }
   return undefined;
 }
 
+const OGMIOS_TAGS: Record<string, string> = { spend: "SPEND", mint: "MINT", publish: "CERT", withdraw: "REWARD", vote: "VOTE", propose: "PROPOSE" };
+
+type OgmiosValidator = { purpose: string; index: number };
+type OgmiosAnswer = {
+  result?: { validator: OgmiosValidator; budget: { memory: number; cpu: number } }[];
+  error?: { code: number; message: string; data?: unknown };
+};
+
+/** One JSON-RPC call to an Ogmios endpoint over HTTP. */
+async function ogmios(url: string, method: string, params: unknown): Promise<OgmiosAnswer> {
+  const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", method, params }) });
+  if (!r.ok) throw new Error(`The Ogmios endpoint answered HTTP ${r.status}`);
+  return (await r.json()) as OgmiosAnswer;
+}
+
+/** The network magic an Ogmios endpoint serves (1 for preprod, 2 for preview). */
+export async function ogmiosNetworkMagic(url: string): Promise<number> {
+  const a = (await ogmios(url, "queryNetwork/genesisConfiguration", { era: "shelley" })) as { result?: { networkMagic?: number }; error?: { message: string } };
+  if (typeof a.result?.networkMagic !== "number") throw new Error(`The Ogmios endpoint gave no network magic: ${a.error?.message ?? "no answer"}`);
+  return a.result.networkMagic;
+}
+
 /**
- * Transaction check: evaluate every script of an unsigned transaction against
- * the chain, without submitting. "accepted" when every script passes;
- * "refused" with each failing script; "not-checked" when no script ran (an
- * input not found, a malformed transaction).
+ * Transaction check: evaluate every script of an unsigned transaction with
+ * the node behind an Ogmios endpoint, without submitting. "accepted" when
+ * every script passes, "no-scripts" when there is none to run, "refused" with
+ * each failing script, as Ogmios reports every failing redeemer. Anything
+ * else (an input the node does not know, an endpoint or provider failure)
+ * throws, so a caller that was paid can let the same request try again.
  */
-export async function checkTransaction(provider: IFetcher, network: NetworkInput, txCbor: string) {
-  let tx: ReturnType<typeof core.deserializeTx>;
-  try {
-    tx = core.deserializeTx(txCbor);
-  } catch (e) {
-    return { verdict: "not-checked" as const, reason: `not a transaction: ${e instanceof Error ? e.message : String(e)}` };
-  }
+export async function checkTransaction(provider: IFetcher, ogmiosUrl: string, txCbor: string) {
+  const tx = core.deserializeTx(txCbor);
   const txHash = tx.getId();
-  // A devnet's own slot clock is not passed on: there only a transaction
-  // without a validity interval can be evaluated.
-  const evaluator = new core.OfflineEvaluator(provider, typeof network === "string" ? network : undefined);
-  try {
-    const actions = await evaluator.evaluateTx(txCbor);
+  const tagOf = (v: OgmiosValidator) => {
+    const tag = OGMIOS_TAGS[v.purpose];
+    if (!tag || !Number.isInteger(v.index)) throw new Error(`Ogmios named a redeemer this tool cannot read: ${JSON.stringify(v)}`);
+    return tag;
+  };
+  const answer = await ogmios(ogmiosUrl, "evaluateTransaction", { transaction: { cbor: txCbor } });
+  if (answer.result) {
     return {
-      verdict: actions.length === 0 ? ("no-scripts" as const) : ("accepted" as const),
+      verdict: answer.result.length === 0 ? ("no-scripts" as const) : ("accepted" as const),
       txHash,
       scripts: await Promise.all(
-        actions.map(async (a) => ({ purpose: a.tag, index: a.index, scriptHash: await scriptOf(provider, tx, a.tag, a.index), budget: a.budget })),
+        answer.result.map(async ({ validator, budget }) => {
+          const tag = tagOf(validator);
+          return { purpose: tag, index: validator.index, scriptHash: await scriptOf(provider, tx, tag, validator.index), budget: { mem: budget.memory, steps: budget.cpu } };
+        }),
       ),
     };
-  } catch (err) {
-    if (!ScriptEvaluationError.is(err)) {
-      return { verdict: "not-checked" as const, txHash, reason: err instanceof Error ? err.message.slice(0, 500) : String(err).slice(0, 500) };
-    }
-    const failures: ScriptVerdict[] = await Promise.all(
-      err.failures.map(async (f) => ({
-        purpose: f.tag,
-        index: f.index,
-        scriptHash: await scriptOf(provider, tx, f.tag, f.index),
-        message: f.message.slice(0, 500),
-        logs: f.logs.slice(0, 20),
-      })),
-    );
-    return { verdict: "refused" as const, txHash, failures };
   }
+  // 3010: some scripts failed; its data lists each failing redeemer.
+  const failed = answer.error?.code === 3010 && Array.isArray(answer.error.data) ? (answer.error.data as { validator: OgmiosValidator; error: { message?: string; data?: { traces?: unknown } } }[]) : undefined;
+  if (!failed || failed.length === 0) throw new Error(`The transaction could not be evaluated: ${answer.error?.message ?? "no answer"} (${JSON.stringify(answer.error?.data ?? null).slice(0, 400)})`);
+  const failures: ScriptVerdict[] = await Promise.all(
+    failed.map(async ({ validator, error }) => {
+      const tag = tagOf(validator);
+      const traces = Array.isArray(error?.data?.traces) ? (error.data.traces as unknown[]).map(String) : [];
+      return { purpose: tag, index: validator.index, scriptHash: await scriptOf(provider, tx, tag, validator.index), message: String(error?.message ?? "").slice(0, 500), logs: traces.slice(0, 20) };
+    }),
+  );
+  return { verdict: "refused" as const, txHash, failures };
 }
 
 // ------------------------------------------------------------ renting
@@ -327,7 +399,7 @@ export type RentOptions = {
   gatewayUrl: string;
   /** The only address this agent pays a tool invoice to. */
   payTo: string;
-  /** The network the vault is on, as the gateway names it (preprod). */
+  /** The network the vault is on, as the gateway names it; renting runs on preprod only. */
   network: string;
   /** The most, in lovelace, one call may cost. */
   maxPrice: bigint;
@@ -341,7 +413,7 @@ export type RentResult =
   | { status: "rented"; tool: ToolName; result: unknown; receipt: { paymentTx: string; invoice: string; request: string; price: string }; refill?: unknown }
   | { status: "needs-cosign"; pendingId: string; note: string }
   | { status: "refill-unconfirmed"; refillTx: string; note: string }
-  | { status: "paid-not-served"; paymentTx: string; invoice?: string; gatewayStatus: number; gatewayAnswer: unknown; note: string }
+  | { status: "paid-not-served"; paymentTx: string; invoice?: string; gatewayStatus: number; gatewayAnswer: unknown; note: string; refill?: unknown }
   | { status: "refused"; reason: string };
 
 function toolRequest(gatewayUrl: string, tool: ToolName, input: ToolInput): { url: string; init: RequestInit } {
@@ -375,33 +447,57 @@ export async function listTools(gatewayUrl: string): Promise<CatalogEntry[]> {
  * Rent one call of a tool: ask, check the invoice, pay it from the float with
  * its memo (through AgentClient.pay, so every vault limit applies and a short
  * float refills first), then claim the answer with the payment. With
- * `paymentTx`, claim with a payment already made for this request instead of
- * paying again.
+ * `paymentTx` given (even empty), only claim with a payment already made for
+ * this request; never pay. Preprod only, and ADA vaults only: an invoice is
+ * priced in lovelace, and the pay path pays in the vault's budget asset.
  */
 export async function rentTool(client: AgentClient, opts: RentOptions, tool: ToolName, input: ToolInput, paymentTx?: string): Promise<RentResult> {
   const { url, init } = toolRequest(opts.gatewayUrl, tool, input);
+  // Once a payment is sent, every outcome carries its hash: the payer needs it to claim again, never to pay twice.
   const claim = async (txHash: string, invoice?: string): Promise<RentResult> => {
-    const r = await fetch(url, { ...init, headers: { ...(init.headers as Record<string, string> | undefined), "x-payment-tx": txHash } });
-    const answer = (await answerOf(r)) as { result?: unknown; receipt?: { invoice: string; request: string; price: string } };
-    if (r.status === 200 && answer.receipt) {
-      return { status: "rented", tool, result: answer.result, receipt: { paymentTx: txHash, ...answer.receipt } };
-    }
-    return {
+    const unserved = (gatewayStatus: number, gatewayAnswer: unknown): RentResult => ({
       status: "paid-not-served",
       paymentTx: txHash,
       invoice,
-      gatewayStatus: r.status,
-      gatewayAnswer: answer,
-      note: "The payment was sent but the gateway did not serve it. Do not pay again: call tool_rent with the same input and this paymentTx to claim it.",
-    };
+      gatewayStatus,
+      gatewayAnswer,
+      note: "The payment was sent, but no answer was received for it (gatewayAnswer says why). Do not pay again: call tool_rent with the same input and this paymentTx to claim it.",
+    });
+    let r: Response;
+    let answer: { result?: unknown; receipt?: { paymentTx?: unknown; invoice?: unknown; request?: unknown; price?: unknown } };
+    try {
+      r = await fetch(url, { ...init, headers: { ...(init.headers as Record<string, string> | undefined), "x-payment-tx": txHash } });
+      answer = (await answerOf(r)) as typeof answer;
+    } catch (e) {
+      return unserved(0, `no answer: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    const receipt = answer && typeof answer === "object" ? answer.receipt : undefined;
+    if (r.status === 200 && receipt?.paymentTx === txHash && typeof receipt.invoice === "string" && typeof receipt.request === "string" && typeof receipt.price === "string") {
+      return { status: "rented", tool, result: answer.result, receipt: { invoice: receipt.invoice, request: receipt.request, price: receipt.price, paymentTx: txHash } };
+    }
+    return unserved(r.status, answer);
   };
-  if (paymentTx) {
-    if (!/^[0-9a-f]{64}$/.test(paymentTx)) return { status: "refused", reason: "paymentTx must be a transaction hash" };
+  if (opts.network !== "preprod" || client.vault.input.network !== "preprod") {
+    return { status: "refused", reason: "tools are rented on preprod only" };
+  }
+  if (paymentTx !== undefined) {
+    if (!/^[0-9a-f]{64}$/.test(paymentTx)) return { status: "refused", reason: "paymentTx must be a transaction hash; nothing was paid" };
     return claim(paymentTx);
   }
-  const ask = await fetch(url, init);
-  const asked = (await answerOf(ask)) as Partial<Invoice> & { error?: string; invoice?: string };
-  if (ask.status !== 402) return { status: "refused", reason: `the gateway answered ${ask.status} without an invoice: ${JSON.stringify(asked).slice(0, 300)}` };
+  if (unitOf(client.vault.deployment.budget) !== "lovelace") {
+    return { status: "refused", reason: "this vault's budget is a token; tool invoices are paid in lovelace, so this vault cannot rent tools" };
+  }
+  let ask: Response;
+  let asked: Partial<Invoice> & { error?: string; invoice?: string };
+  try {
+    ask = await fetch(url, init);
+    asked = (await answerOf(ask)) as typeof asked;
+  } catch (e) {
+    return { status: "refused", reason: `the gateway did not answer: ${e instanceof Error ? e.message : String(e)}` };
+  }
+  if (ask.status !== 402 || !asked || typeof asked !== "object") {
+    return { status: "refused", reason: `the gateway answered ${ask.status} without an invoice: ${JSON.stringify(asked).slice(0, 300)}` };
+  }
   const invoice = { ...asked, id: asked.invoice } as Partial<Invoice>;
   if (invoice.payTo !== opts.payTo) return { status: "refused", reason: `the gateway asks to be paid at ${invoice.payTo}, not the configured gateway address` };
   if (invoice.unit !== "lovelace" || invoice.network !== opts.network) {
@@ -430,5 +526,5 @@ export async function rentTool(client: AgentClient, opts: RentOptions, tool: Too
     // The gateway waits for the payment itself; a claim it cannot confirm comes back as paid-not-served.
   }
   const result = await claim(paid.txHash, invoice.id);
-  return result.status === "rented" && paid.refill ? { ...result, refill: paid.refill } : result;
+  return paid.refill && (result.status === "rented" || result.status === "paid-not-served") ? { ...result, refill: paid.refill } : result;
 }
