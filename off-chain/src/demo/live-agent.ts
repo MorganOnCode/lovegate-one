@@ -1,4 +1,4 @@
-import { rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 
 import { ScriptEvaluationError, type ScriptFailure } from "@meshsdk/core";
 
@@ -228,8 +228,12 @@ async function redeem(txHash: string): Promise<void> {
 // A refill sent but not seen landing: while it is held the agent spends
 // nothing, so it never builds a second refill for the same need. Its
 // validity ends at most SPEND_TTL_MS after its build (vault.ts); a minute of
-// margin covers slot rounding.
-const hold = new RefillHold(SPEND_TTL_MS + 60_000);
+// margin covers slot rounding. The hold is kept in a file beside the log, so
+// a restart does not forget it.
+const hold = new RefillHold(SPEND_TTL_MS + 60_000, () => chainTime(provider), `live-agent-held-${name}.json`);
+// While this file exists the agent hands its float to another task: it
+// spends nothing, once no refill of its own is held or waits for the owner.
+const pauseFile = `live-agent-pause-${name}`;
 
 /** Send a refill through the hold and follow it: its hash reaches the panel before any wait. */
 async function sendRefill(agent: AgentClient, amount: bigint, what: string): Promise<void> {
@@ -285,21 +289,27 @@ for (let round = 1; ; round++) {
   try {
     // Reconcile a held refill first, so this round's balances are read after it.
     const { d, agent } = client();
-    const held = await hold.check((h) => refillSeen(provider, h, agent.vault), () => chainTime(provider));
-    if (held.state === "pending") {
-      log(`round ${round}: refill ${held.txHash} is not seen on chain yet; spending nothing until it lands or its validity ends`);
-    } else {
-      if (held.state === "landed") log(`refill ${held.txHash} landed`);
-      if (held.state === "lapsed") log(`refill ${held.txHash} did not land before its validity ended; it can no longer land`);
-      const s = await agent.status();
-      log(`round ${round}: budget left ${ada(s.budgetLeft)}, float ${ada(s.float)}, in the vault ${ada(s.vaultBalance)}${s.frozen ? ", fleet FROZEN" : ""}`);
-      const waiting = waitingRequest(d, await chainTime(provider));
-      const step = roundStep({ frozen: s.frozen, waiting: waiting !== undefined, round, cosignEvery, float: s.float, price: CALL_PRICE });
-      if (step === "probe-frozen") await probeFrozenVault(agent);
-      else if (step === "wait-for-owner") log(`waiting for the owner to co-sign ${waiting}; spending nothing until then`);
-      else if (step === "refill-reserve") await refillReserve(agent, s.float, s.budgetLeft);
-      else if (step === "ask-cosign") await askForCosign(agent);
-      else await buyOne();
+    const r = await hold.gate(
+      (h) => refillSeen(provider, h, agent.vault),
+      async (settled) => {
+        if (settled.state === "landed") log(`refill ${settled.txHash} landed`);
+        if (settled.state === "lapsed") log(`refill ${settled.txHash} did not land before its validity ended; it can no longer land`);
+        const s = await agent.status();
+        log(`round ${round}: budget left ${ada(s.budgetLeft)}, float ${ada(s.float)}, in the vault ${ada(s.vaultBalance)}${s.frozen ? ", fleet FROZEN" : ""}`);
+        const waiting = waitingRequest(d, await chainTime(provider));
+        if (existsSync(pauseFile) && waiting === undefined) {
+          return log(`paused for another task: nothing of mine is held or waits for the owner; spending nothing until ${pauseFile} is removed`);
+        }
+        const step = roundStep({ frozen: s.frozen, waiting: waiting !== undefined, round, cosignEvery, float: s.float, price: CALL_PRICE });
+        if (step === "probe-frozen") await probeFrozenVault(agent);
+        else if (step === "wait-for-owner") log(`waiting for the owner to co-sign ${waiting}; spending nothing until then`);
+        else if (step === "refill-reserve") await refillReserve(agent, s.float, s.budgetLeft);
+        else if (step === "ask-cosign") await askForCosign(agent);
+        else await buyOne();
+      },
+    );
+    if (r.state === "pending") {
+      log(`round ${round}: refill ${r.txHash} is not seen on chain yet; spending nothing until it lands or its validity ends`);
     }
   } catch (err) {
     // A transaction already handed to the provider has an outcome the chain

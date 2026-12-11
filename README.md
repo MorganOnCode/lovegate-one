@@ -404,9 +404,17 @@ relayed for this network:
   so one whose answer is lost, times out or fails after sending is never sent
   again: each round first looks it up, and the agent spends nothing until the
   chain shows the transaction and both the float's and the vault's addresses
-  list it, or until the provider answers that it does not exist after its
-  validity has ended. Any other answer keeps it held, and the round reads the
-  vault and float only after that. With the
+  list it, or until the provider answers 404 for that transaction after its
+  validity has ended by the chain's own clock. Any other answer keeps it held
+  (on Koios a refill is never shown absent), and the round reads the vault
+  and float only after that. The hold is kept in
+  `live-agent-held-<name>.json` beside the log, so a restart keeps it. An
+  owner co-sign from the CLI or the console removes its queue entry only once
+  the refill is readable at both addresses. To lend the float to another
+  task, create `live-agent-pause-<name>` in the agent's folder: from the next
+  round with nothing of its own held or waiting for the owner, the agent logs
+  that it is paused and spends nothing until the file is removed, then reads
+  the float afresh. With the
   protocol fee a co-sign-sized refill is above the co-sign amount, so it
   waits for the owner too; an unanswered request that expires never leaves
   the float unable to build its replacement.

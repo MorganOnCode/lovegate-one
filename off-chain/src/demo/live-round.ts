@@ -1,6 +1,8 @@
 // What the live demo agent does in a round, apart from the chain reads that
 // decide it, so the order of its choices can be checked on its own.
 
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+
 import { resolveTxHash } from "@meshsdk/core";
 
 export const ADA = 1_000_000n;
@@ -73,32 +75,50 @@ export function absentOrUnknown(err: unknown): false | null {
  * and while it is held the agent builds no other refill: it is released only
  * once the chain shows it, or once its validity has ended with the chain
  * showing it absent. A lookup that fails proves nothing and keeps it held.
+ * With `file`, the hold outlives the process: a restart picks it up again.
  */
 export class RefillHold {
-  open: { txHash: string; until: number } | undefined;
+  private held: { txHash: string; until: number } | undefined;
   private dispatched: string | undefined;
 
   /**
-   * `validityMs` bounds how long after its build a sent refill can still land
-   * (its validity, with a margin); `wallNow` is read at the submit, after the
-   * build, so the bound it gives is never earlier than the refill's own.
+   * `validityMs` bounds how long a refill can still land after the chain
+   * time read just before its submit (its validity, with a margin; the
+   * build read the chain's time no later). Both that read and every
+   * comparison use `chainNow`, the chain's own clock, never this computer's.
    */
   constructor(
     private readonly validityMs: number,
-    private readonly wallNow: () => number = Date.now,
-  ) {}
+    private readonly chainNow: () => Promise<number>,
+    private readonly file?: string,
+  ) {
+    if (file && existsSync(file)) this.held = JSON.parse(readFileSync(file, "utf8"));
+  }
+
+  get open(): { txHash: string; until: number } | undefined {
+    return this.held;
+  }
+
+  private set(held: { txHash: string; until: number } | undefined): void {
+    this.held = held;
+    if (!this.file) return;
+    if (held) writeFileSync(this.file, JSON.stringify(held));
+    else rmSync(this.file, { force: true });
+  }
 
   /**
    * The provider a refill is built and submitted through: every submit is
    * held by its hash first. A lost answer, a timeout or a 5xx after the bytes
-   * left cannot tell whether the transaction reached the node.
+   * left cannot tell whether the transaction reached the node. When the
+   * chain's time cannot be read, nothing is sent.
    */
   watch<P extends { submitTx(tx: string): Promise<string> }>(provider: P): P {
     return new Proxy(provider, {
       get: (target, prop) => {
         if (prop === "submitTx") {
-          return (tx: string) => {
-            this.dispatching(resolveTxHash(tx));
+          return async (tx: string) => {
+            const txHash = resolveTxHash(tx);
+            this.dispatching(txHash, await this.chainNow());
             return target.submitTx(tx);
           };
         }
@@ -108,10 +128,10 @@ export class RefillHold {
     });
   }
 
-  /** A refill's bytes are about to go to the submitter. */
-  dispatching(txHash: string): void {
+  /** A refill's bytes are about to go to the submitter, at chain time `now`. */
+  dispatching(txHash: string, now: number): void {
     this.dispatched = txHash;
-    this.open = { txHash, until: this.wallNow() + this.validityMs };
+    this.set({ txHash, until: now + this.validityMs });
   }
 
   /**
@@ -130,7 +150,7 @@ export class RefillHold {
 
   /** The held refill was seen landing. */
   landed(): void {
-    this.open = undefined;
+    this.set(undefined);
   }
 
   /**
@@ -140,14 +160,26 @@ export class RefillHold {
    */
   async check(
     seen: (txHash: string) => Promise<boolean | null>,
-    chainNow: () => Promise<number>,
   ): Promise<{ state: "none" } | { state: "landed" | "lapsed" | "pending"; txHash: string }> {
-    if (!this.open) return { state: "none" };
-    const { txHash, until } = this.open;
+    if (!this.held) return { state: "none" };
+    const { txHash, until } = this.held;
     const shown = await seen(txHash);
-    const state = shown === true ? "landed" : shown === false && (await chainNow()) > until ? "lapsed" : "pending";
-    if (state !== "pending") this.open = undefined;
+    const state = shown === true ? "landed" : shown === false && (await this.chainNow()) > until ? "lapsed" : "pending";
+    if (state !== "pending") this.set(undefined);
     return { state, txHash };
+  }
+
+  /**
+   * One round's spending, behind the hold: while a refill is held, `spend`
+   * is not called and the round only reports it.
+   */
+  async gate<T>(
+    seen: (txHash: string) => Promise<boolean | null>,
+    spend: (settled: { state: "none" | "landed" | "lapsed"; txHash?: string }) => Promise<T>,
+  ): Promise<{ state: "pending"; txHash: string } | { state: "spent"; value: T }> {
+    const held = await this.check(seen);
+    if (held.state === "pending") return { state: "pending", txHash: held.txHash };
+    return { state: "spent", value: await spend(held as { state: "none" | "landed" | "lapsed"; txHash?: string }) };
   }
 }
 

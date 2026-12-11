@@ -14,9 +14,23 @@ describe("whether a held refill is seen", () => {
   // What Mesh throws (parseHttpError's JSON text) for a lookup the provider answered 404.
   const notFound = JSON.stringify({ data: { status_code: 404, error: "Not Found" }, headers: {}, status: 404 });
   const utxoOf = (txHash: string) => ({ input: { txHash, outputIndex: 0 } });
-  const chain = (tx: () => Promise<{ hash?: unknown }>, listed: Record<string, string[]>) => ({
-    fetchTxInfo: tx,
-    fetchAddressUTxOs: async (address: string) => (listed[address] ?? []).map(utxoOf),
+  // A Blockfrost-compatible provider: `tx` answers the transaction's own path
+  // (txs/<hash>), `listed` the address views. fetchTxInfo reads the outputs
+  // path too; on preprod that second read can 404 after the first found it.
+  const chain = (
+    tx: () => Promise<{ hash?: unknown }>,
+    listed: Record<string, string[] | "404">,
+  ) => ({
+    get: async (url: string) => {
+      if (url !== `txs/${H}`) throw new Error(`unexpected read ${url}`);
+      return tx();
+    },
+    fetchTxInfo: () => Promise.reject(notFound),
+    fetchAddressUTxOs: async (address: string) => {
+      const l = listed[address] ?? [];
+      if (l === "404") throw notFound;
+      return l.map(utxoOf);
+    },
   });
   const seen = (c: ReturnType<typeof chain>) => refillSeen(c as never, H, vault);
 
@@ -33,6 +47,10 @@ describe("whether a held refill is seen", () => {
     const both = { [vault.address]: [H], [vault.deployment.float]: [H] };
     expect(await seen(chain(async () => ({}), both))).toBe(null);
     expect(await seen(chain(async () => ({ hash: "00".repeat(32) }), both))).toBe(null);
+  });
+
+  it("is unknown when the transaction is found but a later read answers 404", async () => {
+    expect(await seen(chain(async () => ({ hash: H }), { [vault.address]: "404", [vault.deployment.float]: [H] }))).toBe(null);
   });
 
   it("is absent only for the provider's 404 for the transaction", async () => {

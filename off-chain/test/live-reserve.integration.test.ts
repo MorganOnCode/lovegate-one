@@ -18,7 +18,7 @@ import { describe, expect, it } from "vitest";
 import { AgentClient, cosignAndSubmit, type PendingCosign } from "../src/agent.js";
 import { hasBundledBlueprint } from "../src/blueprint.js";
 import { checkedCallPayment, refillSeen } from "../src/demo/live-call.js";
-import { ADA as LIVE_ADA, FLOAT_FEE_RESERVE, RefillHold, reserveRefill, roundStep } from "../src/demo/live-round.js";
+import { absentOrUnknown, ADA as LIVE_ADA, FLOAT_FEE_RESERVE, RefillHold, reserveRefill, roundStep } from "../src/demo/live-round.js";
 import {
   ADA_BUDGET,
   type BudgetAsset,
@@ -190,26 +190,29 @@ const lovelaceAt = async (provider: YaciProvider, address: string) =>
         },
       });
       // The live agent's wiring: its vault submits through the hold's watched provider.
-      const hold = new RefillHold(20_000 + 60_000);
+      const hold = new RefillHold(20_000 + 60_000, () => chainTime(provider));
       const watched = new AgentClient(new Vault({ ...input, provider: hold.watch(lossy) }, deployment, ctx), agent.wallet);
       const vaultBefore = (await vault.read())!.lovelace;
       const quote = await watched.refillCost(5n * ADA);
+      // Each round as the live agent runs it: behind the hold's gate, a refill.
+      const round = (seen: (h: string) => Promise<boolean | null>) => hold.gate(seen, () => hold.send(() => watched.requestRefill(5n * ADA)));
 
       // Round 1: the refill goes out and its answer is lost.
-      const sent = await hold.send(() => watched.requestRefill(5n * ADA));
-      if (!("txHash" in sent) || sent.status !== "unknown") throw new Error(`expected an unknown outcome, got ${JSON.stringify(sent)}`);
+      const first = await round((h) => refillSeen(provider, h, vault));
+      if (first.state !== "spent" || first.value.status !== "unknown") throw new Error(`expected an unknown outcome, got ${JSON.stringify(first)}`);
+      const sent = first.value as { status: "unknown"; txHash: string };
       expect(hold.open?.txHash).toBe(sent.txHash);
-      // Round 2 reconciles first and issues no write: it is either still
-      // unseen or seen landing, never a reason to build another refill.
-      const second = await hold.check((h) => refillSeen(provider, h, vault), () => chainTime(provider));
-      expect(["pending", "landed"]).toContain(second.state);
-      if (second.state === "pending") {
-        await poll(
-          () => hold.check((h) => refillSeen(provider, h, vault), () => chainTime(provider)),
-          (r) => r.state === "landed",
-          120,
-        );
-      }
+      // Round 2: the lookup cannot be read, which proves nothing; the gate
+      // keeps the would-be refill from being built or sent.
+      const unreadable = async () => absentOrUnknown(JSON.stringify({ code: "ECONNRESET", message: "socket hang up" }));
+      expect(await round(unreadable)).toEqual({ state: "pending", txHash: sent.txHash });
+      expect(submits).toBe(1);
+      // Later rounds see it land where the next spend reads, and release it.
+      await poll(
+        () => hold.check((h) => refillSeen(provider, h, vault)),
+        (r) => r.state === "landed",
+        120,
+      );
       expect(submits).toBe(1);
       expect(hold.open).toBeUndefined();
       expect((await vault.read())!.lovelace).toBe(vaultBefore - quote.outflow);

@@ -1,4 +1,4 @@
-import { type NetworkInput, output, type Signer, TxBuilder } from "@meshsdk/core";
+import { KoiosProvider, type NetworkInput, output, type Signer, TxBuilder } from "@meshsdk/core";
 
 import type { ChainProvider } from "../node.js";
 import { absentOrUnknown, signCallKeepingReserve } from "./live-round.js";
@@ -27,24 +27,28 @@ export async function checkedCallPayment(
 
 /**
  * Whether a held refill is on chain where the agent's next decision reads:
- * true once the transaction answers with its own hash and both the float's
- * and the vault's address views list its outputs; false only for the
- * provider's explicit 404 for that transaction; null for anything else (a
- * failed read, an empty or other answer, or an address view still behind),
- * which proves nothing.
+ * true once a lookup of that one transaction answers with its own hash and
+ * both the float's and the vault's address views list its outputs; false
+ * only for the provider's explicit 404 for that transaction; null for
+ * anything else (a failed read, an empty or other answer, or an address view
+ * still behind), which proves nothing. Mesh's fetchTxInfo also reads the
+ * transaction's outputs, so its 404 could come from that second read: the
+ * lookup here is the transaction's own path. Koios has no such path; there a
+ * refill can be seen landing but is never shown absent.
  */
 export async function refillSeen(
-  provider: Pick<ChainProvider, "fetchTxInfo" | "fetchAddressUTxOs">,
+  provider: Pick<ChainProvider, "get" | "fetchTxInfo" | "fetchAddressUTxOs">,
   txHash: string,
   vault: { address: string; deployment: { float: string } },
 ): Promise<boolean | null> {
-  let info: { hash?: unknown } | undefined;
+  const koios = provider instanceof KoiosProvider;
+  let tx: { hash?: unknown } | undefined;
   try {
-    info = await provider.fetchTxInfo(txHash);
+    tx = koios ? await provider.fetchTxInfo(txHash) : await provider.get(`txs/${txHash}`);
   } catch (err) {
-    return absentOrUnknown(err);
+    return koios ? null : absentOrUnknown(err);
   }
-  if (info?.hash !== txHash) return null;
+  if (tx?.hash !== txHash) return null;
   try {
     const lists = async (address: string) => (await provider.fetchAddressUTxOs(address)).some((u) => u.input.txHash === txHash);
     return (await lists(vault.deployment.float)) && (await lists(vault.address)) ? true : null;

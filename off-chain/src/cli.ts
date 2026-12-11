@@ -499,24 +499,11 @@ const commands: Record<string, (c: Ctx, args: string[]) => Promise<void>> = {
     const d = record(c);
     const path = pendingPath(d, id ?? "");
     const p = JSON.parse(readFileSync(path, "utf-8")) as PendingCosign;
-    const owner = await ownerWallet(c);
-    console.log("  stage: built");
-    const hash = await cosignAndSubmit(
-      {
-        signTx: async (tx, partial) => {
-          const signed = await owner.signTx(tx, partial);
-          console.log(`  stage: signed ${p.id}`);
-          return signed;
-        },
-        submitTx: (tx) => owner.submitTx(tx),
-      },
-      vaultOf(c, d, p.vault),
-      p,
-      id!,
-    );
-    console.log(`  stage: sent ${hash}`);
-    await waitForTx(c.provider, hash);
-    console.log(`  stage: confirmed ${hash}`);
+    const vault = vaultOf(c, d, p.vault);
+    const hash = await cosignAndSubmit(await ownerWallet(c), vault, p, id!);
+    // The queue entry is the agent's sign that the refill still waits; it goes
+    // only once the refill is readable where the agent's next spend reads.
+    await waitForRefill(c.provider, hash, vault);
     rmSync(path);
     logTx(d, `owner co-signed refill ${p.id}`, hash);
   },
