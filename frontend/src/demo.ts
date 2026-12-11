@@ -156,6 +156,10 @@ const S = {
    * or one it cannot read its record of: its words for the held controls.
    */
   ownerUnsettled: "",
+  /** The co-sign the signer keeps as started but not settled on chain: its request id and whether it was signed. */
+  cosignUnsettled: null as { hash: string; signed: boolean } | null,
+  /** The signer cannot read its record of an earlier owner step, so it refuses a decline too. */
+  ownerUnreadable: false,
 };
 
 // ---------------------------------------------------------------- skeleton
@@ -331,7 +335,7 @@ function ownerOff(): string {
 }
 
 async function readSigner(d: DeploymentRecord): Promise<void> {
-  type Unreconciled = { kind: "limits" | "cosign" | "unreadable"; vault: string | null; hash: string | null; confirmed: boolean };
+  type Unreconciled = { kind: "limits" | "cosign" | "unreadable"; vault: string | null; hash: string | null; confirmed: boolean; signed?: boolean };
   let info: { connection?: string; fleet?: string | null; depositVault?: string | null; unreconciled?: Unreconciled | null } | null = null;
   const asked = Date.now();
   try {
@@ -354,12 +358,19 @@ async function readSigner(d: DeploymentRecord): Promise<void> {
     S.pending = S.pending.filter((p) => p.file !== open.hash);
   }
   if (kept !== undefined) {
+    // Signed means it may have been sent; before that this server kept it
+    // only, and cannot tell yet whether it went out.
+    const what = kept?.kind === "limits" ? "limits change" : "approval";
     S.ownerUnsettled =
       kept?.kind === "unreadable"
-        ? "This server cannot read its record of an earlier owner step, so funding, approving and limits changes wait until it can."
+        ? "This server cannot read its record of an earlier owner step, so funding, approving, declining and limits changes wait until it can."
         : kept && !kept.confirmed
-          ? `An earlier ${kept.kind === "limits" ? "limits change" : "approval"} was sent and the chain has not settled it yet, so funding, approving and limits changes wait until it does.`
+          ? kept.signed
+            ? `An earlier ${what} was signed and may have been sent; the chain has not settled it yet, so funding, approving and limits changes wait until it does.`
+            : `An earlier ${what} was started, and this server cannot tell yet whether it was sent, so funding, approving and limits changes wait until it can.`
           : "";
+    S.cosignUnsettled = kept?.kind === "cosign" && !kept.confirmed && kept.hash ? { hash: kept.hash, signed: kept.signed === true } : null;
+    S.ownerUnreadable = kept?.kind === "unreadable";
   }
   S.signerWhy = S.signer
     ? ""
@@ -1082,10 +1093,14 @@ function draw(): void {
 
   // Waiting line, only while a request waits.
   $("#banner").hidden = !p;
+  // A request whose approval the signer already started waits for the chain, not for you.
+  const approving = p && S.cosignUnsettled?.hash === p.file ? S.cosignUnsettled : null;
   if (p) {
     const amt = toAda(BigInt(p.request.amount));
     const out = amt + toAda(BigInt(p.request.fee));
-    $("#banner-text").textContent = staleLimits()
+    $("#banner-text").textContent = approving
+      ? `Nothing waits on you: your approval of ${name}'s ${fmtShort(amt)} ADA refill ${approving.signed ? "was signed and may have been sent" : "was started"}, and the chain has not settled it yet.`
+      : staleLimits()
       ? `Waiting on you: ${name} asks for a ${fmtShort(amt)} ADA refill, ${fmt(out)} ADA with its fee. You can decline it in step 3; approving waits until this server records the new limits.`
       : `Waiting on you: ${name} asks for a ${fmtShort(amt)} ADA refill. With its fee, ${fmt(out)} ADA would leave the vault, over your ${fmtShort(cosign)} ADA approval limit. Approve or decline it in step 3.`;
   }
@@ -1173,11 +1188,23 @@ function draw(): void {
   } else if (p) {
     const reqOff = Boolean(j || off);
     const stale = ownerHeld();
-    redraw($("#s3-act"), `req:${p.file}:${reqOff}:${off}:${stale}:${S.receipts.s3?.at ?? ""}`, () => {
+    redraw($("#s3-act"), `req:${p.file}:${reqOff}:${off}:${stale}:${approving?.signed}:${S.ownerUnreadable}:${S.receipts.s3?.at ?? ""}`, () => {
       const ok = h("button", { class: "btn primary", type: "button", id: "btn-approve", "data-id": p.file }, "Approve and sign") as HTMLButtonElement;
       const no = h("button", { class: "btn quiet", type: "button", id: "btn-decline", "data-id": p.file }, S.declining === p.file ? "Declining…" : "Decline") as HTMLButtonElement;
       ok.disabled = no.disabled = reqOff;
       if (off) ok.title = no.title = off;
+      // The signer refuses a decline while it cannot read its record, or
+      // while this request's approval may still land.
+      const noWhy = approving
+        ? `Your approval ${approving.signed ? "was signed and may have been sent" : "was started"}; it cannot be declined until the chain settles it or the request expires.`
+        : S.ownerUnreadable
+          ? stale
+          : "";
+      if (noWhy && !reqOff) {
+        ok.disabled = no.disabled = true;
+        ok.title = no.title = noWhy;
+        return [ok, no, h("p", { class: "muted", style: "font-size:var(--t-xs);width:100%" }, noWhy), receiptEl("s3")];
+      }
       // Approving checks the refill against the limits; declining does not.
       if (stale && !reqOff) {
         ok.disabled = true;
@@ -1192,7 +1219,7 @@ function draw(): void {
   ["#step1", "#step2", "#step3"].forEach((sel, i) => {
     const el = $(sel);
     el.classList.toggle("now", cur === i + 1 && cur !== 3);
-    el.classList.toggle("waiting", cur === 3 && i === 2);
+    el.classList.toggle("waiting", cur === 3 && i === 2 && !approving);
     el.classList.toggle("done", i === 0 && cur !== 1 && (fig.vault ?? 0) > 0);
   });
   $("#step1 .num").textContent = cur !== 1 && (fig.vault ?? 0) > 0 ? "✓" : "1";
@@ -1437,7 +1464,9 @@ let feedKeys = "";
 function drawFeed(d: DeploymentRecord, live: LiveStatus | null): void {
   const declined = S.declined.map((x): LiveEvent & { owner: true } => ({ at: x.at, kind: "ask", text: x.cleared ? `You cleared ${x.vault}'s refill request from the queue. You had already approved it on chain.` : `You declined ${x.vault}'s refill request. Nothing was signed or sent.`, owner: true }));
   const events = [...(live?.events ?? []), ...ownerEvents(d).map((e) => ({ ...e, owner: true })), ...declined].sort((a, b) => b.at - a.at).slice(0, 10);
-  const keys = events.map((e) => `${e.at}${e.hash ?? e.text}`).join("|");
+  // Identity is time and hash, but a changed text (a seller's receipt added
+  // to its payment) redraws the feed too, without replaying any movement.
+  const keys = events.map((e) => `${e.at}${e.hash ?? ""}:${e.text}`).join("|");
   if (keys === feedKeys) return;
   const old = new Set(feedKeys.split("|"));
   const firstDraw = feedKeys === "";
@@ -1659,10 +1688,12 @@ async function decline(id: string): Promise<void> {
   let answered: { ok: boolean; status: number; error?: string; cleared?: boolean } | null = null;
   try {
     const res = await fetch(`/api/owner/decline/${id}`, { method: "POST" });
-    const body = (await res.json().catch(() => ({}))) as { error?: string; cleared?: string };
+    const body = (await res.json().catch(() => ({}))) as { error?: string; cleared?: string; declined?: string };
     // A 5xx is the relay's or the signer's failure, not its answer: the
-    // decline may have happened, so it is settled by the queue below.
-    answered = res.status >= 500 ? null : { ok: res.ok, status: res.status, error: body.error, cleared: body.cleared === id };
+    // decline may have happened, so it is settled by the queue below. So is
+    // a success whose body does not name this request as declined or cleared.
+    const named = body.declined === id || body.cleared === id;
+    answered = res.status >= 500 || (res.ok && !named) ? null : { ok: res.ok, status: res.status, error: body.error, cleared: body.cleared === id };
   } catch {
     answered = null;
   }

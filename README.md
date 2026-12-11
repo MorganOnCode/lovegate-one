@@ -351,23 +351,28 @@ relayed for this network:
   pressing again. The signer keeps its latest 20 jobs in memory only: after
   a restart, or once a job leaves those 20, its id is unknown and the page
   asks the operator to check the chain.
-  Before it runs a co-sign or limits change, the signer keeps that step in
-  `.owner-unreconciled.json`, and sends nothing when it cannot; it adds the
-  transaction's hash when the CLI signs it, marks it confirmed when the chain
-  shows it, and also holds it in memory should the file stop being writable.
+  Before it runs a co-sign or limits change, the signer writes that step to
+  `.owner-unreconciled.json`; when the file cannot be written, it sends
+  nothing and says so. It adds the transaction's hash and marks the step
+  signed when the CLI signs it (from then on it may have been sent), marks
+  it confirmed when the chain shows it, and also holds it in memory should
+  the file stop being writable. Only the job that wrote a step changes it.
   It shows the step at `/owner/info`. Until the chain and the files agree
   (the deployment record lists the change, or the co-signed request's queue
-  file is gone) it refuses deposits, co-signs and limits changes; freeze and
-  decline stay on. A step a stopped signer left is settled from the chain,
-  never signed again; a sent co-sign whose request expires can no longer
-  land and clears with it. A file it cannot read counts as an unsettled
-  step, and so does one kept before the CLI signed, as nothing then tells
-  whether it was sent: check the vault on chain before removing that file.
-  Every page shows the same: after a missed limits change the budget is
-  unavailable, a co-signed request is no longer offered, and removing a
-  request already co-signed on chain reads as cleared, not declined. The
-  live agent, which runs beside the signer, does not wait for a request the
-  signer keeps as confirmed.
+  file is gone) it refuses deposits, co-signs and limits changes; freeze
+  stays on. A step a stopped signer left is settled from the chain, one
+  lookup at a time, never signed again; a co-sign whose request expires can
+  no longer land and clears with it. A file it cannot read counts as an
+  unsettled step, and so does one kept before the CLI signed, as nothing
+  then tells whether it was sent: check the vault on chain before removing
+  that file. Decline removes a waiting request's file, except while the
+  file cannot be read or that request's co-sign may have been sent; removing
+  a request already co-signed on chain is answered, logged and shown as
+  cleared, not declined. Every page shows the same: after a missed limits
+  change the budget is unavailable, a co-signed request is no longer
+  offered, and a request whose approval may still land waits for the chain,
+  not for the owner. The live agent, which runs beside the signer, does not
+  wait for a request the signer keeps as confirmed.
 - The console relays `/api/owner` to it when started with
   `OWNER_SIGNER_PORT` set, only under the dev server (never `vite preview`),
   and only when its `--host` is loopback or `OWNER_CONSOLE_HOST`, which must

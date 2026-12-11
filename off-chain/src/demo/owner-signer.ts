@@ -346,7 +346,7 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
         if (running) return json(409, { error: `busy: ${running.action}`, job: running.id });
         if (open?.kind === "unreadable") return json(503, { error: "the server cannot read its record of an earlier owner step", unreconciled: open });
         if (open && !open.confirmed && open.hash === decline[1]) {
-          return json(409, { error: "a co-sign of this request was sent and may still land; it clears when the chain shows it or the request expires", unreconciled: open });
+          return json(409, { error: "a co-sign of this request may have been sent and may still land; it clears when the chain shows it or the request expires", unreconciled: open });
         }
         const cleared = open?.confirmed === true && open.hash === decline[1];
         try {
@@ -377,7 +377,7 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
             open.kind === "unreadable"
               ? "the server cannot read its record of an earlier owner step"
               : !open.confirmed
-                ? `an earlier owner ${open.kind === "limits" ? "limits change" : "co-sign"} was sent and is not settled on chain yet`
+                ? `an earlier owner ${open.kind === "limits" ? "limits change" : "co-sign"} may have been sent and is not settled on chain yet`
                 : open.kind === "limits"
                   ? `the new limits of ${open.vault} are on chain but not yet in the server's record`
                   : `the co-signed request ${open.hash!.slice(0, 8)}… is on chain but still in the server's queue`,
