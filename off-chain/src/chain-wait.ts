@@ -68,6 +68,13 @@ type Search = {
   unplaced: Moves[];
   frontier: Block;
   done: Set<string>;
+  /**
+   * On Blockfrost, the index within the frontier block of the first of its
+   * transactions at the address not yet passed, where the next check's
+   * history starts: a block can hold more of them than a page. Koios's pages
+   * hold 1,000, more than a block can, and it keeps none.
+   */
+  next?: number;
 };
 // Searches still under way, per provider, by address and transaction; one
 // that finds its answer is dropped, and past the cap the least recently
@@ -152,17 +159,24 @@ async function txMoves(provider: ChainProvider, txHash: string): Promise<Moves> 
  * height then hash, so its pages hold still, and from the block before, so
  * the frontier block is in the answer whether its bound counts that block or not.
  */
-async function historyPage(provider: ChainProvider, address: string, height: number, page: number): Promise<{ rows: { txHash: string; height: number }[]; full: boolean }> {
+async function historyPage(
+  provider: ChainProvider,
+  address: string,
+  height: number,
+  page: number,
+  index?: number,
+): Promise<{ rows: { txHash: string; height: number; index?: number }[]; full: boolean }> {
   const koios = provider instanceof KoiosProvider;
   const size = koios ? PAGE.koios : PAGE.blockfrost;
+  // Blockfrost's `from` takes a block and, after a colon, the index in it to start at.
   const rows = koios
     ? await provider.post(`address_txs?order=block_height.asc,tx_hash.asc&offset=${(page - 1) * size}&limit=${size}`, { _addresses: [address], _after_block_height: height - 1 })
-    : await provider.get(`addresses/${address}/transactions?order=asc&count=${size}&page=${page}&from=${height}`);
+    : await provider.get(`addresses/${address}/transactions?order=asc&count=${size}&page=${page}&from=${height}${index === undefined ? "" : `:${index}`}`);
   if (!Array.isArray(rows)) throw new Error(`no history read for ${address}`);
   return {
-    rows: (rows as { tx_hash?: unknown; block_height?: unknown }[])
+    rows: (rows as { tx_hash?: unknown; block_height?: unknown; tx_index?: unknown }[])
       .filter((t) => typeof t?.tx_hash === "string" && Number.isSafeInteger(t.block_height) && (t.block_height as number) >= height)
-      .map((t) => ({ txHash: t.tx_hash as string, height: t.block_height as number }))
+      .map((t) => ({ txHash: t.tx_hash as string, height: t.block_height as number, ...(!koios && Number.isSafeInteger(t.tx_index) ? { index: t.tx_index as number } : {}) }))
       .sort((x, y) => x.height - y.height),
     full: rows.length >= size,
   };
@@ -235,7 +249,7 @@ export async function addressReflects(provider: ChainProvider, address: string, 
     searches.delete(key);
     searches.set(key, kept);
     if (searches.size > SEARCHES_MAX) searches.delete(searches.keys().next().value!);
-    const s: Search = { followed: new Set(kept.followed), unplaced: [...kept.unplaced], frontier: kept.frontier, done: new Set(kept.done) };
+    const s: Search = { ...kept, followed: new Set(kept.followed), unplaced: [...kept.unplaced], done: new Set(kept.done) };
     // What an earlier check followed may be listed now: each followed
     // output's transaction spent one descended from `txHash`'s, as its
     // inputs showed, so a listed one is on chain after it.
@@ -253,16 +267,24 @@ export async function addressReflects(provider: ChainProvider, address: string, 
     // sit, replaced the anchor's block, and the search starts over. Reads
     // are kept back for that.
     const from = s.frontier.height;
+    const fromIndex = s.next;
     const pages: { txHash: string; height: number }[][] = [];
+    /** A row of the frontier block was read or skipped: the next check starts after it. */
+    const passed = (r: { height: number; index?: number }) => {
+      if (r.index !== undefined && r.height === s.frontier.height) s.next = r.index + 1;
+    };
     let moved: string | undefined;
     let found = false;
     const room = () => MAX_READS - reads - (pages.length + 2);
     scan: for (let page = 1; room() > 1; page++) {
-      const { rows, full } = await historyPage(provider, address, from, page);
+      const { rows, full } = await historyPage(provider, address, from, page, fromIndex);
       reads++;
       pages.push(rows);
       for (const r of rows) {
-        if (r.height === s.frontier.height && s.done.has(r.txHash)) continue;
+        if (r.height === s.frontier.height && s.done.has(r.txHash)) {
+          passed(r);
+          continue;
+        }
         if (room() < 1) break scan;
         const moves = await txMoves(provider, r.txHash);
         reads++;
@@ -271,9 +293,11 @@ export async function addressReflects(provider: ChainProvider, address: string, 
           s.frontier = { height: r.height, hash: "" };
           s.done = new Set();
           s.unplaced = [];
+          s.next = undefined;
           moved = r.txHash;
         }
         s.done.add(r.txHash);
+        passed(r);
         s.unplaced.push(moves);
         follow(s, address);
         if ([...s.followed].some((ref) => listed.has(ref))) {
@@ -302,7 +326,7 @@ export async function addressReflects(provider: ChainProvider, address: string, 
         .map((r) => r.txHash)
         .join();
     const again: { txHash: string; height: number }[][] = [];
-    for (let page = 1; page <= pages.length; page++) again.push((await historyPage(provider, address, from, page)).rows);
+    for (let page = 1; page <= pages.length; page++) again.push((await historyPage(provider, address, from, page, fromIndex)).rows);
     if (upTo(again) !== upTo(pages)) return false;
     const start = await blockOf(provider, anchor.txHash);
     if (start === "absent" || start.hash !== anchor.hash) {

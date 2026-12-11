@@ -55,10 +55,13 @@ describe("whether a held refill is seen", () => {
         if (!moves[m]) throw notFound;
         return moves[m];
       }
-      const page = /^addresses\/(addr_test1[0-9a-z]+)\/transactions\?order=asc&count=(\d+)&page=(\d+)&from=(\d+)$/.exec(url);
+      // `from` is a block height, optionally with the index in that block to start at.
+      const page = /^addresses\/(addr_test1[0-9a-z]+)\/transactions\?order=asc&count=(\d+)&page=(\d+)&from=(\d+)(?::(\d+))?$/.exec(url);
       if (page) {
-        const [, a, count, n, from] = page.map((x, i) => (i === 1 ? x : Number(x))) as [string, string, number, number, number];
-        const rows = (history[a] ?? []).filter((t) => t.block_height >= from).sort((x, y) => x.block_height - y.block_height || x.tx_index - y.tx_index);
+        const [, a, count, n, from, index] = page.map((x, i) => (i === 1 ? x : Number(x ?? 0))) as [string, string, number, number, number, number];
+        const rows = (history[a] ?? [])
+          .filter((t) => t.block_height > from || (t.block_height === from && t.tx_index >= index))
+          .sort((x, y) => x.block_height - y.block_height || x.tx_index - y.tx_index);
         return rows.slice((n - 1) * count, n * count);
       }
       throw new Error(`unexpected read ${url}`);
@@ -183,6 +186,28 @@ describe("whether a held refill is seen", () => {
       expect(Math.max(...perCheck)).toBeLessThanOrEqual(10);
     });
 
+    it("goes on inside a block holding more of the address's transactions than three pages", async () => {
+      // Review finding advance-within-dense-frontier-block: 350 deposits to
+      // the vault's address in the block after the refill's, then the limits
+      // change that spent its output; each check reads one page at most.
+      const deposits = Array.from({ length: 350 }, (_, i) => `c${(i + 1).toString(16).padStart(63, "0")}`);
+      const funding = "7ebfe491358b8f55175de60b78dd6b7972722623fac658b4ace3dde850610a8b";
+      const spender = "5b1f0c3b5e6a7d8e9f00112233445566778899aabbccddeeff0011223344556b";
+      const c = chain(
+        found,
+        { ...floatListsIt, [vault.address]: [spender] },
+        { [vault.address]: [row(H, 4_118_230), ...deposits.map((d, i) => row(d, 4_118_231, i)), row(spender, 4_118_232)] },
+        {
+          [H]: refill,
+          [spender]: { ...limitsChange, hash: spender },
+          ...Object.fromEntries(deposits.map((d, i) => [d, { hash: d, inputs: [input(owner, funding, i + 2)], outputs: [out(vault.address, 0)] }])),
+        },
+      );
+      const answers: (boolean | null)[] = [];
+      while (answers.at(-1) !== true && answers.length < 120) answers.push(await seen(c));
+      expect(answers.at(-1)).toBe(true);
+    });
+
     it("starts over from the refill when a rollback replaced a block it had read", async () => {
       // Review finding invalidate-rolled-back-history: a first check reads
       // past deposits in blocks a rollback then replaces; on the new chain an
@@ -283,7 +308,7 @@ describe("whether a held refill is seen", () => {
       expect(await seen(c)).toBe(null);
       let from = 0;
       c.before = (url) => {
-        const at = /&from=(\d+)$/.exec(url)?.[1];
+        const at = /&from=(\d+)(?::\d+)?$/.exec(url)?.[1];
         if (!at || Number(at) === 4_118_230) return;
         from = Number(at);
         c.before = () => {};
