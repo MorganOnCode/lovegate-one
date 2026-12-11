@@ -126,18 +126,21 @@ const say = (text: string) => (status.textContent = text);
 
 /**
  * The live demo's owner signer, when the dev server relays one (vite.config.ts,
- * OWNER_SIGNER_PORT): the server runs the owner's CLI command with its test
- * owner key. It is used only when it acts on the fleet this page shows, and
- * then it handles the four owner actions (co-sign, freeze, unfreeze, limits)
- * even when a browser wallet is connected; a wallet still moves a drip.
+ * OWNER_SIGNER_PORT). A page served with the relay is in hosted mode for
+ * good: the four owner actions (co-sign, freeze, unfreeze, limits) go
+ * only to the server, and are off, never handed to a browser wallet, while
+ * the signer is unreachable or acts on another fleet than this page shows. A
+ * connected wallet only moves drips.
  */
+// Set by vite.config.ts: whether this dev server relays an owner signer.
+declare const __OWNER_RELAY__: boolean;
+const hosted = __OWNER_RELAY__;
 let ownerSigner: { connection: string; fleet: string } | null = null;
 let signerMismatch = "";
 let ownerJobRunning = false;
 
 async function readOwnerSigner(d: DeploymentRecord): Promise<void> {
-  ownerSigner = null;
-  signerMismatch = "";
+  if (!hosted) return;
   let info: { connection?: string; fleet?: string | null } | null = null;
   try {
     const res = await fetch("/api/owner/info");
@@ -145,12 +148,21 @@ async function readOwnerSigner(d: DeploymentRecord): Promise<void> {
   } catch {
     info = null;
   }
-  if (!info) return;
-  if (info.fleet && info.fleet === fleetIdentity(d) && info.connection?.startsWith(`${network} via `)) {
+  // Assigned together, after the read, so no click sees a half-updated state.
+  if (info?.fleet && info.fleet === fleetIdentity(d) && info.connection?.startsWith(`${network} via `)) {
     ownerSigner = { connection: info.connection, fleet: info.fleet };
+    signerMismatch = "";
   } else {
-    signerMismatch = "This server's owner signer acts on another deployment or network than this page shows, so its owner actions are off.";
+    ownerSigner = null;
+    signerMismatch = info
+      ? "This server's owner signer acts on another deployment or network than this page shows, so owner actions are off."
+      : "This server's owner signer is not answering, so owner actions are off until it does.";
   }
+}
+
+/** Where an owner action goes: the server, nowhere (hosted but not ready), or the browser wallet. */
+function ownerRoute(): "server" | "off" | "wallet" {
+  return hosted ? (ownerSigner ? "server" : "off") : "wallet";
 }
 
 type OwnerJob = { id?: string; action?: string; state?: string; log?: string[]; error?: string };
@@ -174,7 +186,7 @@ async function followJob(job: OwnerJob): Promise<void> {
       }
     }
     const lines = (job.log ?? []).slice(-3).join("; ");
-    say(job.state === "done" ? `Done: ${job.action}. ${lines}` : `Failed: ${job.action}. ${lines}`);
+    say(job.state === "done" ? `Done: ${job.action}. ${lines}` : `Stopped: ${job.action}. ${lines}`);
   } finally {
     ownerJobRunning = false;
   }
@@ -182,24 +194,44 @@ async function followJob(job: OwnerJob): Promise<void> {
 }
 
 /**
+ * After a POST whose answer was lost, find what the server did with it by the
+ * page's own request id: follow the job it started, or give the control back
+ * when the server says none was started. It never sends the action again.
+ */
+async function recoverRequest(requestId: string, release: () => void): Promise<void> {
+  try {
+    const res = await fetch(`/api/owner/requests/${requestId}`);
+    if (res.status === 404) {
+      say("The server started nothing for that press; you can try again.");
+      return release();
+    }
+    if (!res.ok) throw new Error(`status ${res.status}`);
+    return await followJob(await res.json());
+  } catch (err) {
+    const again = h("button", { type: "button" }, "Check again");
+    again.addEventListener("click", () => void recoverRequest(requestId, release));
+    status.replaceChildren(`No answer from the server (${(err as Error).message}); the action may have started. Do not press it again. `, again);
+  }
+}
+
+/**
  * Start one owner action on the server and follow it. `release` gives the
- * pressed control back when the server definitely did not start it.
+ * pressed control back only when the server definitely did not start it.
  */
 async function runOwner(path: string, body: unknown, release: () => void): Promise<void> {
+  const requestId = [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("");
   let res: Response;
   let job: OwnerJob;
   try {
     res = await fetch(`/api/owner${path}`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", "x-owner-request": requestId },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     job = await res.json();
-  } catch (err) {
+  } catch {
     // No answer: the request may or may not have reached the signer.
-    say(`No answer from the server (${(err as Error).message}). Refresh before trying again: a started action shows in the fleet, queue or card.`);
-    release();
-    return;
+    return recoverRequest(requestId, release);
   }
   if (!res.ok || !job.id) {
     say(`Not started: ${job.error ?? res.status}`);
@@ -293,7 +325,7 @@ async function agentCard(
   }
   if (spends.length === 0) list.append(h("li", { class: "muted" }, "No spends yet."));
   card.append(h("h4", {}, "Recent spends"), list, trailDownload(v.name, history));
-  if (ownerSigner && unit === "lovelace") card.append(limitsForm(v));
+  if (hosted && unit === "lovelace") card.append(limitsForm(v));
   if (unit === "lovelace") card.append(dripSection(vault, now, vesting));
   return card;
 }
@@ -312,6 +344,7 @@ function limitsForm(v: VaultDeployment): HTMLElement {
   ) as HTMLFormElement;
   form.addEventListener("submit", (e) => {
     e.preventDefault();
+    if (ownerRoute() !== "server") return void say(signerMismatch);
     const data = new FormData(form);
     const button = form.querySelector("button")!;
     button.setAttribute("disabled", "");
@@ -449,7 +482,9 @@ async function fleetPanel(d: DeploymentRecord): Promise<HTMLElement> {
   const f = await fleet.read();
   const button = h("button", { type: "button", class: f.frozen ? "" : "danger" }, f.frozen ? "Unfreeze the fleet" : "Freeze every agent");
   button.addEventListener("click", async () => {
-    if (ownerSigner) {
+    const route = ownerRoute();
+    if (route === "off") return say(signerMismatch);
+    if (route === "server") {
       button.setAttribute("disabled", "");
       return runOwner(f.frozen ? "/unfreeze" : "/freeze", undefined, () => button.removeAttribute("disabled"));
     }
@@ -519,7 +554,9 @@ function pendingRow(d: DeploymentRecord, file: string, p: PendingCosign, now: nu
   const button = h("button", { type: "button" }, expired ? "Expired" : "Check, co-sign and submit");
   if (expired || !v) button.setAttribute("disabled", "");
   button.addEventListener("click", async () => {
-    if (!wallet && !ownerSigner) return say("Connect the owner's wallet first.");
+    const route = ownerRoute();
+    if (route === "off") return say(signerMismatch);
+    if (route === "wallet" && !wallet) return say("Connect the owner's wallet first.");
     if (!v) return;
     try {
       // Sign only what the request says: the transaction itself is checked.
@@ -528,7 +565,7 @@ function pendingRow(d: DeploymentRecord, file: string, p: PendingCosign, now: nu
       if (file !== p.id || p.id !== p.txHash) problems.push("the request's file does not name its transaction");
       if (problems.length > 0) return say(`Not signed: ${problems.join("; ")}`);
       // The server's CLI checks the request again before it signs (cosignAndSubmit).
-      if (ownerSigner) {
+      if (route === "server") {
         button.setAttribute("disabled", "");
         return await runOwner(`/cosign/${file}`, undefined, () => button.removeAttribute("disabled"));
       }
@@ -569,7 +606,7 @@ function walletBar(): HTMLElement {
   }
   const names = installedWallets();
   if (names.length === 0) {
-    if (!ownerSigner) bar.append("No browser wallet found: owner actions (freeze, co-sign) need a CIP-30 wallet; the CLI does the same.");
+    if (!hosted) bar.append("No browser wallet found: owner actions (freeze, co-sign) need a CIP-30 wallet; the CLI does the same.");
     return bar;
   }
   for (const name of names) {
@@ -655,7 +692,7 @@ render().catch((err) => {
 // The live demo changes on its own: read it again each minute, unless an
 // owner action is running or the operator is typing in a form.
 setInterval(() => {
-  if (!ownerSigner || ownerJobRunning || editing() || refreshing) return;
+  if (!hosted || ownerJobRunning || editing() || refreshing) return;
   refreshing = true;
   render()
     .catch((err) => say(`Refresh failed: ${(err as Error).message}`))

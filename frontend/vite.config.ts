@@ -1,4 +1,5 @@
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
+import { networkInterfaces } from "node:os";
 import { resolve } from "node:path";
 
 import { mergeEnvSources, providerEnvFile, readEnvFile, viteEnvSources } from "agentic-defi-off-chain/provider-env";
@@ -98,20 +99,31 @@ function localFiles(network: Network): Plugin {
 }
 
 /**
- * The owner signer relay acts as the owner for whoever reaches this server, so
- * it is installed only on a listener that is loopback or the one private
- * interface named in OWNER_CONSOLE_HOST (the Tailscale address): a wildcard,
- * a LAN address or any other --host stops the server instead.
+ * The addresses the owner signer relay may listen on: loopback, and
+ * OWNER_CONSOLE_HOST only when it is a Tailscale address (100.64.0.0/10)
+ * held by this machine's Tailscale interface. A wildcard, a LAN address or a
+ * name is never one, since the relay acts as the owner for whoever reaches it.
  */
+function ownerRelayHosts(): string[] {
+  const hosts = ["127.0.0.1", "::1", "localhost"];
+  const wanted = (process.env.OWNER_CONSOLE_HOST ?? "").trim();
+  const tailscale = Object.entries(networkInterfaces())
+    .filter(([name]) => name.startsWith("tailscale"))
+    .flatMap(([, addrs]) => (addrs ?? []).map((a) => a.address));
+  const octets = wanted.split(".").map(Number);
+  const inTailnetRange = octets.length === 4 && octets[0] === 100 && octets[1]! >= 64 && octets[1]! <= 127;
+  if (wanted && inTailnetRange && tailscale.includes(wanted)) hosts.push(wanted);
+  return hosts;
+}
+
+/** Stops the dev server when the relay would listen anywhere else (see ownerRelayHosts). */
 function ownerRelayGuard(): Plugin {
   return {
     name: "agent-console-owner-relay-guard",
     configResolved(config) {
-      if (!process.env.OWNER_SIGNER_PORT) return;
       const host = config.server.host;
-      const allowed = ["127.0.0.1", "::1", "localhost", (process.env.OWNER_CONSOLE_HOST ?? "").trim()].filter(Boolean);
-      if (typeof host !== "string" || !allowed.includes(host)) {
-        throw new Error(`The owner signer relay serves loopback or OWNER_CONSOLE_HOST only, not host ${String(host)}`);
+      if (typeof host !== "string" || !ownerRelayHosts().includes(host)) {
+        throw new Error(`The owner signer relay serves loopback or this machine's Tailscale address in OWNER_CONSOLE_HOST only, not host ${String(host)}`);
       }
     },
   };
@@ -123,11 +135,14 @@ function ownerRelayGuard(): Plugin {
 // server.proxy below), so it reaches the chain only where a relay serves it.
 const PROVIDER_KEYS = ["DEMETER_API_KEY", "BLOCKFROST_PROJECT_ID", "BLOCKFROST_URL", "BLOCKFROST_NETWORK", "KOIOS_API_KEY"] as const;
 
-export default defineConfig(({ command, mode }) => {
+export default defineConfig(({ command, mode, isPreview }) => {
   // The process environment, then the mode files, .env.local and .env, as
   // Vite orders them, then the provider file kept outside the project; each
   // source stays separate so a Blockfrost key keeps its own URL.
   const env = mergeEnvSources([...viteEnvSources(root, mode), readEnvFile(providerEnvFile())]);
+  // The owner relay runs only under the dev server; `vite preview` reports
+  // command "serve" too, so isPreview tells them apart.
+  const relay = Boolean(process.env.OWNER_SIGNER_PORT) && command === "serve" && !isPreview;
   const network = networkOf(env.CARDANO_NETWORK);
   const koiosKey = (env.KOIOS_API_KEY ?? "").trim();
   const keys = command === "serve" ? Object.fromEntries(PROVIDER_KEYS.map((k) => [k, (env[k] ?? "").trim()])) : {};
@@ -135,7 +150,7 @@ export default defineConfig(({ command, mode }) => {
     envDir: root,
     // No variable reaches the page by prefix; the network and keys go through define.
     envPrefix: ["AGENT_CONSOLE_UNUSED_"],
-    define: { __PROVIDER_KEYS__: JSON.stringify(keys), __NETWORK__: JSON.stringify(network) },
+    define: { __PROVIDER_KEYS__: JSON.stringify(keys), __NETWORK__: JSON.stringify(network), __OWNER_RELAY__: JSON.stringify(relay) },
     plugins: [nodePolyfills({
         include: ["buffer", "crypto", "stream", "util", "events", "process"],
         // With globals on, the plugin rewrites imports in the linked ../off-chain
@@ -143,7 +158,7 @@ export default defineConfig(({ command, mode }) => {
         // off-chain/node_modules where the plugin is not installed and the build
         // fails. src/globals.ts sets the globals instead.
         globals: { Buffer: false, global: false, process: false },
-      }), localFiles(network), ownerRelayGuard()],
+      }), localFiles(network), ...(relay ? [ownerRelayGuard()] : [])],
     server: {
       port: Number(process.env.FRONTEND_PORT ?? 5173),
       host: "127.0.0.1",
@@ -154,9 +169,10 @@ export default defineConfig(({ command, mode }) => {
       // cannot read it directly; the dev server relays it under /koios.
       proxy: {
         // The live demo's owner signer (off-chain/src/demo/owner-signer.ts),
-        // only when OWNER_SIGNER_PORT names it: it listens on loopback, so it
-        // is reached from elsewhere only through this server's own address.
-        ...(process.env.OWNER_SIGNER_PORT
+        // only when OWNER_SIGNER_PORT names it and only for the dev server,
+        // whose listener ownerRelayGuard checks: `vite preview` reuses this
+        // proxy but binds its own host, so it never gets the relay.
+        ...(relay
           ? {
               "/api/owner": {
                 target: `http://127.0.0.1:${Number(process.env.OWNER_SIGNER_PORT)}`,
