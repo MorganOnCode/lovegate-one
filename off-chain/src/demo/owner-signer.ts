@@ -69,8 +69,9 @@ export type OwnerSignerOptions = {
  * so, and every action that relies on them is refused. A step that cannot
  * be read at all is kind "unreadable", and refuses them too.
  */
-// signed: the command said it signed, so it may have been sent; before that
-// nothing was sent. A step kept before this field was kept once signed.
+// signed: true once the command said it signed, so it may have been sent;
+// false before that, when nothing was sent; absent in a step kept before the
+// field existed, whose stage is unknown.
 export type Unreconciled =
   | { fleet: string | null; kind: "limits" | "cosign"; vault: string | null; hash: string | null; confirmed: boolean; signed?: boolean }
   | { fleet: null; kind: "unreadable"; vault: null; hash: null; confirmed: false };
@@ -89,7 +90,8 @@ export function readUnreconciled(file: string): Unreconciled | null {
   if (!existsSync(file)) return null;
   const u = JSON.parse(readFileSync(file, "utf8")) as Extract<Unreconciled, { kind: "limits" | "cosign" }>;
   if (u === null || typeof u !== "object" || (u.kind !== "limits" && u.kind !== "cosign")) throw new Error("the kept owner step is not one");
-  return { ...u, confirmed: u.confirmed !== false, signed: u.signed !== false };
+  const { signed, ...rest } = u;
+  return { ...rest, confirmed: u.confirmed !== false, ...(typeof signed === "boolean" ? { signed } : {}) };
 }
 
 export type Job = {
@@ -305,13 +307,17 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
     try {
       const path = (req.url ?? "").split("?")[0]!;
       if (req.method === "GET" && path === "/owner/info") {
+        // The running job, the deployment and the kept step are read
+        // together, after any chain lookup settling the step: never a job
+        // state from before it.
+        const kept = await unreconciled();
         let fleet: string | null = null;
         try {
           fleet = opts.fleet();
         } catch {
           fleet = null;
         }
-        return json(200, { connection: opts.connection, fleet, actions: ["cosign", "freeze", "unfreeze", "limits", "deposit", "decline"], depositVault: opts.depositVault, running: running?.id ?? null, unreconciled: await unreconciled() });
+        return json(200, { connection: opts.connection, fleet, actions: ["cosign", "freeze", "unfreeze", "limits", "deposit", "decline"], depositVault: opts.depositVault, running: running?.id ?? null, unreconciled: kept });
       }
       const jobRead = /^\/owner\/jobs\/([0-9a-f]{16})$/.exec(path);
       if (req.method === "GET" && jobRead) {

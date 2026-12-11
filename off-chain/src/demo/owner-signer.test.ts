@@ -2,7 +2,11 @@ import type { AddressInfo } from "node:net";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { createOwnerSigner, type Unreconciled, type VaultInfo } from "./owner-signer.js";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { createOwnerSigner, readUnreconciled, type Unreconciled, type VaultInfo } from "./owner-signer.js";
 
 // The live demo's owner signer must run only the owner's commands, with
 // checked arguments, from the console's own page, one at a time, and must
@@ -285,6 +289,24 @@ describe("the owner signer", () => {
     await looking;
     expect((await pressed).status).toBe(202);
     expect(s.kept()).toMatchObject({ kind: "cosign", hash: OTHER, confirmed: false });
+  });
+
+  // A drain check reads whether a job runs from /owner/info: it must not
+  // report the signer idle while a freeze admitted during a chain lookup runs.
+  it("reports the job that runs once a chain lookup for a kept step ends", async () => {
+    const s = await start({ slowChain: true, hold: true, kept: { fleet: "preprod:7ebfe491#1", kind: "limits", vault: "agent-3", hash: HASH, confirmed: false, signed: true } });
+    const reading = fetch(`${s.base}/owner/info`).then((r) => r.json() as Promise<{ running: string | null }>);
+    while (s.looked.length === 0) await new Promise((r) => setTimeout(r, 5));
+    const freeze = (await (await s.post("/owner/freeze")).json()) as { id: string };
+    s.releaseChain();
+    expect((await reading).running).toBe(freeze.id);
+  });
+
+  // A step kept by a signer from before the signed field: its stage is not known.
+  it("reads a step kept without a signed field as of unknown stage, still a guard", () => {
+    const file = join(mkdtempSync(join(tmpdir(), "owner-kept-")), "kept.json");
+    writeFileSync(file, JSON.stringify({ fleet: "preprod:7ebfe491#1", kind: "cosign", vault: null, hash: ID, confirmed: false }));
+    expect(readUnreconciled(file)).toEqual({ fleet: "preprod:7ebfe491#1", kind: "cosign", vault: null, hash: ID, confirmed: false });
   });
 
   it("lets a command that stopped before it signed go, since it sent nothing", async () => {
