@@ -2,31 +2,38 @@ import type { AddressInfo } from "node:net";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { createOwnerSigner } from "./owner-signer.js";
+import { createOwnerSigner, type VaultInfo } from "./owner-signer.js";
 
 // The live demo's owner signer must run only the owner's four commands, with
-// checked arguments, from the console's own page, one at a time, and must not
-// serve a recovery phrase in a job log (the brief's constraints: owner
+// checked arguments, from the console's own page, one at a time, and must
+// send the page only a receipt it composed (the brief's constraints: owner
 // actions only, Tailscale and loopback only, never expose the key).
 
 const ORIGIN = "http://100.116.155.128:5180";
-const ID = "86d47b79c1e3a0f52b6d4e8a9c7f1b2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b";
+const ID = "86d47b7932894a3ea6a242368f4df82c4e0bb629616fccc96e63a98dec564374";
+const HASH = "0b15b95efadb18b6ed835f11483d0e7e30ce05684b4670274f0699a246da1d0c";
+const VAULTS: VaultInfo[] = [
+  { name: "agent-1", ada: true },
+  { name: "agent-3", ada: true },
+  { name: "tokens", ada: false },
+];
 let close: () => void = () => {};
 afterEach(() => close());
 
-async function start(lines: string[] = ["  fleet frozen (apply): ab12"], code = 0) {
+async function start(opts: { lines?: string[]; code?: number; vaults?: () => VaultInfo[]; hold?: boolean } = {}) {
   const runs: string[][] = [];
   let release: () => void = () => {};
-  const gate = new Promise<void>((r) => (release = r));
+  const gate = opts.hold ? new Promise<void>((r) => (release = r)) : Promise.resolve();
   const server = createOwnerSigner({
     connection: "preprod via Koios public API",
     origins: [ORIGIN],
-    vaults: () => ["agent-1", "agent-3"],
+    fleet: () => "preprod:7ebfe491#1",
+    vaults: opts.vaults ?? (() => VAULTS),
     run: async (argv, line) => {
       runs.push(argv);
       await gate;
-      lines.forEach(line);
-      return code;
+      (opts.lines ?? []).forEach(line);
+      return opts.code ?? 0;
     },
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -37,61 +44,106 @@ async function start(lines: string[] = ["  fleet frozen (apply): ab12"], code = 
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const post = (path: string, body?: unknown, origin = ORIGIN) =>
     fetch(`${base}${path}`, { method: "POST", headers: { origin, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
-  const job = async (id: string) => (await fetch(`${base}/owner/jobs/${id}`)).json();
-  return { runs, post, job, release };
+  const settled = async (id: string) => {
+    for (;;) {
+      const job = await (await fetch(`${base}/owner/jobs/${id}`)).json();
+      if (job.state !== "running") return job;
+      await new Promise((r) => setTimeout(r, 5));
+    }
+  };
+  /** Post, then wait for the job to end, so the next action is not refused as busy. */
+  const act = async (path: string, body?: unknown) => {
+    const res = await post(path, body);
+    const job = await res.json();
+    if (res.status === 202) await settled(job.id);
+    return res.status;
+  };
+  return { runs, post, act, settled, release, base };
 }
 
 describe("the owner signer", () => {
-  it("runs each owner action as its CLI command", async () => {
+  it("runs each owner action as its own CLI command", async () => {
     const s = await start();
-    const answers = [
-      await s.post("/owner/freeze"),
-    ];
-    s.release();
-    await new Promise((r) => setTimeout(r, 20));
-    answers.push(await s.post("/owner/unfreeze"));
-    await new Promise((r) => setTimeout(r, 20));
-    answers.push(await s.post(`/owner/cosign/${ID}`));
-    await new Promise((r) => setTimeout(r, 20));
-    answers.push(await s.post("/owner/limits", { name: "agent-3", budget: "30", cosign: "10" }));
-    expect(answers.map((a) => a.status)).toEqual([202, 202, 202, 202]);
-    expect(s.runs).toEqual([["freeze"], ["unfreeze"], ["cosign", ID], ["vault-limits", "agent-3", "30", "10"]]);
+    expect(await s.act("/owner/freeze")).toBe(202);
+    expect(await s.act("/owner/unfreeze")).toBe(202);
+    expect(await s.act(`/owner/cosign/${ID}`)).toBe(202);
+    expect(await s.act("/owner/limits", { name: "agent-3", budget: "30", cosign: "8" })).toBe(202);
+    expect(s.runs).toEqual([["freeze"], ["unfreeze"], ["cosign", ID], ["vault-limits", "agent-3", "30", "8"]]);
   });
 
-  it("refuses everything else without running a command", async () => {
+  it("refuses requests that are not one of the owner actions with valid arguments", async () => {
     const s = await start();
-    const refusals = await Promise.all([
-      s.post("/owner/close", { name: "agent-3" }),
-      s.post("/owner/cosign/../../.env.local"),
-      s.post("/owner/cosign/ABC"),
-      s.post("/owner/limits", { name: "agent-9", budget: "30", cosign: "10" }),
-      s.post("/owner/limits", { name: "agent-3", budget: "30; rm -rf /", cosign: "10" }),
-      s.post("/owner/limits", { name: "agent-3", budget: "5000", cosign: "10" }),
-      s.post("/owner/limits", { name: "agent-3", budget: "0", cosign: "0" }),
-      s.post("/owner/limits", { name: "agent-3", budget: "10", cosign: "20" }),
-      s.post("/owner/freeze", undefined, "https://example.com"),
-      s.post("/owner/freeze", undefined, ""),
-    ]);
-    expect(refusals.map((r) => r.status)).toEqual([404, 404, 400, 400, 400, 400, 400, 400, 403, 403]);
+    const statuses = [
+      await s.act("/owner/close", { name: "agent-3" }),
+      await s.act("/owner/cosign/ABC"),
+      await s.act("/owner/limits", { name: "agent-9", budget: "30", cosign: "10" }),
+      await s.act("/owner/limits", { name: "tokens", budget: "30", cosign: "10" }),
+      await s.act("/owner/limits", { name: "agent-3", budget: "30; rm -rf /", cosign: "10" }),
+      await s.act("/owner/limits", { name: "agent-3", budget: "5000", cosign: "10" }),
+      await s.act("/owner/limits", { name: "agent-3", budget: "0", cosign: "0" }),
+      await s.act("/owner/limits", { name: "agent-3", budget: "10", cosign: "20" }),
+    ];
+    expect(statuses).toEqual([404, 400, 400, 400, 400, 400, 400, 400]);
+    expect(s.runs).toEqual([]);
+  });
+
+  it("refuses an owner action from any page but the console's", async () => {
+    const s = await start();
+    const statuses = [(await s.post("/owner/freeze", undefined, "https://example.com")).status, (await s.post("/owner/freeze", undefined, "")).status];
+    expect(statuses).toEqual([403, 403]);
     expect(s.runs).toEqual([]);
   });
 
   it("runs one action at a time", async () => {
-    const s = await start();
+    const s = await start({ hold: true });
     const first = await s.post("/owner/freeze");
     const second = await s.post("/owner/unfreeze");
     expect([first.status, second.status]).toEqual([202, 409]);
     expect(s.runs).toEqual([["freeze"]]);
   });
 
-  it("reports the command's output and result, withholding a phrase-shaped line", async () => {
+  it("sends the page a receipt of steps and hashes, never the command's own output", async () => {
     const phrase = "abandon ability able about above absent absorb abstract absurd abuse access accident";
-    const s = await start(["  owner co-signed refill 86d47b79: ab12", `OWNER_MNEMONIC=${phrase}`], 1);
-    const { id } = await (await s.post(`/owner/cosign/${ID}`)).json();
-    s.release();
-    await new Promise((r) => setTimeout(r, 20));
-    const job = await s.job(id);
+    const s = await start({
+      lines: [
+        "Network: preprod via Koios public API",
+        `  fleet frozen (propose): ${HASH}`,
+        "  waiting until 2026-12-11T05:10:00.000Z to apply.....",
+        `OWNER_MNEMONIC=${phrase}`,
+        "Refusing to co-sign: the selected request is not the transaction",
+      ],
+      code: 1,
+    });
+    const { id } = await (await s.post("/owner/freeze")).json();
+    const job = await s.settled(id);
     expect(job.state).toBe("failed");
-    expect(job.log).toEqual(["  owner co-signed refill 86d47b79: ab12", "[line withheld]"]);
+    expect(job.log).toEqual([
+      `fleet frozen (propose): ${HASH}`,
+      "waiting until 2026-12-11T05:10:00.000Z to apply",
+      "failed: refused before signing: the request does not match its transaction or has expired",
+    ]);
+  });
+
+  it("answers other actions when the deployment record cannot be read", async () => {
+    const s = await start({
+      vaults: () => {
+        throw new Error("Unexpected token");
+      },
+    });
+    expect(await s.act("/owner/limits", { name: "agent-3", budget: "30", cosign: "8" })).toBe(503);
+    expect(await s.act("/owner/freeze")).toBe(202);
+    expect(s.runs).toEqual([["freeze"]]);
+  });
+
+  it("keeps only the latest twenty jobs", async () => {
+    const s = await start();
+    const ids: string[] = [];
+    for (let i = 0; i < 21; i++) {
+      const { id } = await (await s.post("/owner/freeze")).json();
+      await s.settled(id);
+      ids.push(id);
+    }
+    expect((await fetch(`${s.base}/owner/jobs/${ids[0]}`)).status).toBe(404);
+    expect((await fetch(`${s.base}/owner/jobs/${ids[20]}`)).status).toBe(200);
   });
 });

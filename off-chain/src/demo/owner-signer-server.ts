@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 
 import { createProvider, deploymentName, describeConnection, loadDeployment, loadEnv, resolveNetwork } from "../node.js";
+import { fleetIdentity, requirePublicPreprod } from "./live-boundary.js";
 import { createOwnerSigner } from "./owner-signer.js";
 
 // Starts the live demo's owner signer (see owner-signer.ts) on 127.0.0.1.
@@ -10,11 +11,12 @@ import { createOwnerSigner } from "./owner-signer.js";
 //   OWNER_SIGNER_ORIGINS  comma-separated origins of the console page
 //
 // It reads only the root connection file, never a file holding a key, and
-// starts only on preprod. Each CLI it runs is pinned to the connection
-// checked here, so a child that would reach another network stops.
+// starts only on public preprod. Each CLI it runs is pinned to the
+// connection checked here, so a child that would reach another chain stops
+// before it loads the owner's wallet.
 
 const env = loadEnv(["../.env"]);
-if (env.network !== "preprod") throw new Error(`The owner signer runs on preprod only, not ${env.network}`);
+requirePublicPreprod(env, "The owner signer");
 const provider = createProvider(env.provider);
 await resolveNetwork(env, provider);
 const connection = describeConnection(env);
@@ -29,7 +31,8 @@ for (const k of ["OWNER_MNEMONIC", "PROTOCOL_MNEMONIC", "SELLER_MNEMONIC", "AGEN
 const server = createOwnerSigner({
   connection,
   origins,
-  vaults: () => loadDeployment(record)?.vaults.map((v) => v.name) ?? [],
+  fleet: () => fleetIdentity(loadDeployment(record)),
+  vaults: () => (loadDeployment(record)?.vaults ?? []).map((v) => ({ name: v.name, ada: v.budget.policyId === "" })),
   run: (argv, line) =>
     new Promise((resolve, reject) => {
       // The arguments are checked words, passed as a list: no shell reads them.
@@ -37,7 +40,10 @@ const server = createOwnerSigner({
       createInterface({ input: child.stdout }).on("line", line);
       createInterface({ input: child.stderr }).on("line", line);
       child.on("error", reject);
-      child.on("close", (code) => resolve(code ?? 1));
+      child.on("close", (code) => {
+        console.log(`${argv[0]} exited ${code}`);
+        resolve(code ?? 1);
+      });
     }),
 });
 server.listen(port, "127.0.0.1", () => {
