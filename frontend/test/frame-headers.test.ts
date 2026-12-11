@@ -8,16 +8,17 @@ import { describeProvider } from "agentic-defi-off-chain/provider-env";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type ViteDevServer } from "vite";
 
-// A security finding on the hosted console: a page that frames it could steer
+// The hosted console must not be framed: a page that frames it could steer
 // a click onto freeze or co-sign. Every answer the console's server gives a
 // browser must forbid framing: its page and scripts, its own API, the
 // provider relay (whose sandbox stays) and the proxied owner signer.
 //
 // The server here is the console's own configuration (vite.config.ts) in its
 // hosted mode, as the live demo runs it, fed only disposable inputs: a
-// throwaway data folder, a stand-in signer and provider, a provider file that
-// does not exist, and a made-up key. No real setting, key or deployment is
-// read or reached.
+// throwaway data folder, an empty folder for its .env files, a stand-in
+// signer and provider, a provider file that does not exist, a made-up key, and
+// none of this process's own chain or signer settings. No real setting, key
+// or deployment is read or reached.
 //
 // The configuration accepts only an https provider address, so the provider
 // gets a made-up https address, and fetch in this process (where the server
@@ -40,7 +41,9 @@ const json = (body: string) => (_req: unknown, res: import("node:http").ServerRe
   res.end(body);
 };
 
-const ENV_KEYS = ["CARDANO_NETWORK", "OWNER_SIGNER_PORT", "CONSOLE_DATA_ROOT", "DEVEX_PROVIDER_ENV", "BLOCKFROST_URL", "BLOCKFROST_PROJECT_ID", "BLOCKFROST_NETWORK", "CARDANO_INIT_EXPECT_CONNECTION", "CONSOLE_PUBLIC_HOST"];
+// Every setting of this process the configuration could read a chain, a key
+// or a signer from is set or cleared here, and put back afterwards.
+const SETTING = /^(CARDANO_|BLOCKFROST_|KOIOS_|DEMETER_|INDEXER_|YACI_|OGMIOS_|NODE_SOCKET_|OWNER_|CONSOLE_|DEVEX_|FRONTEND_)/;
 const saved: Record<string, string | undefined> = {};
 let server: ViteDevServer;
 let base = "";
@@ -49,10 +52,14 @@ let data = "";
 beforeAll(async () => {
   data = mkdtempSync(join(tmpdir(), "frame-policy-"));
   mkdirSync(join(data, "off-chain"), { recursive: true });
+  mkdirSync(join(data, "env"));
   writeFileSync(join(data, "off-chain", "live-agent.log"), "2026-12-11T10:00:00Z live agent for agent-3 on preprod: a round every 30 s, a co-sign request every 6 rounds\n");
   const signer = await listen(json('{"fleet":null}'));
   const provider = await listen(json('{"height":1}'));
-  for (const k of ENV_KEYS) saved[k] = process.env[k];
+  for (const k of Object.keys(process.env).filter((k) => SETTING.test(k))) {
+    saved[k] = process.env[k];
+    delete process.env[k];
+  }
   const url = PROVIDER;
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
     const asked = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
@@ -62,13 +69,13 @@ beforeAll(async () => {
     CARDANO_NETWORK: "preprod",
     OWNER_SIGNER_PORT: String(signer.port),
     CONSOLE_DATA_ROOT: data,
+    CONSOLE_ENV_ROOT: join(data, "env"),
     DEVEX_PROVIDER_ENV: join(data, "no-provider-file.env"),
     BLOCKFROST_URL: url,
     BLOCKFROST_PROJECT_ID: "stand-in-key",
     BLOCKFROST_NETWORK: "preprod",
     CARDANO_INIT_EXPECT_CONNECTION: `preprod via ${describeProvider({ kind: "blockfrost-url", url, key: "stand-in-key" })}`,
   });
-  delete process.env.CONSOLE_PUBLIC_HOST;
   server = await createServer({
     configFile: resolve(import.meta.dirname, "../vite.config.ts"),
     server: { port: 0, host: "127.0.0.1", strictPort: false },
@@ -82,9 +89,9 @@ afterAll(async () => {
   await server?.close();
   globalThis.fetch = realFetch;
   for (const s of stubs) s.close();
-  for (const k of ENV_KEYS) {
-    if (saved[k] === undefined) delete process.env[k];
-    else process.env[k] = saved[k];
+  for (const k of Object.keys(process.env).filter((k) => SETTING.test(k))) delete process.env[k];
+  for (const k of Object.keys(saved)) {
+    process.env[k] = saved[k];
   }
   if (data) rmSync(data, { recursive: true, force: true });
 });

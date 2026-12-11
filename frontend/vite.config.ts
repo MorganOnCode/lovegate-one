@@ -22,6 +22,9 @@ const root = resolve(__dirname, "..");
 // are read. The hosted live demo points it at a separate signing tree, so the
 // files holding keys sit outside every folder this server can serve.
 const dataRoot = process.env.CONSOLE_DATA_ROOT ? resolve(process.env.CONSOLE_DATA_ROOT) : root;
+// Where the .env files are read: the project root, or a folder of its own for
+// a run that must read none of the project's settings (the framing test).
+const envRoot = process.env.CONSOLE_ENV_ROOT ? resolve(process.env.CONSOLE_ENV_ROOT) : root;
 
 // The one network the page shows, the deployment record it reads and the
 // Koios relay it talks to; each Koios address is fixed per network.
@@ -169,7 +172,7 @@ export default defineConfig(({ command, mode, isPreview }) => {
   // The process environment, then the mode files, .env.local and .env, as
   // Vite orders them, then the provider file kept outside the project; each
   // source stays separate so a Blockfrost key keeps its own URL.
-  const env = mergeEnvSources([...viteEnvSources(root, mode), readEnvFile(providerEnvFile())]);
+  const env = mergeEnvSources([...viteEnvSources(envRoot, mode), readEnvFile(providerEnvFile())]);
   // The owner relay runs only under the dev server; `vite preview` reports
   // command "serve" too, so isPreview tells them apart.
   const relay = Boolean(process.env.OWNER_SIGNER_PORT) && command === "serve" && !isPreview;
@@ -182,7 +185,7 @@ export default defineConfig(({ command, mode, isPreview }) => {
   const { pageKeys: keys, relay: blockfrost } =
     command === "serve" && !isPreview ? consoleProvider(env, network, relay) : { pageKeys: {}, relay: null };
   return {
-    envDir: root,
+    envDir: envRoot,
     // No variable reaches the page by prefix; the network and keys go through define.
     envPrefix: ["AGENT_CONSOLE_UNUSED_"],
     define: { __PROVIDER_KEYS__: JSON.stringify(keys), __NETWORK__: JSON.stringify(network), __OWNER_RELAY__: JSON.stringify(relay), __BLOCKFROST_RELAY__: JSON.stringify(blockfrost !== null) },

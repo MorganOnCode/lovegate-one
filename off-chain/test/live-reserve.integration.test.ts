@@ -1,8 +1,7 @@
 // The live demo agent's float on a Yaci devnet at the lowest balance a paid
 // call may leave it (its 4 ADA fee reserve). On preprod the agent kept paying
 // while its co-sign requests expired unanswered, until the float could not
-// pay a refill's own fee and no refill could be built again (review finding
-// cover-expired-refill-fee-reserve). Here a request is queued from that float
+// pay a refill's own fee and no refill could be built again. Here a request is queued from that float
 // and left to expire; a later round's replacement must still build, wait for
 // the owner (8 ADA plus the protocol fee is above the 8 ADA co-sign amount),
 // and land once the owner co-signs. Runs only when a devnet is up.
