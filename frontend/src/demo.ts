@@ -149,6 +149,8 @@ const S = {
   limitsStale: null as { vault: string; hash: string } | null,
   /** When this page itself last set `limitsStale`: a signer read begun earlier does not undo it. */
   limitsStaleAt: 0,
+  /** A request the owner signer reports co-signed on chain while its queue file stays. */
+  cosignOnChain: null as string | null,
 };
 
 // ---------------------------------------------------------------- skeleton
@@ -339,6 +341,7 @@ async function readSigner(d: DeploymentRecord): Promise<void> {
   // page and survives a reload; without the signer, the last word stands.
   const open = S.signer ? (info?.unreconciled ?? null) : undefined;
   if (open !== undefined && asked >= S.limitsStaleAt) S.limitsStale = open?.kind === "limits" && open.vault ? { vault: open.vault, hash: open.hash } : null;
+  if (open !== undefined) S.cosignOnChain = open?.kind === "cosign" ? open.hash : null;
   if (open?.kind === "cosign") {
     S.consumed.add(open.hash);
     S.pending = S.pending.filter((p) => p.file !== open.hash);
@@ -926,6 +929,7 @@ const PILL: Record<string, [string, string, string]> = {
   paying: ["live", "Paying the seller", "Paying"],
   refilling: ["live", "Refilling its wallet", "Refilling"],
   waiting: ["wait", "Waiting for you", "Waiting for you"],
+  confirming: ["live", "Checking the chain", "Checking the chain"],
   between: ["", "Between rounds", "Between rounds"],
   frozen: ["frozen", "Frozen", "Frozen"],
   held: ["held", "Limit held", "Limit held"],
@@ -979,6 +983,15 @@ function heroFigures(d: DeploymentRecord): { vault: number | null; wallet: numbe
   const wallet = S.wallet && (!f || S.wallet.at > f.at) ? S.wallet.ada : f ? f.wallet : null;
   if (stale) return { vault: vaultAda, wallet, left: null, used: null };
   return { vault: vaultAda, wallet, left, used: left === null ? null : max - left };
+}
+
+/**
+ * Why funding, approving and a limits change wait while the server's files
+ * miss a confirmed owner step (the signer refuses them then), or "".
+ */
+function ownerHeld(): string {
+  if (staleLimits()) return staleLimits();
+  return S.cosignOnChain ? "A refill you approved is on chain, but this server's queue still lists it, so funding, approving and limits changes wait until it is cleared." : "";
 }
 
 /** Why the hero's limits cannot be read from the record, or "" when they can. */
@@ -1066,8 +1079,8 @@ function draw(): void {
   $("#s1-state").textContent = fig.vault === null ? "Reading the vault…" : `${fmt(fig.vault)} ADA in the vault`;
   const fundWhy = off
     ? off
-    : staleLimits()
-      ? staleLimits()
+    : ownerHeld()
+      ? ownerHeld()
       : S.depositVault !== name || live === null
       ? "Add 50 test ADA works only for the live agent's own vault."
       : p
@@ -1106,7 +1119,9 @@ function draw(): void {
       ? "Unfreeze in Emergency stop to resume."
       : st === "waiting" || p
         ? "It spends nothing while a request waits."
-        : st === "idle"
+        : st === "confirming"
+          ? "It spends nothing until its last transaction is settled on chain. Nothing waits for you."
+          : st === "idle"
           ? "No agent loop runs on this server right now."
           : "Nothing to press: it runs by itself.";
 
@@ -1140,7 +1155,7 @@ function draw(): void {
     redraw($("#s3-act"), null, () => [jobBox("Signing on the server…", j)]);
   } else if (p) {
     const reqOff = Boolean(j || off);
-    const stale = staleLimits();
+    const stale = ownerHeld();
     redraw($("#s3-act"), `req:${p.file}:${reqOff}:${off}:${stale}:${S.receipts.s3?.at ?? ""}`, () => {
       const ok = h("button", { class: "btn primary", type: "button", id: "btn-approve", "data-id": p.file }, "Approve and sign") as HTMLButtonElement;
       const no = h("button", { class: "btn quiet", type: "button", id: "btn-decline", "data-id": p.file }, S.declining === p.file ? "Declining…" : "Decline") as HTMLButtonElement;
@@ -1438,7 +1453,7 @@ function drawMore(d: DeploymentRecord, v: VaultDeployment, feesText: string, wai
   const off = ownerOff();
   // The form is rebuilt only when what it offers changes, so typed values
   // survive the redraws; its job track and receipt are drawn every time below.
-  const key = `${v.name}:${v.maxSpend}:${v.cosignAbove}:${off}:${waiting}:${Boolean(S.job)}:${staleLimits()}`;
+  const key = `${v.name}:${v.maxSpend}:${v.cosignAbove}:${off}:${waiting}:${Boolean(S.job)}:${ownerHeld()}`;
   if (key !== moreDrawn) {
     moreDrawn = key;
     drawLimitsForm(v, off, waiting);
@@ -1460,8 +1475,8 @@ function drawLimitsForm(v: VaultDeployment, off: string, waiting: boolean): void
   const field = (label: string, name: string, value: bigint) =>
     h("label", { class: "field" }, `${label} `, h("input", { name, type: "number", min: "0", step: "any", value: staleLimits() ? "" : String(toAda(value)), required: "" }), " ADA");
   const submit = h("button", { class: "btn", type: "submit" }, "Sign the change on the server") as HTMLButtonElement;
-  submit.disabled = Boolean(S.job || off || waiting || staleLimits());
-  if (staleLimits()) submit.title = staleLimits();
+  submit.disabled = Boolean(S.job || off || waiting || ownerHeld());
+  if (ownerHeld()) submit.title = ownerHeld();
   const form = h(
     "form",
     { class: "limits" },

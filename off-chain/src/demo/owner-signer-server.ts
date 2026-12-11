@@ -1,10 +1,10 @@
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 import { createProvider, deploymentName, describeConnection, loadDeployment, loadEnv, pendingPath, providerEnvFile, readPendingQueue, resolveNetwork } from "../node.js";
 import { fleetIdentity, requirePublicPreprod } from "./live-boundary.js";
-import { createOwnerSigner, type Unreconciled } from "./owner-signer.js";
+import { createOwnerSigner, readUnreconciled, UNRECONCILED_FILE } from "./owner-signer.js";
 
 // Starts the live demo's owner signer (see owner-signer.ts) on 127.0.0.1.
 //
@@ -31,9 +31,6 @@ if (origins.length === 0) throw new Error("OWNER_SIGNER_ORIGINS is not set: name
 const childEnv: NodeJS.ProcessEnv = { ...process.env, CARDANO_INIT_EXPECT_CONNECTION: connection };
 for (const k of ["OWNER_MNEMONIC", "PROTOCOL_MNEMONIC", "SELLER_MNEMONIC", "AGENT_MNEMONIC"]) delete childEnv[k];
 
-// A confirmed owner step the record or queue did not take in (owner-signer.ts).
-const UNRECONCILED_FILE = ".owner-unreconciled.json";
-
 const server = createOwnerSigner({
   connection,
   origins,
@@ -50,7 +47,7 @@ const server = createOwnerSigner({
   },
   recorded: (txHash) => (loadDeployment(record)?.txs ?? []).some((t) => t.txHash === txHash),
   unreconciled: {
-    get: () => (existsSync(UNRECONCILED_FILE) ? (JSON.parse(readFileSync(UNRECONCILED_FILE, "utf8")) as Unreconciled) : null),
+    get: () => readUnreconciled(UNRECONCILED_FILE),
     set: (u) => {
       if (!u) return rmSync(UNRECONCILED_FILE, { force: true });
       writeFileSync(`${UNRECONCILED_FILE}.tmp`, JSON.stringify(u));

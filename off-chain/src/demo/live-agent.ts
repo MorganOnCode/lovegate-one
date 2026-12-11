@@ -21,6 +21,7 @@ import {
 import { chainTime, Vault } from "../vault.js";
 import { unknownSubmitHash } from "../providers.js";
 import { requirePublicPreprod } from "./live-boundary.js";
+import { readUnreconciled, UNRECONCILED_FILE } from "./owner-signer.js";
 import {
   ADA,
   FLOAT_FEE_RESERVE,
@@ -144,12 +145,18 @@ function client() {
   return { d, agent: new AgentClient(new Vault({ provider, network }, v, contextOf(d)), wallet, { onCosign: queueWriter(d) }) };
 }
 
-/** This vault's request still waiting for the owner, after removing its expired ones. */
+/**
+ * This vault's request still waiting for the owner, after removing its
+ * expired ones. A request the owner signer keeps as co-signed on chain is not
+ * waiting, whatever the queue still lists: the signer clears its file.
+ */
 function waitingRequest(d: ReturnType<typeof client>["d"], now: number): string | undefined {
   let waiting: string | undefined;
+  const kept = readUnreconciled(UNRECONCILED_FILE);
+  const cosigned = kept?.kind === "cosign" ? kept.hash : undefined;
   for (const row of readPendingQueue(d)) {
     const p = row.request;
-    if (p?.vault !== name) continue;
+    if (p?.vault !== name || row.id === cosigned) continue;
     if (p.validUntil > now) waiting ??= p.id;
     else {
       rmSync(pendingPath(d, row.id), { force: true });

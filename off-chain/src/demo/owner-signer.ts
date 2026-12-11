@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 
 // The live demo's owner signer: it lets the hosted console run the owner's
@@ -55,6 +56,14 @@ export type OwnerSignerOptions = {
  * every action that relies on them is refused.
  */
 export type Unreconciled = { fleet: string | null; kind: "limits" | "cosign"; vault: string | null; hash: string };
+
+/** Where the owner signer keeps its unreconciled step, beside the live agent, which reads it too. */
+export const UNRECONCILED_FILE = ".owner-unreconciled.json";
+
+/** The kept step in `file`, or null when there is none. */
+export function readUnreconciled(file: string): Unreconciled | null {
+  return existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Unreconciled) : null;
+}
 
 export type Job = {
   id: string;
@@ -191,22 +200,44 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
   const ops = new Map<string, string>();
   let running: Job | undefined;
 
-  /** The confirmed step still missing from the files, or null once they agree (which clears it). */
-  const unreconciled = (): Unreconciled | null => {
-    const u = opts.unreconciled.get();
-    if (!u) return null;
-    let fleet: string | null = null;
+  // The kept step, also held here: when its file cannot be written or read,
+  // the guard still stands for as long as this process runs.
+  let memo: Unreconciled | null = null;
+  const keep = (u: Unreconciled | null) => {
+    memo = u;
     try {
-      fleet = opts.fleet();
-    } catch {
-      // An unreadable record agrees with nothing: the step stays open.
+      opts.unreconciled.set(u);
+    } catch (err) {
+      console.error(err);
+    }
+  };
+  const kept = (): Unreconciled | null => {
+    try {
+      return opts.unreconciled.get() ?? memo;
+    } catch (err) {
+      console.error(err);
+      return memo;
+    }
+  };
+
+  /**
+   * The confirmed step still missing from the files, or null once they agree
+   * (which clears it). Anything that cannot be read keeps it: a record that is
+   * absent or unreadable, or a queue or record check that fails.
+   */
+  const unreconciled = (): Unreconciled | null => {
+    const u = kept();
+    if (!u) return null;
+    try {
+      const fleet = opts.fleet();
+      const agree = fleet !== null && ((u.fleet !== null && u.fleet !== fleet) || (u.kind === "limits" ? opts.recorded(u.hash) : !opts.queued(u.hash)));
+      if (!agree) return u;
+    } catch (err) {
+      console.error(err);
       return u;
     }
-    if (u.fleet !== fleet || (u.kind === "limits" ? opts.recorded(u.hash) : !opts.queued(u.hash))) {
-      opts.unreconciled.set(null);
-      return null;
-    }
-    return u;
+    keep(null);
+    return null;
   };
 
   return createServer(async (req, res: ServerResponse) => {
@@ -251,7 +282,16 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
         // A co-sign of this request may be running: removing its file then
         // would not stop the signature, only hide it.
         if (running) return json(409, { error: `busy: ${running.action}`, job: running.id });
-        return opts.decline(decline[1]!) ? json(200, { declined: decline[1] }) : json(404, { error: "no such request is waiting" });
+        // A request already co-signed on chain is not declined by removing
+        // its file: the removal only clears the queue.
+        const cleared = unreconciled()?.hash === decline[1];
+        try {
+          if (!opts.decline(decline[1]!)) return json(404, { error: "no such request is waiting" });
+        } catch (err) {
+          console.error(err);
+          return json(500, { error: "the request's file could not be removed" });
+        }
+        return cleared ? json(200, { cleared: decline[1], note: "it was already co-signed on chain; only its queue file was removed" }) : json(200, { declined: decline[1] });
       }
       // A press delivered again (a retried POST, a replayed request) gets the
       // job it already started, never a second signature. It is matched on
@@ -301,6 +341,20 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
         if (raw.length > 200) raw.shift();
         const receipt = receiptOf(text);
         if (receipt) job.log.push(receipt);
+        // A co-sign or limits change the chain confirmed is kept as soon as
+        // the CLI says so, before its own bookkeeping runs: if that, or this
+        // process, stops halfway, the guard is already on disk. It clears
+        // once the record or the queue shows the step.
+        const confirmed = /^stage: confirmed ([0-9a-f]{64})$/.exec(receipt ?? "")?.[1];
+        if (confirmed && ((cmd.argv[0] === "cosign" && confirmed === cmd.argv[1]) || cmd.argv[0] === "vault-limits")) {
+          let fleet: string | null = null;
+          try {
+            fleet = opts.fleet();
+          } catch {
+            fleet = null;
+          }
+          keep({ fleet, kind: cmd.argv[0] === "cosign" ? "cosign" : "limits", vault: cmd.argv[0] === "cosign" ? null : cmd.argv[1]!, hash: confirmed });
+        }
       };
       void opts
         .run(cmd.argv, line)
@@ -311,27 +365,15 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
           job.state = "failed";
         })
         .finally(() => {
-          // A confirmed transaction whose bookkeeping after it failed leaves
-          // the record or the queue saying what is no longer so. A queue file
-          // is removed once more here; whatever still disagrees is kept as
-          // unreconciled, so every page and the guard above see it.
-          const confirmed = [...raw].reverse().map((l) => /^\s*stage: confirmed ([0-9a-f]{64})$/.exec(l)?.[1]).find(Boolean);
-          if (job.state === "failed" && confirmed) {
-            let fleet: string | null = null;
+          // A co-sign that confirmed and then failed may have left its queue
+          // file: remove it once more here. The kept step stays until the
+          // queue no longer lists it.
+          const open = job.state === "failed" ? unreconciled() : null;
+          if (open?.kind === "cosign" && open.hash === cmd.argv[1]) {
             try {
-              fleet = opts.fleet();
-            } catch {
-              fleet = null;
-            }
-            if (cmd.argv[0] === "cosign" && confirmed === cmd.argv[1]) {
-              try {
-                opts.decline(confirmed);
-              } catch {
-                // Still queued: kept as unreconciled below.
-              }
-              if (opts.queued(confirmed)) opts.unreconciled.set({ fleet, kind: "cosign", vault: null, hash: confirmed });
-            } else if (cmd.argv[0] === "vault-limits" && !opts.recorded(confirmed)) {
-              opts.unreconciled.set({ fleet, kind: "limits", vault: cmd.argv[1]!, hash: confirmed });
+              opts.decline(open.hash);
+            } catch (err) {
+              console.error(err);
             }
           }
           if (job.state === "failed") job.log.push(`failed: ${failureOf(raw)}`);

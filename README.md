@@ -351,12 +351,15 @@ relayed for this network:
   pressing again. The signer keeps its latest 20 jobs in memory only: after
   a restart, or once a job leaves those 20, its id is unknown and the page
   asks the operator to check the chain.
-  When the chain confirms a limits change the deployment record then misses,
-  or a co-sign whose queue file cannot be removed, the signer keeps that step
-  in `.owner-unreconciled.json` and shows it at `/owner/info`. Until the
-  record lists the change, or the file is gone, it refuses deposits,
-  co-signs and limits changes, and every page shows the budget as
-  unavailable; freeze and decline stay on.
+  When the CLI reports a co-sign or limits change confirmed on chain, the
+  signer keeps that step in `.owner-unreconciled.json` at once, before the
+  CLI's own bookkeeping, and also in memory should the file not be writable;
+  it shows the step at `/owner/info`. Until the deployment record lists the
+  change, or the co-signed request's queue file is gone, it refuses deposits,
+  co-signs and limits changes; freeze and decline stay on. Every page shows
+  the same: after a missed limits change the budget is unavailable, and a
+  co-signed request is no longer offered. The live agent, which runs beside
+  the signer, does not wait for a request the signer keeps as co-signed.
 - The console relays `/api/owner` to it when started with
   `OWNER_SIGNER_PORT` set, only under the dev server (never `vite preview`),
   and only when its `--host` is loopback or `OWNER_CONSOLE_HOST`, which must
@@ -381,9 +384,14 @@ relayed for this network:
   protocol fee; when not even 6 ADA fits, it asks for none and says so. A
   refill it sends is logged with its hash before it waits for it to land.
   Every transaction it submits, payment or refill, is kept in
-  `.live-unsettled.json` from just before the submit until the chain shows
-  it, or until it can no longer land (ten minutes past its end of validity):
-  until then every round, including after a restart, spends nothing. With the
+  `.live-unsettled.json`, with what it was for, from just before the submit
+  until it is settled: the chain shows the outputs it pays and neither the
+  float's nor the vault's address still lists what it spent, or its scripts
+  failed, or it can no longer land (ten minutes past its end of validity).
+  Until then every round, including after a restart, spends nothing, and the
+  console shows it checking the chain. One that lands after its round gave
+  up is logged then, once, as its round would have: a payment with the
+  seller's answer, a refill with its amount and fee. With the
   protocol fee a co-sign-sized refill is above the co-sign amount, so it
   waits for the owner too; an unanswered request that expires never leaves
   the float unable to build its replacement.
