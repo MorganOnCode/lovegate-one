@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -15,8 +15,8 @@ import {
 
 import { type DeploymentRecord, parseDeployment, serializeDeployment } from "./deployment.js";
 import { isPendingId, type PendingCosign, queueRow, type QueueRow } from "./agent.js";
-import { blockfrostAt, blockfrostUrlServes, DEFAULT_PER_SECOND, demeterUrl, failureText, httpsBaseUrl, pacedBlockfrost, requestRate } from "./providers.js";
-import { mergeEnvSources, providerEnvFile, readEnvFile } from "./provider-env.js";
+import { blockfrostAt, blockfrostUrlServes, demeterUrl, httpsBaseUrl, requestRate } from "./providers.js";
+import { describeProvider, mergeEnvSources, type ProviderConfig, providerEnvFile, readEnvFile } from "./provider-env.js";
 
 // Node-only helpers: configuration from the environment, the chain provider,
 // wallets, and the deployment record on disk. A frontend imports the package
@@ -39,12 +39,6 @@ export type Network = keyof typeof NETWORK_IDS;
 //   • otherwise              Koios's public API (KOIOS_API_KEY optional)
 export type ChainProvider = BlockfrostProvider | YaciProvider | KoiosProvider;
 
-export type ProviderConfig =
-  | { kind: "yaci"; url: string; adminUrl?: string }
-  | { kind: "blockfrost"; url: string }
-  | { kind: "blockfrost-url"; url: string; key: string }
-  | { kind: "blockfrost-key"; projectId: string }
-  | { kind: "koios"; network: Network; token?: string };
 
 export type NodeEnv = {
   network: Network;
@@ -52,7 +46,7 @@ export type NodeEnv = {
   provider: ProviderConfig;
 };
 
-export { providerEnvFile } from "./provider-env.js";
+export { describeProvider, type ProviderConfig, providerEnvFile } from "./provider-env.js";
 
 /**
  * What the demo agent and seller read: the root connection files and the
@@ -121,28 +115,6 @@ export function createProvider(config: ProviderConfig): ChainProvider {
       // no Authorization header, which the public API accepts.
       return new KoiosProvider(config.network === "mainnet" ? "api" : config.network, config.token as string);
   }
-}
-
-export function describeProvider(config: ProviderConfig): string {
-  switch (config.kind) {
-    case "yaci":
-      return `local devnet at ${config.url}`;
-    case "blockfrost":
-      return `Demeter (Blockfrost-compatible) ${endpointId(config)}`;
-    case "blockfrost-key":
-      return `Blockfrost ${endpointId(config)}`;
-    case "blockfrost-url":
-      return `Blockfrost-compatible API at BLOCKFROST_URL ${endpointId(config)}`;
-    case "koios":
-      return config.token ? `Koios (with key) ${endpointId(config)}` : "Koios public API";
-  }
-}
-
-// Two keyed endpoints read alike by name; this short digest of the address
-// and key tells them apart, so a pinned run (CARDANO_INIT_EXPECT_CONNECTION)
-// refuses another endpoint, without printing either.
-function endpointId(config: ProviderConfig): string {
-  return `[endpoint ${createHash("sha256").update(JSON.stringify(config)).digest("hex").slice(0, 12)}]`;
 }
 
 /**

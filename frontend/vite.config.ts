@@ -2,7 +2,7 @@ import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, r
 import { networkInterfaces } from "node:os";
 import { resolve } from "node:path";
 
-import { blockfrostRelay, blockfrostUrlServes, httpsBaseUrl } from "agentic-defi-off-chain/blockfrost-relay";
+import { blockfrostRelay, consoleProvider } from "agentic-defi-off-chain/blockfrost-relay";
 import { mergeEnvSources, providerEnvFile, readEnvFile, viteEnvSources } from "agentic-defi-off-chain/provider-env";
 
 import { defineConfig, type Plugin } from "vite";
@@ -132,19 +132,18 @@ function ownerRelayGuard(): Plugin {
 }
 
 // Provider keys reach only the console the local dev server serves (`just
-// frontend`): they are named one by one, never by prefix, and a production
-// build embeds none of them. A built bundle has no relay for Koios (see
-// server.proxy below), so it reaches the chain only where a relay serves it.
-const PROVIDER_KEYS = ["DEMETER_API_KEY", "BLOCKFROST_PROJECT_ID", "BLOCKFROST_URL", "BLOCKFROST_NETWORK", "KOIOS_API_KEY"] as const;
+// frontend`), never the hosted demo's page (consoleProvider): they are named
+// one by one, never by prefix, and a production build embeds none of them. A
+// built bundle has no relay (see server.proxy below), so it reaches the chain
+// only where a relay serves it.
 
 /**
  * The dev server relays a Blockfrost URL's API under /blockfrost and adds its
  * key itself, so the page gets neither: one request a second for every open
- * page together (blockfrost-relay.ts). Only where the page would use that URL.
+ * page together (blockfrost-relay.ts).
  */
 function blockfrostUrlRelay(url: string, key: string): Plugin {
-  // Checked as the CLI checks it: https only, or the key would travel in the clear.
-  const relay = blockfrostRelay(httpsBaseUrl(url), key, 1);
+  const relay = blockfrostRelay(url, key, 1);
   return {
     name: "agent-console-blockfrost-relay",
     configureServer(server) {
@@ -163,24 +162,17 @@ export default defineConfig(({ command, mode, isPreview }) => {
   const relay = Boolean(process.env.OWNER_SIGNER_PORT) && command === "serve" && !isPreview;
   const network = networkOf(env.CARDANO_NETWORK);
   const koiosKey = (env.KOIOS_API_KEY ?? "").trim();
-  const keys: Record<string, string> = command === "serve" ? Object.fromEntries(PROVIDER_KEYS.map((k) => [k, (env[k] ?? "").trim()])) : {};
-  // The page's own choice of provider (main.ts): a Blockfrost URL with its key,
-  // for this network, when no Demeter key comes first. The dev server only:
-  // `vite preview` does not run configureServer.
-  const relayBlockfrost =
-    command === "serve" && !isPreview && !keys.DEMETER_API_KEY && Boolean(keys.BLOCKFROST_URL) && Boolean(keys.BLOCKFROST_PROJECT_ID) &&
-    blockfrostUrlServes(keys.BLOCKFROST_NETWORK ?? "", network);
-  const blockfrostUrl = keys.BLOCKFROST_URL ?? "";
-  const blockfrostKey = keys.BLOCKFROST_PROJECT_ID ?? "";
-  if (relayBlockfrost) {
-    keys.BLOCKFROST_URL = "";
-    keys.BLOCKFROST_PROJECT_ID = "";
-  }
+  // The dev server only: `vite preview` does not run configureServer, and a
+  // build gets no provider setting. The hosted demo (`relay`) refuses here,
+  // before serving, a setting it cannot keep out of the page or that is not
+  // the connection its signer and agent are pinned to.
+  const { pageKeys: keys, relay: blockfrost } =
+    command === "serve" && !isPreview ? consoleProvider(env, network, relay) : { pageKeys: {}, relay: null };
   return {
     envDir: root,
     // No variable reaches the page by prefix; the network and keys go through define.
     envPrefix: ["AGENT_CONSOLE_UNUSED_"],
-    define: { __PROVIDER_KEYS__: JSON.stringify(keys), __NETWORK__: JSON.stringify(network), __OWNER_RELAY__: JSON.stringify(relay), __BLOCKFROST_RELAY__: JSON.stringify(relayBlockfrost) },
+    define: { __PROVIDER_KEYS__: JSON.stringify(keys), __NETWORK__: JSON.stringify(network), __OWNER_RELAY__: JSON.stringify(relay), __BLOCKFROST_RELAY__: JSON.stringify(blockfrost !== null) },
     plugins: [nodePolyfills({
         include: ["buffer", "crypto", "stream", "util", "events", "process"],
         // With globals on, the plugin rewrites imports in the linked ../off-chain
@@ -188,7 +180,7 @@ export default defineConfig(({ command, mode, isPreview }) => {
         // off-chain/node_modules where the plugin is not installed and the build
         // fails. src/globals.ts sets the globals instead.
         globals: { Buffer: false, global: false, process: false },
-      }), localFiles(network), ...(relay ? [ownerRelayGuard()] : []), ...(relayBlockfrost ? [blockfrostUrlRelay(blockfrostUrl, blockfrostKey)] : [])],
+      }), localFiles(network), ...(relay ? [ownerRelayGuard()] : []), ...(blockfrost ? [blockfrostUrlRelay(blockfrost.url, blockfrost.key)] : [])],
     server: {
       port: Number(process.env.FRONTEND_PORT ?? 5173),
       host: "127.0.0.1",

@@ -8,9 +8,8 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 
-import { requestRate, retryAfterMs } from "./providers.js";
-
-export { blockfrostUrlServes, httpsBaseUrl } from "./providers.js";
+import { describeProvider, type ProviderConfig } from "./provider-env.js";
+import { blockfrostUrlServes, httpsBaseUrl, requestRate, retryAfterMs } from "./providers.js";
 
 /** The prefix the relay answers under. */
 export const RELAY_PREFIX = "/blockfrost";
@@ -19,7 +18,55 @@ const RETRIES_ON_429 = 6;
 // A signed transaction is at most 16 KiB; its hex or CBOR body fits well under this.
 const MAX_SUBMIT_BYTES = 64 * 1024;
 // Answer headers a page may see; no cookie or provider diagnostics header.
-const ANSWER_HEADERS = ["content-type", "retry-after"];
+// The relay answers on the console's own origin, which the owner signer
+// trusts: whatever the provider sends is served as inert JSON, never as a
+// document a browser would run, and an error is a fixed body of our own.
+const INERT_HEADERS = {
+  "content-type": "application/json; charset=utf-8",
+  "x-content-type-options": "nosniff",
+  "content-security-policy": "default-src 'none'; sandbox",
+};
+
+const PROVIDER_KEYS = ["DEMETER_API_KEY", "BLOCKFROST_PROJECT_ID", "BLOCKFROST_URL", "BLOCKFROST_NETWORK", "KOIOS_API_KEY"] as const;
+type Network = "preview" | "preprod" | "mainnet";
+
+/**
+ * What the console's dev server gives its page and relays for it, from the
+ * merged settings. `hosted` is the private demo (an owner signer behind the
+ * console): its page gets no provider setting at all, its configuration must
+ * be one the console can serve without a key in the page (a BLOCKFROST_URL
+ * through the relay, or Koios through /koios), and that connection must be
+ * the one CARDANO_INIT_EXPECT_CONNECTION pins for the signer and agent;
+ * anything else stops the server before it serves or sends a request. Local
+ * use keeps every provider mode, with the relay where a BLOCKFROST_URL applies.
+ */
+export function consoleProvider(
+  env: Record<string, string | undefined>,
+  network: Network,
+  hosted: boolean,
+): { pageKeys: Record<string, string>; relay: { url: string; key: string } | null } {
+  const keys: Record<string, string> = Object.fromEntries(PROVIDER_KEYS.map((k) => [k, (env[k] ?? "").trim()]));
+  const relayable =
+    !keys.DEMETER_API_KEY && keys.BLOCKFROST_URL !== "" && keys.BLOCKFROST_PROJECT_ID !== "" && blockfrostUrlServes(keys.BLOCKFROST_NETWORK, network);
+  const relay = relayable ? { url: httpsBaseUrl(keys.BLOCKFROST_URL), key: keys.BLOCKFROST_PROJECT_ID } : null;
+  if (!hosted) {
+    if (relay) keys.BLOCKFROST_URL = keys.BLOCKFROST_PROJECT_ID = "";
+    return { pageKeys: keys, relay };
+  }
+  if (keys.DEMETER_API_KEY) throw new Error("The hosted console cannot keep DEMETER_API_KEY out of the page; use BLOCKFROST_URL with its key instead");
+  if (!relay && (keys.BLOCKFROST_URL || keys.BLOCKFROST_PROJECT_ID)) {
+    throw new Error(`The hosted console cannot relay this Blockfrost setting for ${network}: it needs BLOCKFROST_URL, its key and a matching BLOCKFROST_NETWORK`);
+  }
+  const config: ProviderConfig = relay
+    ? { kind: "blockfrost-url", ...relay }
+    : { kind: "koios", network, ...(keys.KOIOS_API_KEY ? { token: keys.KOIOS_API_KEY } : {}) };
+  const connection = `${network} via ${describeProvider(config)}`;
+  const pinned = (env.CARDANO_INIT_EXPECT_CONNECTION ?? "").trim();
+  if (pinned !== connection) {
+    throw new Error(`The hosted console reaches ${connection}, but CARDANO_INIT_EXPECT_CONNECTION pins ${pinned || "nothing"}; stopping`);
+  }
+  return { pageKeys: {}, relay };
+}
 
 export type Relay = (req: IncomingMessage, res: ServerResponse, next: () => void) => void;
 
@@ -34,6 +81,7 @@ export type Relay = (req: IncomingMessage, res: ServerResponse, next: () => void
 export function blockfrostRelay(base: string, key: string, maxPerSecond: number, send: typeof fetch = fetch): Relay {
   const gapMs = 1100 / requestRate(maxPerSecond, 1);
   const upstream = base.replace(/\/$/, "");
+  const api = new URL(`${upstream}/`);
   let turn = Promise.resolve();
   let lastSent = Number.NEGATIVE_INFINITY;
   let holdUntil = 0;
@@ -56,12 +104,15 @@ export function blockfrostRelay(base: string, key: string, maxPerSecond: number,
     if (url !== RELAY_PREFIX && !url.startsWith(`${RELAY_PREFIX}/`)) return next();
     const path = url.slice(RELAY_PREFIX.length);
     const refuse = (status: number, error: string) => {
-      res.statusCode = status;
-      res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify({ error }));
+      res.writeHead(status, INERT_HEADERS);
+      res.end(JSON.stringify({ status_code: status, error }));
     };
-    // An API path only: no scheme, host, "//" or ".." can move the request off the API.
+    // An API path only: no scheme, host, "//" or ".." can move the request
+    // off the API, and once the URL is normalized ("%2e%2e" is "..") it must
+    // still sit under the API's base path.
     if (!/^\/[A-Za-z0-9_\-./?=&%,:]*$/.test(path) || path.includes("//") || path.includes("..")) return refuse(400, "not an API path");
+    const target = new URL(`${upstream}${path}`);
+    if (target.origin !== api.origin || !target.pathname.startsWith(api.pathname)) return refuse(400, "not an API path");
     const submit = req.method === "POST" && path === "/tx/submit";
     if (req.method !== "GET" && !submit) return refuse(405, "only reads and /tx/submit are relayed");
 
@@ -78,7 +129,7 @@ export function blockfrostRelay(base: string, key: string, maxPerSecond: number,
       const body = submit ? Buffer.concat(chunks) : undefined;
       const attempt = async (tries: number): Promise<Response> => {
         // A redirect would carry the key to wherever it points.
-        const answer = await paced(() => send(`${upstream}${path}`, { method: req.method, headers, body, redirect: "error" }));
+        const answer = await paced(() => send(target.href, { method: req.method, headers, body, redirect: "error" }));
         if (answer.status !== 429) return answer;
         const asked = retryAfterMs(answer.headers.get("retry-after") ?? undefined, Date.now());
         holdUntil = Math.max(holdUntil, Date.now() + (asked ?? 1000 * 2 ** tries));
@@ -89,12 +140,15 @@ export function blockfrostRelay(base: string, key: string, maxPerSecond: number,
       attempt(0)
         .then(async (answer) => {
           const bytes = Buffer.from(await answer.arrayBuffer());
-          res.statusCode = answer.status;
-          for (const name of ANSWER_HEADERS) {
-            const value = answer.headers.get(name);
-            if (value !== null) res.setHeader(name, value);
+          if (answer.ok) {
+            res.writeHead(answer.status, INERT_HEADERS);
+            return res.end(bytes);
           }
-          res.end(bytes);
+          // Only the status and a usable Retry-After: the page's reads and its
+          // submit reconciliation decide on those, never on the provider's words.
+          const wait = retryAfterMs(answer.headers.get("retry-after") ?? undefined, Date.now());
+          if (wait !== null) res.setHeader("retry-after", String(Math.ceil(wait / 1000)));
+          refuse(answer.status, `the chain provider answered ${answer.status}`);
         })
         // Only a category: a network error's text can name the upstream address, which holds the key on some hosts.
         .catch(() => refuse(502, "the chain provider could not be reached"));

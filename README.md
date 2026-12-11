@@ -320,7 +320,12 @@ connection is Koios's preprod API, or a Blockfrost-compatible API at
 `BLOCKFROST_URL` (such as a Demeter endpoint, from the provider file) whose
 `/genesis` is preprod's: network magic 1, started 1654041600. The page reads
 that API through the dev server's `/blockfrost` relay, so the key stays on the
-server:
+server; the page gets no provider setting at all, and the relay serves every
+answer as JSON (`nosniff`, no active content) with a fixed body for errors.
+The console needs the same `CARDANO_INIT_EXPECT_CONNECTION` as the signer and
+agent, and refuses to start when its connection is another (a different URL or
+key), when `DEMETER_API_KEY` is set, or when the Blockfrost pair cannot be
+relayed for this network:
 
 - `just -f off-chain/Justfile owner-signer` starts the signer on 127.0.0.1
   (`OWNER_SIGNER_PORT`, default 4403; `OWNER_SIGNER_ORIGINS` names the page's

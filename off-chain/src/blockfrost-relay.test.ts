@@ -1,9 +1,10 @@
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer, get as httpGet, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { blockfrostRelay } from "./blockfrost-relay.js";
+import { blockfrostRelay, consoleProvider } from "./blockfrost-relay.js";
+import { describeConnection, loadEnv } from "./node.js";
 import { blockfrostThrough } from "./providers.js";
 
 // The console's dev server relays the Demeter (Blockfrost-compatible) API so
@@ -96,7 +97,15 @@ describe("the console's Blockfrost relay", () => {
       fetch(`${page}/blockfrost/..%2F..%2Fadmin`),
       fetch(`${page}/blockfrost//evil.example/x`),
     ]);
-    expect(answers.map((r) => r.status)).toEqual([405, 405, 400, 400]);
+    // "%2e%2e" is ".." once the URL is normalized: it would leave /api/v0.
+    // Sent as is: fetch would normalize it before it left.
+    const dotted = await new Promise<number>((done) =>
+      httpGet({ host: "127.0.0.1", port: new URL(page).port, path: "/blockfrost/%2e%2e/%2e%2e/admin" }, (r) => {
+        r.resume();
+        done(r.statusCode ?? 0);
+      }),
+    );
+    expect([...answers.map((r) => r.status), dotted]).toEqual([405, 405, 400, 400, 400]);
     expect(api.arrivals).toEqual([]);
   });
 
@@ -141,4 +150,72 @@ describe("the console's Blockfrost relay", () => {
     expect(await answer.text()).not.toContain(api.origin);
     expect(elsewhere.arrivals).toEqual([]);
   });
+
+  it("serves what the provider sends as inert JSON, and its errors as a fixed body of the relay's own", async () => {
+    const page = await devServer(
+      (
+        await upstream((a, n, res) => {
+          if (a.url.endsWith("/blocks/latest")) {
+            res.setHeader("content-type", "text/html");
+            return res.end("<script>fetch('/api/owner/freeze',{method:'POST'})</script>");
+          }
+          res.statusCode = 500;
+          res.setHeader("content-type", "text/html");
+          res.end("<h1>upstream-diagnostic-marker at 10.0.0.7</h1>");
+        })
+      ).origin,
+    );
+    const ok = await fetch(`${page}/blockfrost/blocks/latest`);
+    expect([ok.status, ok.headers.get("content-type"), ok.headers.get("x-content-type-options")]).toEqual([200, "application/json; charset=utf-8", "nosniff"]);
+    expect(ok.headers.get("content-security-policy")).toContain("sandbox");
+    const failed = await fetch(`${page}/blockfrost/epochs/latest`);
+    expect([failed.status, failed.headers.get("content-type"), failed.headers.get("x-content-type-options")]).toEqual([500, "application/json; charset=utf-8", "nosniff"]);
+    expect(await failed.json()).toEqual({ status_code: 500, error: "the chain provider answered 500" });
+  });
 });
+
+// The hosted demo's settings as the console's dev server merges them, with a
+// disposable key: a Demeter port's URL and key from the provider file.
+const URL_ = "https://disposable-port.blockfrost-m1.example.run/api/v0";
+const hostedSettings = { BLOCKFROST_URL: URL_, BLOCKFROST_PROJECT_ID: "disposableRelayKey", BLOCKFROST_NETWORK: "preprod", KOIOS_API_KEY: "disposableKoiosKey" };
+
+/** The connection the signer and agent pin for these settings: node.ts's own reading of them. */
+function signerConnection(settings: Record<string, string>): string {
+  const saved = { ...process.env };
+  try {
+    for (const k of ["INDEXER_URL", "DEMETER_API_KEY", "CARDANO_INIT_EXPECT_CONNECTION"]) delete process.env[k];
+    Object.assign(process.env, { CARDANO_NETWORK: "preprod" }, settings);
+    return describeConnection(loadEnv([]));
+  } finally {
+    process.env = saved;
+  }
+}
+
+describe("what the hosted console gives its page", () => {
+  it("gives the page no provider setting at all, Koios key included, and relays the pinned endpoint", () => {
+    const pin = signerConnection(hostedSettings);
+    const { pageKeys, relay } = consoleProvider({ ...hostedSettings, CARDANO_INIT_EXPECT_CONNECTION: pin }, "preprod", true);
+    expect(pageKeys).toEqual({});
+    expect(relay).toEqual({ url: URL_, key: "disposableRelayKey" });
+  });
+
+  it("keeps local provider modes: the page keeps its other keys, the relayed pair stays on the server", () => {
+    const { pageKeys, relay } = consoleProvider(hostedSettings, "preprod", false);
+    expect(pageKeys).toEqual({ DEMETER_API_KEY: "", BLOCKFROST_URL: "", BLOCKFROST_PROJECT_ID: "", BLOCKFROST_NETWORK: "preprod", KOIOS_API_KEY: "disposableKoiosKey" });
+    expect(relay).toEqual({ url: URL_, key: "disposableRelayKey" });
+  });
+
+  it("refuses to serve a setting it cannot keep out of the page or that is not the pinned endpoint", () => {
+    const pin = signerConnection(hostedSettings);
+    const refused = (settings: Record<string, string>) => () => consoleProvider({ ...settings, CARDANO_INIT_EXPECT_CONNECTION: pin }, "preprod", true);
+    // A Demeter key would go into the page's own URL.
+    expect(refused({ ...hostedSettings, DEMETER_API_KEY: "disposableDemeterKey" })).toThrow(/DEMETER_API_KEY/);
+    // A pair saved for another network is not relayed, so the page would fall back to Koios.
+    expect(refused({ ...hostedSettings, BLOCKFROST_NETWORK: "preview" })).toThrow(/cannot relay/);
+    // The same address with another key, or another address, is another endpoint.
+    expect(refused({ ...hostedSettings, BLOCKFROST_PROJECT_ID: "anotherDisposableKey" })).toThrow(/pins/);
+    expect(refused({ ...hostedSettings, BLOCKFROST_URL: "https://other-port.blockfrost-m1.example.run/api/v0" })).toThrow(/pins/);
+    expect(() => consoleProvider(hostedSettings, "preprod", true)).toThrow(/pins nothing/);
+  });
+});
+

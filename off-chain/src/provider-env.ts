@@ -1,6 +1,7 @@
 // Where the chain provider's settings come from, for the CLI, the demo
 // processes, the MCP server and the console's dev server alike. Node-only.
 
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -55,3 +56,34 @@ export function mergeEnvSources(sources: Record<string, string | undefined>[]): 
   for (const k of BLOCKFROST_ENDPOINT) merged[k] = endpoint?.[k] ?? "";
   return merged;
 }
+
+/** How a process reaches the chain (node.ts's loadEnv chooses one). */
+export type ProviderConfig =
+  | { kind: "yaci"; url: string; adminUrl?: string }
+  | { kind: "blockfrost"; url: string }
+  | { kind: "blockfrost-url"; url: string; key: string }
+  | { kind: "blockfrost-key"; projectId: string }
+  | { kind: "koios"; network: "preview" | "preprod" | "mainnet"; token?: string };
+
+export function describeProvider(config: ProviderConfig): string {
+  switch (config.kind) {
+    case "yaci":
+      return `local devnet at ${config.url}`;
+    case "blockfrost":
+      return `Demeter (Blockfrost-compatible) ${endpointId(config)}`;
+    case "blockfrost-key":
+      return `Blockfrost ${endpointId(config)}`;
+    case "blockfrost-url":
+      return `Blockfrost-compatible API at BLOCKFROST_URL ${endpointId(config)}`;
+    case "koios":
+      return config.token ? `Koios (with key) ${endpointId(config)}` : "Koios public API";
+  }
+}
+
+// Two keyed endpoints read alike by name; this short digest of the address
+// and key tells them apart, so a pinned run (CARDANO_INIT_EXPECT_CONNECTION)
+// refuses another endpoint, without printing either.
+function endpointId(config: ProviderConfig): string {
+  return `[endpoint ${createHash("sha256").update(JSON.stringify(config)).digest("hex").slice(0, 12)}]`;
+}
+
