@@ -196,7 +196,7 @@ function showRecovery(text: string, retry: () => void, ack: boolean): void {
   if (ack) {
     const checked = h("button", { type: "button" }, "I checked the chain: turn owner actions back on");
     checked.addEventListener("click", () => {
-      owner.acknowledge();
+      void owner.acknowledge();
       say("Owner actions are back on.");
       void render().catch((err) => say(`Refresh failed: ${(err as Error).message}`));
     });

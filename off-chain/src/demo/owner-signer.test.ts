@@ -472,6 +472,31 @@ describe("the owner signer", () => {
     expect(s.runs).toEqual([["freeze"]]);
   });
 
+  it("runs no other press after an action of unknown outcome until a page acknowledges it", async () => {
+    // A tab that read the signer after the failed job, but before the first
+    // tab's saved press reached it, must not start a second command.
+    const s = await start({ lines: [`  fleet frozen (propose): ${HASH}`, "Error: timed out waiting for the transaction"], code: 1 });
+    const failed = (await (await s.post("/owner/freeze")).json()).id as string;
+    await s.settled(failed);
+    const refused = await s.post(`/owner/cosign/${ID}`);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({
+      error: `the outcome of "freeze the fleet" (job ${failed}) is not known yet: check the fleet, the queue and the vault on chain and confirm it on the page before acting again`,
+      unresolved: failed,
+    });
+    const ack = (origin: string) => fetch(`${s.base}/owner/acknowledge/${failed}`, { method: "POST", headers: { origin } });
+    expect((await ack("https://example.com")).status).toBe(403);
+    expect((await ack(ORIGIN)).status).toBe(200);
+    expect((await s.post("/owner/unfreeze")).status).toBe(202);
+    expect(s.runs).toEqual([["freeze"], ["unfreeze"]]);
+  });
+
+  it("runs the next press after a co-sign refused before signing", async () => {
+    const s = await start({ lines: [], code: PRE_SIGN_EXIT.mismatch });
+    await s.settled((await (await s.post(`/owner/cosign/${ID}`)).json()).id);
+    expect((await s.post("/owner/freeze")).status).toBe(202);
+  });
+
   it("runs one action at a time", async () => {
     const s = await start({ hold: true });
     const first = await s.post("/owner/freeze");

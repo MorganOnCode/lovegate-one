@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 
-import { failureOf, receiptOf } from "./owner-receipt.js";
+import { failureOf, receiptOf, stoppedBeforeSigning } from "./owner-receipt.js";
 
 // The live demo's owner signer: it lets the hosted console run the owner's
 // five commands (co-sign a queued refill, freeze, unfreeze, change a vault's
@@ -200,6 +200,11 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
   let running: Job | undefined;
   /** The job started last, which a page must have read to start another. */
   let latest: Job | undefined;
+  /**
+   * A job that failed in a way that may follow a submit. No other press runs
+   * until a page acknowledges it, once its operator has read the chain.
+   */
+  let unresolved: Job | undefined;
 
   // The kept step, also held here and read first: every change goes through
   // here, so it is never older than the file, and when the file cannot be
@@ -289,7 +294,14 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
         } catch {
           fleet = null;
         }
-        return json(200, { connection: opts.connection, fleet, actions: ["cosign", "freeze", "unfreeze", "limits"], running: running?.id ?? null, latest: latest?.id ?? null });
+        return json(200, {
+          connection: opts.connection,
+          fleet,
+          actions: ["cosign", "freeze", "unfreeze", "limits"],
+          running: running?.id ?? null,
+          latest: latest?.id ?? null,
+          unresolved: unresolved?.id ?? null,
+        });
       }
       const jobRead = /^\/owner\/jobs\/([0-9a-f]{16})$/.exec(path);
       if (req.method === "GET" && jobRead) {
@@ -303,6 +315,12 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
       }
       if (req.method === "POST" && !opts.origins.includes(String(req.headers.origin ?? ""))) {
         return json(403, { error: "owner actions are accepted only from the console's own page" });
+      }
+      const ack = /^\/owner\/acknowledge\/([0-9a-f]{16})$/.exec(path);
+      if (req.method === "POST" && ack) {
+        if (unresolved?.id !== ack[1]) return json(404, { error: "no action of unknown outcome has that job id" });
+        unresolved = undefined;
+        return json(200, { acknowledged: ack[1] });
       }
       let body: unknown;
       try {
@@ -389,6 +407,12 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
       if (fleet === null || req.headers["x-owner-fleet"] !== fleet) {
         return json(409, { error: "the page shows another fleet than the one this signer acts on; refresh the page before acting" });
       }
+      if (unresolved) {
+        return json(409, {
+          error: `the outcome of "${unresolved.action}" (job ${unresolved.id}) is not known yet: check the fleet, the queue and the vault on chain and confirm it on the page before acting again`,
+          unresolved: unresolved.id,
+        });
+      }
       // The page names the latest job it read here ("none" before any). A
       // press made before another it has not seen runs nothing: this
       // process answers one request at a time, so of two presses made on the
@@ -474,6 +498,7 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
         })
         .finally(() => {
           if (job.state === "failed") job.log.push(`failed: ${failureOf(cmd.argv[0]!, raw, exit)}`);
+          if (job.state === "failed" && !stoppedBeforeSigning(job.log)) unresolved = job;
           job.endedAt = Date.now();
           running = undefined;
         });

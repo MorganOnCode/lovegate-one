@@ -383,7 +383,9 @@ relayed for this network:
   fleet's deployment record, before it signs and when it logs. Each press
   also names the latest action the page read from the signer, which runs it
   only if no other press started since: of two presses made on the same
-  reading, from two tabs or two browsers, only the first runs.
+  reading, from two tabs or two browsers, only the first runs. After an
+  action that may have submitted before it failed, the signer runs no other
+  press until a page's "I checked the chain" tells it so.
 - Keep the files holding keys outside the console's tree: run the signer, the
   CLI and the agent from a separate copy and point the console at it with
   `CONSOLE_DATA_ROOT`, which it reads the deployment record, the co-sign

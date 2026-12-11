@@ -6,7 +6,7 @@ import { stoppedBeforeSigning } from "agentic-defi-off-chain";
 // refreshes and reloads, so no second signature is invited while the first
 // may have gone through; the page's readings go on.
 
-export type OwnerJob = { id?: string; request?: string; action?: string; state?: string; log?: string[]; error?: string };
+export type OwnerJob = { id?: string; request?: string; action?: string; state?: string; log?: string[]; error?: string; unresolved?: string };
 
 export type OwnerUi = {
   say: (text: string) => void;
@@ -46,6 +46,8 @@ export function ownerActions(deps: {
   let unresolved: string | null = null;
   /** The saved request this page's lock is on, when it knows it. */
   let lockedOn: string | undefined;
+  /** The signer's job that failed in a way that may follow a submit, which the signer holds until acknowledged. */
+  let lockedJob: string | undefined;
   let running = false;
 
   /** Every saved request of this browser's tabs, or "unreadable" when the storage cannot be read. */
@@ -86,6 +88,7 @@ export function ownerActions(deps: {
   function clear(requestId: string | undefined): void {
     unresolved = null;
     lockedOn = undefined;
+    lockedJob = undefined;
     ui.resolved();
     forget(requestId);
   }
@@ -134,10 +137,12 @@ export function ownerActions(deps: {
       const last = job.log?.at(-1) ?? "";
       if (job.state !== "done" && !stoppedBeforeSigning(job.log ?? [])) {
         markUnresolved(`"${job.action}" (job ${job.id})`, requestId);
+        lockedJob = job.id;
         const finished = job;
-        // A check reads the server's record of the press again; the job as
-        // last read has ended and would show nothing new.
-        const check = requestId === undefined ? () => void follow(finished, requestId) : () => void recover(requestId, job.action ?? "owner action");
+        // A check reads the server's record again, of the press or else of
+        // the job; the job as last read has ended and would show nothing new.
+        const check =
+          requestId === undefined ? () => void follow({ ...finished, state: "running" }, requestId) : () => void recover(requestId, job.action ?? "owner action");
         ui.recovery(`"${job.action}" (job ${job.id}) ${last.replace(/^failed: /, "") || "stopped"}.`, check, true);
         return;
       }
@@ -190,6 +195,14 @@ export function ownerActions(deps: {
     } catch {
       // No answer, or not the signer's: it may or may not have started.
       return recover(requestId, action);
+    }
+    if (res.status === 409 && job.unresolved) {
+      // The signer holds an earlier action of unknown outcome, maybe another
+      // tab's: this press is dropped and that action is followed, read-only,
+      // so this page can acknowledge it once the chain is checked.
+      forget(requestId);
+      ui.say(`Not started: ${job.error}`);
+      return follow({ id: job.unresolved, action: "an earlier owner action", state: "running" }, undefined);
     }
     if (res.status >= 400 && res.status < 500 && job.error) {
       forget(requestId);
@@ -259,9 +272,20 @@ export function ownerActions(deps: {
       }
     },
 
-    /** The operator checked the chain: owner actions go back on. */
-    acknowledge(): void {
+    /**
+     * The operator checked the chain: owner actions go back on, and the
+     * signer is told, when it holds the job as unresolved. Should that answer
+     * be lost, the signer keeps refusing presses and says why.
+     */
+    async acknowledge(): Promise<void> {
+      const job = lockedJob;
       clear(lockedOn);
+      if (job === undefined) return;
+      try {
+        await deps.fetch(`/api/owner/acknowledge/${job}`, { method: "POST" });
+      } catch {
+        // the signer's refusal names the job again on the next press
+      }
     },
 
     /**

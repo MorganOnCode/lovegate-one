@@ -274,6 +274,32 @@ describe("two tabs pressing at the same moment", () => {
   });
 });
 
+describe("a press the signer refuses for an earlier action of unknown outcome", () => {
+  it("follows that action read-only, keeps owner actions off, and tells the signer once the operator checked the chain", async () => {
+    // Another tab's freeze failed after it may have submitted; this tab never
+    // saw that tab's saved press, but read the signer after the failure.
+    const storage = siteStorage();
+    const p = page(storage, (c) =>
+      c.method === "POST" && c.url === `/api/owner/cosign/${COSIGN}`
+        ? json(409, { error: `the outcome of "freeze the fleet" (job ${JOB}) is not known yet`, unresolved: JOB })
+        : c.method === "POST"
+          ? json(200, { acknowledged: JOB })
+          : json(200, { id: JOB, action: "freeze the fleet", state: "failed", log: ["failed: it stopped, and a transaction may already be submitted"] }),
+    );
+    await p.owner.run(`/cosign/${COSIGN}`, undefined, () => {}, FLEET);
+    expect(p.calls.map((c) => [c.method, c.url])).toEqual([
+      ["POST", `/api/owner/cosign/${COSIGN}`],
+      ["GET", `/api/owner/jobs/${JOB}`],
+    ]);
+    expect(p.owner.ready()).toBe(false);
+    expect(p.recoveries.at(-1)!.ack).toBe(true);
+    expect(storage.kept.size).toBe(0);
+    await p.owner.acknowledge();
+    expect(p.calls.at(-1)).toMatchObject({ method: "POST", url: `/api/owner/acknowledge/${JOB}` });
+    expect(p.owner.ready()).toBe(true);
+  });
+});
+
 describe("a browser with site storage off", () => {
   it("resumes no earlier press, sends no owner action and gives the control back", async () => {
     const p = page(refused, () => json(202, { id: JOB, state: "running" }));
