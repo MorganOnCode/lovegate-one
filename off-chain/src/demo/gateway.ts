@@ -16,7 +16,6 @@ import {
   INVOICE_LIFE_MS,
   invoiceMemo,
   normalInput,
-  ogmiosNetworkMagic,
   readAddress,
   requestDigest,
   TOOL_INFO,
@@ -35,9 +34,6 @@ import {
 // so it holds no wallet key.
 //
 //   GATEWAY_ADDRESS    the address payments go to
-//   OGMIOS_URL         the transaction check's evaluator (the .env seam or the
-//                      provider file); without one serving preprod, that tool
-//                      is listed as unavailable
 //   GATEWAY_PORT       default 4403
 //   GATEWAY_PRICE_ADA  price of one call of any tool, default 1
 
@@ -51,11 +47,8 @@ if (!payTo.startsWith("addr_test1")) throw new Error("GATEWAY_ADDRESS must be a 
 const price = BigInt(Math.round(Number(process.env.GATEWAY_PRICE_ADA ?? "1") * 1e6));
 if (price < 1_000_000n) throw new Error("GATEWAY_PRICE_ADA must be at least 1: a smaller output is below the ledger's minimum");
 const port = Number(process.env.GATEWAY_PORT ?? "4403");
-// The trail reads Blockfrost-shaped routes (Blockfrost, Demeter's port).
-const trailServed = env.provider.kind !== "koios";
-// 1 is preprod's network magic. The URL may carry a key: it is never printed.
-const ogmiosUrl = (process.env.OGMIOS_URL ?? "").trim();
-const checkServed = ogmiosUrl !== "" && (await ogmiosNetworkMagic(ogmiosUrl).catch(() => 0)) === 1;
+// The trail and the transaction check read Blockfrost-shaped routes (Blockfrost, Demeter's port).
+const blockfrostShaped = env.provider.kind !== "koios";
 
 // Open invoices and served payments, kept across restarts, so a payment made
 // before a restart can still be claimed and cannot be claimed twice.
@@ -72,7 +65,7 @@ function commit(next: State): void {
   state = kept;
 }
 
-const served = (tool: ToolName) => (tool === "trail" ? trailServed : tool === "tx-check" ? checkServed : true);
+const served = (tool: ToolName) => tool === "read" || blockfrostShaped;
 
 function catalog(): CatalogEntry[] {
   return TOOL_NAMES.map((name) => ({
@@ -120,7 +113,7 @@ function inputOf(tool: ToolName, url: URL, body: string): ToolInput | string {
 async function run(tool: ToolName, input: ToolInput): Promise<unknown> {
   if (tool === "trail") return addressTrail(provider, input.address!, input.limit!);
   if (tool === "read") return readAddress(provider, input.address!);
-  return checkTransaction(provider, ogmiosUrl, input.tx!);
+  return checkTransaction(provider, input.tx!);
 }
 
 async function bodyOf(req: IncomingMessage): Promise<string> {

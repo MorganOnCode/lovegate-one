@@ -335,39 +335,41 @@ type OgmiosAnswer = {
   result?: { validator: OgmiosValidator; budget: { memory: number; cpu: number } }[];
   error?: { code: number; message: string; data?: unknown };
 };
-
-/** One JSON-RPC call to an Ogmios endpoint over HTTP. */
-async function ogmios(url: string, method: string, params: unknown): Promise<OgmiosAnswer> {
-  const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", method, params }) });
-  if (!r.ok) throw new Error(`The Ogmios endpoint answered HTTP ${r.status}`);
-  return (await r.json()) as OgmiosAnswer;
-}
-
-/** The network magic an Ogmios endpoint serves (1 for preprod, 2 for preview). */
-export async function ogmiosNetworkMagic(url: string): Promise<number> {
-  const a = (await ogmios(url, "queryNetwork/genesisConfiguration", { era: "shelley" })) as { result?: { networkMagic?: number }; error?: { message: string } };
-  if (typeof a.result?.networkMagic !== "number") throw new Error(`The Ogmios endpoint gave no network magic: ${a.error?.message ?? "no answer"}`);
-  return a.result.networkMagic;
-}
+type OgmiosFailure = { validator: OgmiosValidator; error?: { code?: number; message?: string; data?: { traces?: unknown } } };
 
 /**
- * Transaction check: evaluate every script of an unsigned transaction with
- * the node behind an Ogmios endpoint, without submitting. "accepted" when
- * every script passes, "no-scripts" when there is none to run, "refused" with
- * each failing script, as Ogmios reports every failing redeemer. Anything
- * else (an input the node does not know, an endpoint or provider failure)
- * throws, so a caller that was paid can let the same request try again.
+ * Evaluate a transaction through a Blockfrost-shaped provider's
+ * utils/txs/evaluate, which runs it on a node through Ogmios and answers in
+ * Ogmios 6's shape: every redeemer's budget, or every failing redeemer.
  */
-export async function checkTransaction(provider: IFetcher, ogmiosUrl: string, txCbor: string) {
+async function evaluateOnNode(provider: IFetcher, txCbor: string): Promise<OgmiosAnswer> {
+  const http = (provider as unknown as { _axiosInstance?: { post(url: string, body: unknown, config: unknown): Promise<{ data: unknown }> } })._axiosInstance;
+  if (!http) throw new Error("This chain provider cannot evaluate transactions");
+  const { data } = await http.post("utils/txs/evaluate?version=6", txCbor, { headers: { "Content-Type": "application/cbor" } });
+  return data as OgmiosAnswer;
+}
+
+/** Ogmios's code for a script that ran and failed; any other failure means the script was not judged. */
+const SCRIPT_FAILED = 3012;
+
+/**
+ * Transaction check: evaluate every script of an unsigned transaction on a
+ * node, without submitting. "accepted" when every script passes, "no-scripts"
+ * when there is none to run, "refused" with each failing script, since the
+ * node reports every failing redeemer. Anything else (an input the node does
+ * not know, a missing script, a provider failure) throws, so a caller that
+ * was paid can let the same request try again.
+ */
+export async function checkTransaction(provider: IFetcher, txCbor: string) {
   const tx = core.deserializeTx(txCbor);
   const txHash = tx.getId();
   const tagOf = (v: OgmiosValidator) => {
-    const tag = OGMIOS_TAGS[v.purpose];
-    if (!tag || !Number.isInteger(v.index)) throw new Error(`Ogmios named a redeemer this tool cannot read: ${JSON.stringify(v)}`);
+    const tag = OGMIOS_TAGS[v?.purpose];
+    if (!tag || !Number.isInteger(v.index)) throw new Error(`The node named a redeemer this tool cannot read: ${JSON.stringify(v)}`);
     return tag;
   };
-  const answer = await ogmios(ogmiosUrl, "evaluateTransaction", { transaction: { cbor: txCbor } });
-  if (answer.result) {
+  const answer = await evaluateOnNode(provider, txCbor);
+  if (Array.isArray(answer?.result)) {
     return {
       verdict: answer.result.length === 0 ? ("no-scripts" as const) : ("accepted" as const),
       txHash,
@@ -379,11 +381,15 @@ export async function checkTransaction(provider: IFetcher, ogmiosUrl: string, tx
       ),
     };
   }
-  // 3010: some scripts failed; its data lists each failing redeemer.
-  const failed = answer.error?.code === 3010 && Array.isArray(answer.error.data) ? (answer.error.data as { validator: OgmiosValidator; error: { message?: string; data?: { traces?: unknown } } }[]) : undefined;
-  if (!failed || failed.length === 0) throw new Error(`The transaction could not be evaluated: ${answer.error?.message ?? "no answer"} (${JSON.stringify(answer.error?.data ?? null).slice(0, 400)})`);
+  // 3010: some scripts could not pass; its data lists each redeemer and why.
+  const listed = answer?.error?.code === 3010 && Array.isArray(answer.error.data) ? (answer.error.data as OgmiosFailure[]) : [];
+  const judged = listed.length > 0 && listed.every((f) => f.error?.code === SCRIPT_FAILED);
+  if (!judged) {
+    const why = listed.length > 0 ? listed.map((f) => f.error?.message ?? "").join("; ") : (answer?.error?.message ?? "no answer");
+    throw new Error(`The transaction's scripts could not be run: ${why.slice(0, 400)}`);
+  }
   const failures: ScriptVerdict[] = await Promise.all(
-    failed.map(async ({ validator, error }) => {
+    listed.map(async ({ validator, error }) => {
       const tag = tagOf(validator);
       const traces = Array.isArray(error?.data?.traces) ? (error.data.traces as unknown[]).map(String) : [];
       return { purpose: tag, index: validator.index, scriptHash: await scriptOf(provider, tx, tag, validator.index), message: String(error?.message ?? "").slice(0, 500), logs: traces.slice(0, 20) };

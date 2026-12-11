@@ -631,7 +631,7 @@ catalog; each tool costs 1 ADA a call:
 |------|-------|-----------------|
 | Spending trail | `GET /tools/trail?address=…&limit=20` | Every payment out of an address in its latest transactions, as CSV and JSON; a transaction that also spends other addresses counts net, and one whose scripts failed counts only its collateral |
 | Chain read | `GET /tools/read?address=…` | An address's UTxOs, its ADA and other assets, with no API key of the caller's own |
-| Transaction check | `POST /tools/tx-check` with `{"tx": "<CBOR hex>"}` | Whether an unsigned transaction's scripts accept it, and for each that refuses it, the script's hash, the redeemer and its message; evaluated by the node behind `OGMIOS_URL`, and listed as unavailable without one serving preprod |
+| Transaction check | `POST /tools/tx-check` with `{"tx": "<CBOR hex>"}` | Whether an unsigned transaction's scripts accept it, and for each that refuses it, the script's hash, the redeemer and its message; evaluated on a node through the chain provider's Blockfrost-compatible `utils/txs/evaluate` |
 
 A paid route answers 402 with an invoice made for that tool and that request
 (a Blake2b digest of the tool name and its input). The agent pays the price to
