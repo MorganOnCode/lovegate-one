@@ -41,6 +41,8 @@ async function start(
     stopsAfterLines?: boolean;
     /** Chain lookups wait until releaseChain is called. */
     slowChain?: boolean;
+    /** The lines and exit code of each command by its name, in place of lines and code. */
+    byCommand?: Record<string, { lines: string[]; code: number }>;
   } = {},
 ) {
   const runs: string[][] = [];
@@ -52,6 +54,7 @@ async function start(
   const chain = new Map<string, "landed" | "failed">();
   let writes = 0;
   let releaseChain: () => void = () => {};
+  const looked: string[] = [];
   const chainGate = opts.slowChain ? new Promise<void>((r) => (releaseChain = r)) : Promise.resolve();
   // The deployment record's transactions, and the signer's kept step.
   const recorded = new Set<string>();
@@ -88,15 +91,17 @@ async function start(
       },
     },
     onChain: async (h) => {
+      looked.push(h);
       await chainGate;
       return chain.get(h) ?? "absent";
     },
     run: async (argv, line) => {
       runs.push(argv);
       if (!opts.stopsAfterLines) await gate;
-      (opts.lines ?? []).forEach(line);
+      const given = opts.byCommand?.[argv[0]!];
+      (given?.lines ?? opts.lines ?? []).forEach(line);
       if (opts.stopsAfterLines) await gate;
-      return opts.code ?? 0;
+      return given?.code ?? opts.code ?? 0;
     },
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -127,7 +132,7 @@ async function start(
   };
   const info = async () => (await (await fetch(`${base}/owner/info`)).json()) as { unreconciled: Unreconciled | null };
   const recordGone = (gone: boolean) => void (fleet = gone ? null : "preprod:7ebfe491#1");
-  return { runs, declined, removals, chain, post, act, settled, release, base, queue, recorded, info, recordGone, kept: () => kept, releaseChain: () => releaseChain() };
+  return { runs, declined, removals, chain, post, act, settled, release, base, queue, recorded, info, recordGone, kept: () => kept, releaseChain: () => releaseChain(), looked };
 }
 
 describe("the owner signer", () => {
@@ -242,9 +247,17 @@ describe("the owner signer", () => {
   });
 
   it("keeps a step another job owns when an emergency freeze fails", async () => {
-    const pending = { fleet: "preprod:7ebfe491#1", kind: "limits" as const, vault: "agent-3", hash: HASH, confirmed: false, signed: true };
-    const s = await start({ kept: pending, lines: ["Error: the provider refused"], code: 1 });
+    const s = await start({
+      byCommand: {
+        "vault-limits": { lines: [`  stage: signed ${HASH}`, `  stage: sent ${HASH}`, "Error: timed out waiting for the transaction"], code: 1 },
+        freeze: { lines: ["Error: the provider refused"], code: 1 },
+      },
+    });
+    expect(await s.act("/owner/limits", { name: "agent-3", budget: "30", cosign: "8" })).toBe(202);
+    const pending = { fleet: "preprod:7ebfe491#1", kind: "limits", vault: "agent-3", hash: HASH, confirmed: false, signed: true };
+    expect(s.kept()).toEqual(pending);
     expect(await s.act("/owner/freeze")).toBe(202);
+    // On disk, as a restarted signer reads it, and in this one.
     expect(s.kept()).toEqual(pending);
     expect((await s.info()).unreconciled).toEqual(pending);
   });
@@ -261,10 +274,13 @@ describe("the owner signer", () => {
     const OTHER = "1c".repeat(32);
     const s = await start({ queued: [ID, OTHER], slowChain: true, hold: true, kept: { fleet: "preprod:7ebfe491#1", kind: "cosign", vault: null, hash: ID, confirmed: false, signed: true } });
     const looking = s.info();
-    // The agent removes the expired request; then a co-sign of another one is pressed.
+    while (s.looked.length === 0) await new Promise((r) => setTimeout(r, 5));
+    // While that lookup waits, the agent removes the expired request and a
+    // co-sign of another one is pressed; then the chain answers it landed.
     s.queue.delete(ID);
     s.chain.set(ID, "landed");
     const pressed = s.post(`/owner/cosign/${OTHER}`);
+    await new Promise((r) => setTimeout(r, 50));
     s.releaseChain();
     await looking;
     expect((await pressed).status).toBe(202);
