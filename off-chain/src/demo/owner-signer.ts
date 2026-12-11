@@ -69,8 +69,10 @@ export type OwnerSignerOptions = {
  * so, and every action that relies on them is refused. A step that cannot
  * be read at all is kind "unreadable", and refuses them too.
  */
+// signed: the command said it signed, so it may have been sent; before that
+// nothing was sent. A step kept before this field was kept once signed.
 export type Unreconciled =
-  | { fleet: string | null; kind: "limits" | "cosign"; vault: string | null; hash: string | null; confirmed: boolean }
+  | { fleet: string | null; kind: "limits" | "cosign"; vault: string | null; hash: string | null; confirmed: boolean; signed?: boolean }
   | { fleet: null; kind: "unreadable"; vault: null; hash: null; confirmed: false };
 
 const UNREADABLE: Unreconciled = { fleet: null, kind: "unreadable", vault: null, hash: null, confirmed: false };
@@ -87,7 +89,7 @@ export function readUnreconciled(file: string): Unreconciled | null {
   if (!existsSync(file)) return null;
   const u = JSON.parse(readFileSync(file, "utf8")) as Extract<Unreconciled, { kind: "limits" | "cosign" }>;
   if (u === null || typeof u !== "object" || (u.kind !== "limits" && u.kind !== "cosign")) throw new Error("the kept owner step is not one");
-  return { ...u, confirmed: u.confirmed !== false };
+  return { ...u, confirmed: u.confirmed !== false, signed: u.signed !== false };
 }
 
 export type Job = {
@@ -229,8 +231,12 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
   // here, so it is never older than the file, and when the file cannot be
   // written the guard still stands for as long as this process runs.
   let memo: Unreconciled | null = null;
+  // Counts every change to the kept step: a settling begun before a change
+  // makes none of its own.
+  let generation = 0;
   const keep = (u: Unreconciled | null) => {
     memo = u;
+    generation++;
     try {
       opts.unreconciled.set(u);
     } catch (err) {
@@ -244,7 +250,13 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
    * file that is unreadable, a chain lookup, or a queue or record check that
    * fails. While its own command runs, the command settles it.
    */
-  const unreconciled = async (): Promise<Unreconciled | null> => {
+  let settling: Promise<unknown> = Promise.resolve();
+  const unreconciled = (): Promise<Unreconciled | null> => {
+    const next = settling.then(settleKept);
+    settling = next.catch(() => {});
+    return next;
+  };
+  const settleKept = async (): Promise<Unreconciled | null> => {
     let u: Unreconciled | null;
     try {
       u = memo ?? opts.unreconciled.get();
@@ -253,6 +265,7 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
       return UNREADABLE;
     }
     if (!u || u.kind === "unreadable" || running) return u;
+    const seenAt = generation;
     try {
       const fleet = opts.fleet();
       if (fleet === null) return u;
@@ -265,6 +278,8 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
           // command removed it once it landed.
           if (u.kind === "limits" || opts.queued(u.hash)) {
             const seen = await opts.onChain(u.hash);
+            // A job started, or the step changed, while the chain was read.
+            if (seenAt !== generation || running) return memo ?? u;
             if (seen === "absent") return u;
             if (seen === "landed") {
               u = { ...u, confirmed: true };
@@ -321,13 +336,14 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
       if (decline) {
         if (req.method !== "POST") return json(405, { error: "owner actions are POST requests" });
         if (!PENDING_ID.test(decline[1]!)) return json(400, { error: "a request id is a transaction hash" });
-        // A co-sign of this request may be running: removing its file then
-        // would not stop the signature, only hide it.
-        if (running) return json(409, { error: `busy: ${running.action}`, job: running.id });
         // A request already co-signed on chain is not declined by removing
         // its file: the removal only clears the queue. One whose co-sign was
         // sent and may still land is not removed at all.
         const open = await unreconciled();
+        // A co-sign of this request may be running (checked after the wait
+        // above): removing its file then would not stop the signature, only
+        // hide it.
+        if (running) return json(409, { error: `busy: ${running.action}`, job: running.id });
         if (open?.kind === "unreadable") return json(503, { error: "the server cannot read its record of an earlier owner step", unreconciled: open });
         if (open && !open.confirmed && open.hash === decline[1]) {
           return json(409, { error: "a co-sign of this request was sent and may still land; it clears when the chain shows it or the request expires", unreconciled: open });
@@ -384,7 +400,7 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
         } catch {
           fleet = null;
         }
-        const u: Unreconciled = { fleet, kind: step, vault: step === "cosign" ? null : cmd.argv[1]!, hash: step === "cosign" ? cmd.argv[1]! : null, confirmed: false };
+        const u: Unreconciled = { fleet, kind: step, vault: step === "cosign" ? null : cmd.argv[1]!, hash: step === "cosign" ? cmd.argv[1]! : null, confirmed: false, signed: false };
         try {
           opts.unreconciled.set(u);
         } catch (err) {
@@ -392,7 +408,12 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
           return json(503, { error: "the server could not keep a record of this step before sending it; nothing was sent" });
         }
         memo = u;
+        generation++;
       }
+      // The kept step this job owns, by its transaction: only that one is
+      // updated or cleared by this job, never another's.
+      let ownHash: string | null = step === "cosign" ? cmd.argv[1]! : null;
+      const owns = (k: Unreconciled | null): k is Extract<Unreconciled, { kind: "limits" | "cosign" }> => step !== null && k !== null && k.kind === step && (k.hash === ownHash || (step === "limits" && k.hash === null));
 
       const job: Job = {
         id: randomBytes(8).toString("hex"),
@@ -425,9 +446,11 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
         // process, stops halfway, the guard is already on disk. It clears
         // once the record or the queue shows the step.
         const reached = /^stage: (signed|confirmed) ([0-9a-f]{64})$/.exec(receipt ?? "");
-        if (reached && memo && memo.kind !== "unreadable" && (step === "limits" || reached[2] === memo.hash)) {
+        // A limits change's hash is first known when the command signs it.
+        if (reached && step === "limits" && ownHash === null) ownHash = reached[2]!;
+        if (reached && reached[2] === ownHash && owns(memo)) {
           signed = true;
-          keep({ ...memo, hash: reached[2]!, confirmed: memo.confirmed || reached[1] === "confirmed" });
+          keep({ ...memo, hash: ownHash, signed: true, confirmed: memo.confirmed || reached[1] === "confirmed" });
         }
       };
       void opts
@@ -444,7 +467,7 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
           // then failed may have left its queue file: remove it once more
           // here. The kept step stays until the queue no longer lists it.
           const open = memo;
-          if (job.state === "failed" && open && open.kind !== "unreadable") {
+          if (job.state === "failed" && owns(open)) {
             if (!open.confirmed && !signed) keep(null);
             else if (open.confirmed && open.kind === "cosign" && open.hash === cmd.argv[1]) {
               try {
