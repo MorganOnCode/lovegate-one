@@ -173,7 +173,15 @@ export async function readAddress(provider: IFetcher, address: string) {
   };
 }
 
-export type TrailPayment = { time?: string; txHash: string; to: string; lovelace: string; assets: Record<string, string> };
+/**
+ * One row of a trail. "payment": an output to another address of a
+ * transaction that spends only this address's outputs. "net": a transaction
+ * that also spends other addresses' outputs (a vault refill the float pays
+ * the network fee of, say), where outputs cannot be told apart by payer; the
+ * row is what left this address net of what came back, with `to` empty, and
+ * there is no row when nothing left net.
+ */
+export type TrailPayment = { time?: string; txHash: string; kind: "payment" | "net"; to: string; lovelace: string; assets: Record<string, string> };
 
 type BlockfrostTxRef = { tx_hash: string; block_time?: number };
 type BlockfrostTxUtxos = {
@@ -184,8 +192,9 @@ type BlockfrostTxUtxos = {
 
 /**
  * Spending trail: in the address's latest `limit` transactions that spend
- * from it, each output to another address. Change back to the address is not
- * a payment. Reads a Blockfrost-shaped provider (Blockfrost, Demeter's
+ * from it, each output to another address (see TrailPayment for a
+ * transaction that also spends other addresses). Change back to the address
+ * is not a payment. Reads a Blockfrost-shaped provider (Blockfrost, Demeter's
  * Blockfrost-compatible port, Yaci Store).
  */
 export async function addressTrail(provider: IFetcher, address: string, limit: number) {
@@ -200,13 +209,24 @@ export async function addressTrail(provider: IFetcher, address: string, limit: n
     if (from.length === 0) continue;
     spent++;
     const time = ref.block_time ? new Date(ref.block_time * 1000).toISOString() : undefined;
+    const spending = tx.inputs.filter((i) => !i.collateral && !i.reference);
+    if (spending.some((i) => i.address !== address)) {
+      const net = totals(from.flatMap((i) => i.amount));
+      for (const [unit, q] of totals(tx.outputs.filter((o) => o.address === address && !o.collateral).flatMap((o) => o.amount))) {
+        net.set(unit, (net.get(unit) ?? 0n) - q);
+      }
+      // Only what left net is a payment: a refill the float pays the fee of brings more in than it sends.
+      const out = new Map([...net].filter(([, q]) => q > 0n));
+      if (out.size > 0) payments.push({ time, txHash: tx.hash, kind: "net", to: "", lovelace: (out.get("lovelace") ?? 0n).toString(), assets: assetsOf(out) });
+      continue;
+    }
     const byRecipient = new Map<string, Amount[]>();
     for (const o of tx.outputs.filter((o) => o.address !== address && !o.collateral)) {
       byRecipient.set(o.address, [...(byRecipient.get(o.address) ?? []), ...o.amount]);
     }
     for (const [to, amounts] of byRecipient) {
       const t = totals(amounts);
-      payments.push({ time, txHash: tx.hash, to, lovelace: (t.get("lovelace") ?? 0n).toString(), assets: assetsOf(t) });
+      payments.push({ time, txHash: tx.hash, kind: "payment", to, lovelace: (t.get("lovelace") ?? 0n).toString(), assets: assetsOf(t) });
     }
   }
   return { address, transactionsRead: refs.length, transactionsSpending: spent, payments, csv: trailPaymentsCsv(payments) };
@@ -216,9 +236,9 @@ const csvCell = (v: string) => (/[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` 
 
 export function trailPaymentsCsv(rows: TrailPayment[]): string {
   const lines = rows.map((r) =>
-    [r.time ?? "", r.txHash, r.to, r.lovelace, Object.entries(r.assets).map(([u, q]) => `${q} ${u}`).join(" ")].map(csvCell).join(","),
+    [r.time ?? "", r.txHash, r.kind, r.to, r.lovelace, Object.entries(r.assets).map(([u, q]) => `${q} ${u}`).join(" ")].map(csvCell).join(","),
   );
-  return ["time,tx_hash,to,lovelace,assets", ...lines].join("\n") + "\n";
+  return ["time,tx_hash,kind,to,lovelace,assets", ...lines].join("\n") + "\n";
 }
 
 export type ScriptVerdict = {
@@ -242,9 +262,13 @@ async function scriptOf(provider: IFetcher, tx: ReturnType<typeof core.deseriali
     return cred?.type === core.CredentialType.ScriptHash ? String(cred.hash) : undefined;
   }
   if (tag === "REWARD") {
-    const accounts = [...(body.withdrawals?.keys() ?? [])].map(String).sort();
-    const account = accounts[index];
-    return account ? String(core.RewardAccount.toHash(account as core.RewardAccount)) : undefined;
+    // Withdrawal redeemers index the reward accounts in the ledger's order: by their bytes.
+    const accounts = (body.withdrawals ?? [])
+      .map((w) => core.Address.fromBech32(w.stakeAddress))
+      .sort((a, b) => (a.toBytes() < b.toBytes() ? -1 : a.toBytes() > b.toBytes() ? 1 : 0));
+    const props = accounts[index]?.getProps();
+    const cred = props?.delegationPart ?? props?.paymentPart;
+    return cred?.type === core.CredentialType.ScriptHash ? String(cred.hash) : undefined;
   }
   if (tag === "MINT") {
     const policies = [...new Set([...(body.mint?.keys() ?? [])].map((id) => String(id).slice(0, 56)))].sort();
