@@ -405,10 +405,15 @@ relayed for this network:
   submitter, so one whose answer is lost, times out or fails after sending
   is never followed by another: each round first looks them up, and the
   agent spends nothing until the chain shows a held transaction (a refill
-  also at the float's and the vault's addresses, by their outputs or, once
-  spent, their history), or until a lookup made after the chain's tip
+  also where the float's and the vault's outputs are read: they list its
+  output there or, once a later transaction spent that output, the output
+  of the spender the address's history names; the history naming the refill
+  alone is not enough), or until a lookup made after the chain's tip
   passed its validity end shows plainly that there is none (a 404; on Koios,
-  an empty answer). Any other answer keeps it held. The holds are saved to
+  an empty answer). Any other answer keeps it held. A call payment found on
+  chain this way is finished then: the agent asks the seller for that call's
+  receipt by the payment's hash and pays nothing more that round. The holds
+  are saved to
   `live-agent-held-<name>.json` and `live-agent-held-payment-<name>.json`
   beside the log before the submit, and a hold file that cannot be read
   stops the agent. Each round reads the co-sign queue before the balances.

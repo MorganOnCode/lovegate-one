@@ -1,7 +1,7 @@
 import { KoiosProvider, type NetworkInput, output, type Signer, TxBuilder, validity } from "@meshsdk/core";
 
-import { addressSeesTx, type ChainProvider } from "../node.js";
-import { absentOrUnknown, signCallKeepingReserve } from "./live-round.js";
+import { addressReflects, type ChainProvider } from "../node.js";
+import { absentOrUnknown, type RefillHold, signCallKeepingReserve } from "./live-round.js";
 
 /** How long a call payment stays valid, in one-second slots: as long as a refill (SPEND_TTL_MS). */
 export const CALL_VALIDITY_SLOTS = 600;
@@ -39,6 +39,26 @@ export async function checkedCallPayment(
 }
 
 /**
+ * The live agent's payment for one call, sent through the payment hold: built,
+ * checked and signed as `checkedCallPayment` does, on the hold's watched
+ * provider, so its hash and validity end are saved before its bytes go to the
+ * submitter. A failure after that is an unknown outcome, already held.
+ */
+export async function sendCallPayment(
+  hold: RefillHold,
+  chain: { network: NetworkInput; provider: ChainProvider },
+  wallet: Signer & Parameters<TxBuilder["readPayer"]>[0],
+  seller: string,
+  price: bigint,
+  tipSlot: number,
+) {
+  const call = await checkedCallPayment({ network: chain.network, provider: hold.watch(chain.provider) }, wallet, seller, price, tipSlot);
+  if ("refused" in call) return call;
+  const payment = call.signed;
+  return hold.send(() => payment.submit().then(() => ({ status: "submitted" as const, txHash: payment.txHash, fee: BigInt(payment.fee) })));
+}
+
+/**
  * One transaction's own lookup: true when it answers with that transaction,
  * false only when the provider says plainly that there is none (a 404 for
  * its path; on Koios, an empty answer to tx_info for that one hash), null
@@ -62,9 +82,8 @@ export async function txLookup(provider: ChainProvider, txHash: string): Promise
 /**
  * Whether a held refill is on chain where the agent's next decision reads:
  * true once its own lookup finds it and both the float's and the vault's
- * address indexes have taken it in (its outputs listed, or, once spent, its
- * history naming it); false only for that lookup's plain "none"; null for
- * anything else, which proves nothing.
+ * spendable outputs are past it (see addressReflects); false only for that
+ * lookup's plain "none"; null for anything else, which proves nothing.
  */
 export async function refillSeen(
   provider: ChainProvider,
@@ -74,7 +93,7 @@ export async function refillSeen(
   const found = await txLookup(provider, txHash);
   if (found !== true) return found;
   try {
-    return (await addressSeesTx(provider, vault.deployment.float, txHash)) && (await addressSeesTx(provider, vault.address, txHash)) ? true : null;
+    return (await addressReflects(provider, vault.deployment.float, txHash)) && (await addressReflects(provider, vault.address, txHash)) ? true : null;
   } catch {
     return null;
   }

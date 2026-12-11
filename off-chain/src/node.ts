@@ -359,22 +359,12 @@ export function ensureAgentKey(name: string, make: () => string): string {
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/**
- * Wait until a submitted tx is on chain (its outputs are queryable). With
- * `address`, also wait until that address lists them: a public indexer can
- * serve a tx before its address index catches up.
- */
-export async function waitForTx(
-  provider: ChainProvider,
-  txHash: string,
-  address?: string,
-  timeoutMs = 300_000,
-): Promise<void> {
+/** Poll `ready` every 3 s until it holds; a read that fails counts as not yet. */
+async function pollUntil(ready: () => Promise<boolean>, txHash: string, timeoutMs: number): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
-      if ((await provider.fetchUTxOs(txHash)).length > 0 && (address === undefined || (await addressSeesTx(provider, address, txHash))))
-        return;
+      if (await ready()) return;
     } catch {
       // not indexed yet
     }
@@ -384,19 +374,111 @@ export async function waitForTx(
 }
 
 /**
- * Whether `address`'s index has taken in transaction `txHash`: its outputs
- * there are listed, or, once a later transaction spent them (an owner's
- * limits change spending the vault's continuation), its recent history
- * names it. A history read that fails counts as not yet.
+ * Wait until a submitted tx is on chain (its outputs are queryable). With
+ * `address`, also wait until that address lists them: a public indexer can
+ * serve a tx before its address index catches up. Each poll makes those two
+ * reads and no other; the float top-up's disclosed request count rests on it.
  */
-export async function addressSeesTx(provider: ChainProvider, address: string, txHash: string): Promise<boolean> {
-  if ((await provider.fetchAddressUTxOs(address)).some((u) => u.input.txHash === txHash)) return true;
+export async function waitForTx(
+  provider: ChainProvider,
+  txHash: string,
+  address?: string,
+  timeoutMs = 300_000,
+): Promise<void> {
+  await pollUntil(
+    async () =>
+      (await provider.fetchUTxOs(txHash)).length > 0 &&
+      (address === undefined || (await provider.fetchAddressUTxOs(address)).some((u) => u.input.txHash === txHash)),
+    txHash,
+    timeoutMs,
+  );
+}
+
+/** Most later transactions one readiness check reads, to bound its requests. */
+const MAX_FOLLOWED = 10;
+
+/** A transaction's spent inputs and its outputs, as `txHash#index`, each output with its address. */
+async function txMoves(provider: ChainProvider, txHash: string): Promise<{ spends: string[]; outputs: { ref: string; address: string }[] }> {
+  if (provider instanceof KoiosProvider) {
+    // tx_info lists collateral and reference inputs apart from `inputs`.
+    const [tx] = (await provider.post("tx_info", { _tx_hashes: [txHash], _inputs: true })) as {
+      tx_hash?: unknown;
+      inputs?: { tx_hash?: unknown; tx_index?: unknown }[];
+      outputs?: { tx_index?: unknown; payment_addr?: { bech32?: unknown } }[];
+    }[];
+    if (tx?.tx_hash !== txHash || !Array.isArray(tx.inputs) || !Array.isArray(tx.outputs)) throw new Error(`no inputs and outputs read for ${txHash}`);
+    return {
+      spends: tx.inputs.map((i) => `${i.tx_hash}#${i.tx_index}`),
+      outputs: tx.outputs.map((o) => ({ ref: `${txHash}#${o.tx_index}`, address: String(o.payment_addr?.bech32) })),
+    };
+  }
+  // Blockfrost's list holds collateral and reference inputs too, marked: neither is spent by a valid transaction.
+  const tx = (await provider.get(`txs/${txHash}/utxos`)) as {
+    hash?: unknown;
+    inputs?: { tx_hash?: unknown; output_index?: unknown; collateral?: unknown; reference?: unknown }[];
+    outputs?: { address?: unknown; output_index?: unknown; collateral?: unknown }[];
+  };
+  if (tx?.hash !== txHash || !Array.isArray(tx.inputs) || !Array.isArray(tx.outputs)) throw new Error(`no inputs and outputs read for ${txHash}`);
+  return {
+    spends: tx.inputs.filter((i) => i.collateral !== true && i.reference !== true).map((i) => `${i.tx_hash}#${i.output_index}`),
+    outputs: tx.outputs.filter((o) => o.collateral !== true).map((o) => ({ ref: `${txHash}#${o.output_index}`, address: String(o.address) })),
+  };
+}
+
+/** `address`'s recent transactions as its history lists them, each with its block height and place in the block (0 where Koios gives none). */
+async function addressHistory(provider: ChainProvider, address: string): Promise<{ txHash: string; height: number; index: number }[]> {
+  const rows =
+    provider instanceof KoiosProvider
+      ? await provider.post("address_txs", { _addresses: [address] })
+      : await provider.get(`addresses/${address}/transactions?order=desc&count=100`);
+  if (!Array.isArray(rows)) throw new Error(`no history read for ${address}`);
+  return (rows as { tx_hash?: unknown; block_height?: unknown; tx_index?: unknown }[])
+    .filter((t) => typeof t?.tx_hash === "string" && Number.isSafeInteger(t.block_height))
+    .map((t) => ({ txHash: t.tx_hash as string, height: t.block_height as number, index: Number.isSafeInteger(t.tx_index) ? (t.tx_index as number) : 0 }));
+}
+
+/**
+ * Whether `address`'s spendable outputs, as the next spend reads them, are
+ * past transaction `txHash`: they list an output it made there, or an output
+ * of a later transaction that, followed through the address's history, spent
+ * one it made there (an owner's limits change spending the vault's
+ * continuation). History naming `txHash` alone proves nothing: the history
+ * index can be ahead of the outputs view, which then still lists the inputs
+ * `txHash` spent. Mesh answers a failed outputs read with an empty list,
+ * which shows no such output either. Any other read that fails is a no.
+ */
+export async function addressReflects(provider: ChainProvider, address: string, txHash: string): Promise<boolean> {
+  const listed = new Set((await provider.fetchAddressUTxOs(address)).map((u) => `${u.input.txHash}#${u.input.outputIndex}`));
+  if ([...listed].some((ref) => ref.startsWith(`${txHash}#`))) return true;
+  if (listed.size === 0) return false;
   try {
-    const history =
-      provider instanceof KoiosProvider
-        ? ((await provider.post("address_txs", { _addresses: [address] })) as { tx_hash?: unknown }[])
-        : ((await provider.get(`addresses/${address}/transactions?order=desc&count=100`)) as { tx_hash?: unknown }[]);
-    return Array.isArray(history) && history.some((t) => t?.tx_hash === txHash);
+    const history = await addressHistory(provider, address);
+    const at = history.find((t) => t.txHash === txHash);
+    if (!at) return false;
+    const later = history
+      .filter((t) => t !== at && (t.height > at.height || (t.height === at.height && t.index >= at.index)))
+      .sort((a, b) => a.height - b.height || a.index - b.index)
+      .slice(0, MAX_FOLLOWED);
+    // Outputs at `address` descended from `txHash`'s there, through transactions read from the chain.
+    const followed = new Set((await txMoves(provider, txHash)).outputs.filter((o) => o.address === address).map((o) => o.ref));
+    const read: { spends: string[]; outputs: { ref: string; address: string }[] }[] = [];
+    for (const t of later) {
+      read.push(await txMoves(provider, t.txHash));
+      // Koios gives no order within a block: apply what spends a followed output until nothing does.
+      for (let moved = true; moved; ) {
+        moved = false;
+        for (const [i, s] of read.entries()) {
+          if (!s.spends.some((ref) => followed.has(ref))) continue;
+          for (const ref of s.spends) followed.delete(ref);
+          for (const o of s.outputs) if (o.address === address) followed.add(o.ref);
+          read.splice(i, 1);
+          moved = true;
+          break;
+        }
+      }
+      if ([...followed].some((ref) => listed.has(ref))) return true;
+    }
+    return false;
   } catch {
     return false;
   }
@@ -406,15 +488,16 @@ export async function addressSeesTx(provider: ChainProvider, address: string, tx
  * Wait until a refill is readable where its next users look: the float's
  * address (a payment builds from it) and the vault's (the budget read and the
  * next refill start from its continuation). Each address index can lag the
- * transaction index on a public provider.
+ * transaction index on a public provider (see addressReflects).
  */
 export async function waitForRefill(
   provider: ChainProvider,
   txHash: string,
   vault: { address: string; deployment: { float: string } },
 ): Promise<void> {
-  await waitForTx(provider, txHash, vault.deployment.float);
-  await waitForTx(provider, txHash, vault.address);
+  for (const address of [vault.deployment.float, vault.address]) {
+    await pollUntil(async () => (await provider.fetchUTxOs(txHash)).length > 0 && (await addressReflects(provider, address, txHash)), txHash, 300_000);
+  }
 }
 
 // Yaci DevKit funds accounts 0-19 of its published default phrase with 10,000

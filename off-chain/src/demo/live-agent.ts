@@ -1,4 +1,4 @@
-import { existsSync, rmSync } from "node:fs";
+import { rmSync } from "node:fs";
 
 import { ScriptEvaluationError, type ScriptFailure } from "@meshsdk/core";
 
@@ -21,8 +21,8 @@ import {
 import { chainTime, Vault } from "../vault.js";
 import { unknownSubmitHash } from "../providers.js";
 import { requirePublicPreprod } from "./live-boundary.js";
-import { chainSlot, checkedCallPayment, refillSeen, txLookup } from "./live-call.js";
-import { ADA, FLOAT_FEE_RESERVE, journalLine, reconcileQueue, RefillHold, reserveRefill, roundStep } from "./live-round.js";
+import { chainSlot, refillSeen, sendCallPayment, txLookup } from "./live-call.js";
+import { ADA, adaText as ada, FLOAT_FEE_RESERVE, journalLine, liveRound, reconcileQueue, RefillHold, reserveRefill, serveCall } from "./live-round.js";
 
 // The live demo's agent: the demo agent (agent.ts) on a loop that does not
 // end, so a console shows a vault at work. Each round it does one thing:
@@ -33,6 +33,8 @@ import { ADA, FLOAT_FEE_RESERVE, journalLine, reconcileQueue, RefillHold, reserv
 // - while one of its refills waits for the owner, it spends nothing, so the
 //   float and vault inputs that refill spends are still there to co-sign;
 //   an expired request of its own is removed from the queue;
+// - when a call payment whose answer was lost is found on chain, it asks the
+//   seller for that call's receipt by the payment's hash, and pays nothing;
 // - when the float could not pay a call and keep a refill's fee in reserve,
 //   it asks for a refill, which waits for the owner's co-sign;
 // - in round 2 and every few rounds after, it asks for a refill just above
@@ -93,9 +95,6 @@ const record = deploymentName(env);
 const wallet = await walletFromMnemonic(provider, env.networkId, mnemonic);
 // The price this demo agrees to pay per call; an invoice for any other amount is not paid.
 const CALL_PRICE = ADA;
-// The float the agent keeps topped up to between rounds.
-const FLOAT_TARGET = 8n * ADA;
-const ada = (q: bigint) => `${(Number(q) / 1e6).toFixed(2)} ADA`;
 const log = (text: string) => console.log(`${new Date().toISOString().slice(0, 19)}Z ${text}`);
 
 /**
@@ -168,65 +167,27 @@ async function buyOne(): Promise<void> {
   }
   // The round gate let this call through on a bound for its fee; the payment
   // built from one read of the float, and its own fee, decide before signing.
-  // It is built and sent through the payment hold, which keeps its hash and
-  // validity end, on disk, from the moment it is sent.
-  const call = await checkedCallPayment({ network, provider: paymentHold.watch(provider) }, wallet, seller, CALL_PRICE, await chainSlot(provider));
-  if ("refused" in call) {
-    return log(`this call (fee ${ada(call.refused.fee)}) would take the float (${ada(call.refused.held)}) under its ${ada(FLOAT_FEE_RESERVE)} reserve; not paying`);
+  // It is sent through the payment hold, which keeps its hash and validity
+  // end, on disk, from the moment it is sent.
+  const sent = await sendCallPayment(paymentHold, { network, provider }, wallet, seller, CALL_PRICE, await chainSlot(provider));
+  if ("refused" in sent) {
+    return log(`this call (fee ${ada(sent.refused.fee)}) would take the float (${ada(sent.refused.held)}) under its ${ada(FLOAT_FEE_RESERVE)} reserve; not paying`);
   }
-  const payment = call.signed;
-  const sent = await paymentHold.send(() => payment.submit().then(() => ({ status: "submitted" as const })));
   if (sent.status === "unknown") {
     return log(`a ${ada(CALL_PRICE)} payment for a call was sent as ${sent.txHash}, outcome unknown; nothing more is spent until the chain shows it or its validity ends`);
   }
-  log(`submitted a ${ada(CALL_PRICE)} payment for a call: ${payment.txHash}`);
+  log(`submitted a ${ada(CALL_PRICE)} payment for a call: ${sent.txHash}`);
   // The payment is already sent: a failed read below leaves it unverified,
   // never reported as a failure before any rule ran, and never paid again.
-  // Confirmation and the seller's receipt are separate facts: a payment on
-  // chain counts whether or not the seller answers.
+  // A later round that finds it asks the seller for this call's receipt.
   try {
-    await waitForTx(provider, payment.txHash);
+    await waitForTx(provider, sent.txHash);
     paymentHold.landed();
   } catch (err) {
     console.error(journalLine("payment confirmation", err));
-    return log(`payment ${payment.txHash} submitted; its confirmation could not be read yet; nothing more is spent until the chain shows it or its validity ends`);
+    return log(`payment ${sent.txHash} submitted; its confirmation could not be read yet; nothing more is spent until the chain shows it or its validity ends`);
   }
-  try {
-    const answer = await fetch(sellerUrl, { headers: { "x-payment-tx": payment.txHash } });
-    log(`payment ${payment.txHash} confirmed; seller receipt ${answer.status === 200 ? "served" : `refused (${answer.status})`}`);
-  } catch (err) {
-    console.error(journalLine("seller receipt", err));
-    log(`payment ${payment.txHash} confirmed; the seller's receipt could not be read`);
-  }
-  await confirmed(payment.txHash);
-}
-
-/**
- * Log a payment as confirmed, then ask for its seller receipt, then mark it
- * reported: an interruption before the mark confirms it again after a
- * restart (the status feed counts each hash once) and asks for the receipt
- * again, so neither the payment nor its receipt is lost.
- */
-async function confirmed(txHash: string): Promise<void> {
-  log(`payment ${txHash} confirmed`);
-  await redeem(txHash);
-  markReported(JOURNAL, txHash);
-}
-
-/**
- * Ask the seller to serve the call a confirmed payment paid for, and log its
- * answer. It pays nothing: the seller looks the payment up by its hash.
- */
-async function redeem(txHash: string): Promise<void> {
-  let receipt: string;
-  try {
-    const answer = await fetch(sellerUrl, { headers: { "x-payment-tx": txHash } });
-    receipt = answer.status === 200 ? "served" : `refused (${answer.status})`;
-  } catch (err) {
-    console.error(`asking the seller about payment ${txHash}: ${quietFailure(err)}`);
-    receipt = "unavailable";
-  }
-  log(`seller receipt for payment ${txHash}: ${receipt}`);
+  log(await serveCall(sellerUrl, sent.txHash));
 }
 
 // A refill or call payment sent but not seen landing: while either is held
@@ -236,7 +197,7 @@ async function redeem(txHash: string): Promise<void> {
 const refillHold = new RefillHold(() => chainSlot(provider), `live-agent-held-${name}.json`);
 const paymentHold = new RefillHold(() => chainSlot(provider), `live-agent-held-payment-${name}.json`);
 // While this file exists the agent hands its float to another task: it
-// spends nothing, once no refill of its own is held or waits for the owner.
+// spends nothing, once nothing of its own is held or waits for the owner.
 const pauseFile = `live-agent-pause-${name}`;
 
 /** Send a refill through the hold and follow it: its hash reaches the panel before any wait. */
@@ -291,40 +252,26 @@ async function probeFrozenVault(agent: AgentClient): Promise<void> {
 log(`live agent for ${name} on ${env.network}: a round every ${roundMs / 1000} s, a co-sign request every ${cosignEvery} rounds`);
 for (let round = 1; ; round++) {
   try {
-    // Reconcile a held refill or payment first, so this round's balances are read after it.
     const { d, agent } = client();
-    const r = await refillHold.gate(
-      (h) => refillSeen(provider, h, agent.vault),
-      (refill) =>
-        paymentHold.gate(
-          (h) => txLookup(provider, h),
-          async (payment) => {
-            if (refill.state === "landed") log(`refill ${refill.txHash} landed`);
-            if (refill.state === "lapsed") log(`refill ${refill.txHash} did not land before its validity ended; it can no longer land`);
-            if (payment.state === "landed") log(`payment ${payment.txHash} is on chain`);
-            if (payment.state === "lapsed") log(`payment ${payment.txHash} did not land before its validity ended; it can no longer land`);
-            // The queue first: a co-sign that finishes after this read is still
-            // seen as waiting, so the balances below never predate its refill.
-            const waiting = await waitingRequest(d, agent.vault);
-            const s = await agent.status();
-            log(`round ${round}: budget left ${ada(s.budgetLeft)}, float ${ada(s.float)}, in the vault ${ada(s.vaultBalance)}${s.frozen ? ", fleet FROZEN" : ""}`);
-            if (existsSync(pauseFile) && waiting === undefined) {
-              return log(`paused for another task: nothing of mine is held, unconfirmed or waits for the owner; spending nothing until ${pauseFile} is removed`);
-            }
-            const step = roundStep({ frozen: s.frozen, waiting: waiting !== undefined, round, cosignEvery, float: s.float, price: CALL_PRICE });
-            if (step === "probe-frozen") await probeFrozenVault(agent);
-            else if (step === "wait-for-owner") log(`waiting for the owner to co-sign ${waiting}; spending nothing until then`);
-            else if (step === "refill-reserve") await refillReserve(agent, s.float, s.budgetLeft);
-            else if (step === "ask-cosign") await askForCosign(agent);
-            else await buyOne();
-          },
-        ),
-    );
-    if (r.state === "pending") {
-      log(`round ${round}: refill ${r.txHash} is not seen on chain yet; spending nothing until it lands or its validity ends`);
-    } else if (r.value.state === "pending") {
-      log(`round ${round}: payment ${r.value.txHash} is not seen on chain yet; spending nothing until it lands or its validity ends`);
-    }
+    await liveRound(round, {
+      refills: { hold: refillHold, seen: (h) => refillSeen(provider, h, agent.vault) },
+      payments: { hold: paymentHold, seen: (h) => txLookup(provider, h) },
+      serve: async (h) => log(await serveCall(sellerUrl, h)),
+      waiting: () => waitingRequest(d, agent.vault),
+      status: () => agent.status(),
+      act: (step, s) =>
+        step === "probe-frozen"
+          ? probeFrozenVault(agent)
+          : step === "refill-reserve"
+            ? refillReserve(agent, s.float, s.budgetLeft)
+            : step === "ask-cosign"
+              ? askForCosign(agent)
+              : buyOne(),
+      pauseFile,
+      cosignEvery,
+      price: CALL_PRICE,
+      log,
+    });
   } catch (err) {
     // A transaction already handed to the provider has an outcome the chain
     // decides; only one that never reached it gets the before-sending words.

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { type ChainProvider, waitForRefill } from "./node.js";
+import { type ChainProvider, waitForRefill, waitForTx } from "./node.js";
 
 // On preprod, an MCP payment sent right after a refill spent the same float
 // input and the ledger refused it: the refill was served by its transaction
@@ -40,4 +40,101 @@ describe("waiting for a refill", () => {
       expect(landed).toBe(true);
     });
   }
+});
+
+describe("waiting for a refill whose vault output an owner's limits change spent", () => {
+  // Review finding distinguish-spent-output-from-lagging-index: the owner's
+  // co-sign keeps its queue entry until the vault's outputs view is past the
+  // refill. The history index can name the refill while that view still
+  // lists the vault output the refill spent (`BEFORE`).
+  const BEFORE = "4d1e2c3b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f00f";
+  const LIMITS = "9c1f0c3b5e6a7d8e9f00112233445566778899aabbccddeeff00112233445566";
+  const row = (tx_hash: string, block_height: number) => ({ tx_hash, tx_index: 0, block_height, block_time: 1_796_990_000 });
+  const moves: Record<string, unknown> = {
+    [REFILL]: {
+      hash: REFILL,
+      inputs: [{ address: VAULT, tx_hash: BEFORE, output_index: 0, collateral: false, reference: false }],
+      outputs: [
+        { address: FLOAT, output_index: 1, collateral: false },
+        { address: VAULT, output_index: 3, collateral: false },
+      ],
+    },
+    [LIMITS]: {
+      hash: LIMITS,
+      inputs: [{ address: VAULT, tx_hash: REFILL, output_index: 3, collateral: false, reference: false }],
+      outputs: [{ address: VAULT, output_index: 0, collateral: false }],
+    },
+  };
+  function indexer(vaultLists: { current: [string, number] }): ChainProvider {
+    const utxo = (address: string, [txHash, outputIndex]: [string, number]) => ({ input: { txHash, outputIndex }, output: { address, amount: [] } });
+    return {
+      fetchUTxOs: async (hash: string) => (hash === REFILL ? [utxo(FLOAT, [REFILL, 1])] : []),
+      fetchAddressUTxOs: async (address: string) => (address === FLOAT ? [utxo(FLOAT, [REFILL, 1])] : [utxo(VAULT, vaultLists.current)]),
+      get: async (url: string) => {
+        if (url === `addresses/${VAULT}/transactions?order=desc&count=100`) return [row(LIMITS, 4_118_232), row(REFILL, 4_118_230), row(BEFORE, 4_118_190)];
+        const tx = /^txs\/([0-9a-f]{64})\/utxos$/.exec(url)?.[1];
+        if (tx && moves[tx]) return moves[tx];
+        throw JSON.stringify({ data: { status_code: 404, error: "Not Found" }, headers: {}, status: 404 });
+      },
+    } as unknown as ChainProvider;
+  }
+
+  it("waits while the vault's outputs still list what the refill spent, and ends once they list the limits change's output", async () => {
+    vi.useFakeTimers();
+    const vaultLists = { current: [BEFORE, 0] as [string, number] };
+    let landed = false;
+    const waiting = waitForRefill(indexer(vaultLists), REFILL, { address: VAULT, deployment: { float: FLOAT } }).then(() => {
+      landed = true;
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(landed).toBe(false);
+    vaultLists.current = [LIMITS, 0];
+    await vi.advanceTimersByTimeAsync(10_000);
+    await waiting;
+    expect(landed).toBe(true);
+  });
+});
+
+describe("waiting for a transaction at an address", () => {
+  // Review findings distinguish-spent-output-from-lagging-index (waitForTx
+  // is not weakened for its other callers) and align-funding-history-read-cost
+  // (the float top-up discloses what each poll reads): only the address
+  // listing the transaction's own output ends the wait, and each poll reads
+  // the transaction's outputs and then the address's outputs, nothing else.
+  it("keeps waiting while only the address's history names it, with two reads a poll", async () => {
+    vi.useFakeTimers();
+    const reads: string[] = [];
+    const indexed = new Set<string>();
+    const utxo = (address: string) => ({ input: { txHash: REFILL, outputIndex: 0 }, output: { address, amount: [] } });
+    const provider = {
+      fetchUTxOs: async (hash: string) => {
+        reads.push("tx outputs");
+        return hash === REFILL ? [utxo(FLOAT)] : [];
+      },
+      fetchAddressUTxOs: async (address: string) => {
+        reads.push("address outputs");
+        return indexed.has(address) ? [utxo(address)] : [];
+      },
+      get: async (url: string) => {
+        reads.push(url);
+        return [{ tx_hash: REFILL, tx_index: 0, block_height: 4_118_230, block_time: 1_796_990_000 }];
+      },
+      post: async (url: string) => {
+        reads.push(url);
+        return [];
+      },
+    } as unknown as ChainProvider;
+    let landed = false;
+    const waiting = waitForTx(provider, REFILL, FLOAT).then(() => {
+      landed = true;
+    });
+    // Polls at 0, 3, 6 and 9 s.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(landed).toBe(false);
+    expect(reads).toEqual(Array(4).fill(["tx outputs", "address outputs"]).flat());
+    indexed.add(FLOAT);
+    await vi.advanceTimersByTimeAsync(3_000);
+    await waiting;
+    expect(landed).toBe(true);
+  });
 });

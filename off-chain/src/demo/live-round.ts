@@ -10,6 +10,9 @@ import { replaceFile } from "../node.js";
 
 export const ADA = 1_000_000n;
 
+/** An amount in lovelace as the live panel shows it. */
+export const adaText = (q: bigint) => `${(Number(q) / 1e6).toFixed(2)} ADA`;
+
 // The float pays each refill's own network fee and change (about 3.3 test ADA
 // on preprod, fee bound included). A call that would leave less strands it:
 // once an unanswered co-sign request expires, no refill can be built at all.
@@ -267,6 +270,78 @@ export function journalLine(stage: string, err: unknown): string {
   if (typeof fields.code === "string" && KNOWN_CODES.has(fields.code)) parts.push(`code ${fields.code}`);
   if (Number.isSafeInteger(fields.status) && (fields.status as number) >= 100 && (fields.status as number) <= 599) parts.push(`status ${fields.status}`);
   return parts.join(", ");
+}
+
+/**
+ * Ask the seller to serve the call that payment `txHash` paid for, and say how
+ * it answered. The payment is already confirmed when this is asked, so the
+ * line reports the receipt apart from it; a failed request is never paid again.
+ */
+export async function serveCall(sellerUrl: string, txHash: string): Promise<string> {
+  try {
+    const answer = await fetch(sellerUrl, { headers: { "x-payment-tx": txHash } });
+    return `payment ${txHash} confirmed; seller receipt ${answer.status === 200 ? "served" : `refused (${answer.status})`}`;
+  } catch (err) {
+    console.error(journalLine("seller receipt", err));
+    return `payment ${txHash} confirmed; the seller's receipt could not be read`;
+  }
+}
+
+export type RoundStatus = { budgetLeft: bigint; float: bigint; vaultBalance: bigint; frozen: boolean };
+
+/**
+ * One round of the live agent, as live-agent.ts runs it. A held refill, then
+ * a held call payment, is reconciled first, and while either may still land
+ * nothing else happens: no spend, and no handoff to another task. A payment
+ * found landed paid for a call the seller never served, so that round asks
+ * for that call's receipt by its hash and spends nothing more. Otherwise the
+ * co-sign queue is read before the balances, the pause file hands the float
+ * over when nothing of the agent's own waits for the owner, and `act` does
+ * the step roundStep chose.
+ */
+export async function liveRound(
+  round: number,
+  w: {
+    refills: { hold: RefillHold; seen: (txHash: string) => Promise<boolean | null> };
+    payments: { hold: RefillHold; seen: (txHash: string) => Promise<boolean | null> };
+    serve: (txHash: string) => Promise<void>;
+    waiting: () => Promise<string | undefined>;
+    status: () => Promise<RoundStatus>;
+    act: (step: Exclude<RoundStep, "wait-for-owner">, s: RoundStatus) => Promise<void>;
+    pauseFile: string;
+    cosignEvery: number;
+    price: bigint;
+    log: (line: string) => void;
+  },
+): Promise<void> {
+  const { log } = w;
+  const r = await w.refills.hold.gate(w.refills.seen, (refill) =>
+    w.payments.hold.gate(w.payments.seen, async (payment) => {
+      if (refill.state === "landed") log(`refill ${refill.txHash} landed`);
+      if (refill.state === "lapsed") log(`refill ${refill.txHash} did not land before its validity ended; it can no longer land`);
+      if (payment.state === "lapsed") log(`payment ${payment.txHash} did not land before its validity ended; it can no longer land`);
+      if (payment.state === "landed") {
+        log(`payment ${payment.txHash} is on chain`);
+        return w.serve(payment.txHash!);
+      }
+      // The queue first: a co-sign that finishes after this read is still
+      // seen as waiting, so the balances below never predate its refill.
+      const waiting = await w.waiting();
+      const s = await w.status();
+      log(`round ${round}: budget left ${adaText(s.budgetLeft)}, float ${adaText(s.float)}, in the vault ${adaText(s.vaultBalance)}${s.frozen ? ", fleet FROZEN" : ""}`);
+      if (existsSync(w.pauseFile) && waiting === undefined) {
+        return log(`paused for another task: nothing of mine is held, unconfirmed or waits for the owner; spending nothing until ${w.pauseFile} is removed`);
+      }
+      const step = roundStep({ frozen: s.frozen, waiting: waiting !== undefined, round, cosignEvery: w.cosignEvery, float: s.float, price: w.price });
+      if (step === "wait-for-owner") return log(`waiting for the owner to co-sign ${waiting}; spending nothing until then`);
+      await w.act(step, s);
+    }),
+  );
+  if (r.state === "pending") {
+    log(`round ${round}: refill ${r.txHash} is not seen on chain yet; spending nothing until it lands or its validity ends`);
+  } else if (r.value.state === "pending") {
+    log(`round ${round}: payment ${r.value.txHash} is not seen on chain yet; spending nothing until it lands or its validity ends`);
+  }
 }
 
 /** One slot on preprod, in ms: a request's validity ends within the slot holding its `validUntil`. */

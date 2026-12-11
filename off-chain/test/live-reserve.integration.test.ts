@@ -18,7 +18,7 @@ import { describe, expect, it } from "vitest";
 
 import { AgentClient, cosignAndSubmit, type PendingCosign } from "../src/agent.js";
 import { hasBundledBlueprint } from "../src/blueprint.js";
-import { chainSlot, checkedCallPayment, refillSeen } from "../src/demo/live-call.js";
+import { chainSlot, refillSeen, sendCallPayment, txLookup } from "../src/demo/live-call.js";
 import { absentOrUnknown, ADA as LIVE_ADA, FLOAT_FEE_RESERVE, RefillHold, reserveRefill, roundStep } from "../src/demo/live-round.js";
 import {
   ADA_BUDGET,
@@ -144,16 +144,27 @@ const lovelaceAt = async (provider: YaciProvider, address: string) =>
       expect(roundStep({ frozen: false, waiting: false, round: 4, cosignEvery: 6, float: floatAfter, price: LIVE_ADA })).toBe("buy");
 
       // The next call, through the live agent's own payment step: built from
-      // one read of the float and signed by the agent's wallet once the reserve holds.
+      // one read of the float, signed by the agent's wallet once the reserve
+      // holds, and sent through the payment hold, which holds it from the
+      // moment its bytes leave until its own lookup finds it (review finding
+      // exercise-production-payment-hold).
       const sellerBefore = await lovelaceAt(provider, seller.address);
-      const call = await checkedCallPayment({ network, provider }, agent.wallet, seller.address, LIVE_ADA, await chainSlot(provider));
-      if (!("signed" in call)) throw new Error(`the call was refused at ${call.refused.held} lovelace`);
-      await call.signed.submit();
-      await waitForHash(provider, call.signed.txHash);
+      const payments = new RefillHold(() => chainSlot(provider));
+      const call = await sendCallPayment(payments, { network, provider }, agent.wallet, seller.address, LIVE_ADA, await chainSlot(provider));
+      if ("refused" in call) throw new Error(`the call was refused at ${call.refused.held} lovelace`);
+      if (call.status !== "submitted") throw new Error(`expected an answered submit, got ${JSON.stringify(call)}`);
+      expect(payments.open?.txHash).toBe(call.txHash);
+      await waitForHash(provider, call.txHash);
+      await poll(
+        () => payments.check((h) => txLookup(provider, h)),
+        (r) => r.state === "landed",
+        120,
+      );
+      expect(payments.open).toBeUndefined();
       const floatAfterCall = await client.floatBalance();
-      console.log(`call: float ${floatAfter} -> ${floatAfterCall} lovelace, fee ${call.signed.fee}`);
+      console.log(`call: float ${floatAfter} -> ${floatAfterCall} lovelace, fee ${call.fee}`);
       expect(await lovelaceAt(provider, seller.address)).toBe(sellerBefore + LIVE_ADA);
-      expect(floatAfterCall).toBe(floatAfter - LIVE_ADA - BigInt(call.signed.fee));
+      expect(floatAfterCall).toBe(floatAfter - LIVE_ADA - call.fee);
       expect(floatAfterCall).toBeGreaterThanOrEqual(FLOAT_FEE_RESERVE);
     },
     15 * 60_000,
