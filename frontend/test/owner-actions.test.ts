@@ -118,7 +118,8 @@ describe("an owner press whose answer was lost", () => {
     const storage = siteStorage();
     const first = page(storage, () => Promise.reject(new TypeError("Failed to fetch")));
     await first.owner.run("/unfreeze", undefined, () => {}, FLEET);
-    const second = page(storage, () => json(404, { error: "no such request" }));
+    // The signer kept no record of the press and holds no job.
+    const second = page(storage, (c) => (c.url === "/api/owner/info" ? json(200, { unresolved: null }) : json(404, { error: "no such request" })));
     await second.owner.resume()!();
     expect(second.owner.ready()).toBe(false);
     expect(second.recoveries.at(-1)!.ack).toBe(true);
@@ -126,6 +127,52 @@ describe("an owner press whose answer was lost", () => {
     expect(second.owner.ready()).toBe(true);
     expect(storage.kept.size).toBe(0);
     expect(posts(second.calls)).toEqual([]);
+  });
+
+  it("stays off, its press kept, after a reload onto a page and signer of another fleet than the press was sent for", async () => {
+    const storage = siteStorage();
+    const first = page(storage, () => Promise.reject(new TypeError("Failed to fetch")));
+    await first.owner.run("/unfreeze", undefined, () => {}, FLEET);
+    // A redeploy: the reloaded page and the signer both show the new fleet.
+    const NEW = "preprod:4d1e2c3b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f00f#0";
+    const second = page(storage, (c) => (c.url === "/api/owner/info" ? json(200, { unresolved: null }) : json(404, { error: "no such request" })), { ready: true, fleet: NEW });
+    await second.owner.resume()!();
+    expect(second.recoveries.at(-1)).toMatchObject({ ack: false });
+    expect(await second.owner.acknowledge()).toBe(false);
+    expect(second.owner.ready()).toBe(false);
+    expect(storage.kept.size).toBe(1);
+  });
+
+  it("moves the lock to the job the signer holds, read before the press's lookup found no record", async () => {
+    const storage = siteStorage();
+    const first = page(storage, () => Promise.reject(new TypeError("Failed to fetch")));
+    await first.owner.run("/unfreeze", undefined, () => {}, FLEET);
+    const second = page(storage, (c) =>
+      c.url === "/api/owner/info" ? json(200, { unresolved: JOB, unresolvedFleet: FLEET }) : json(404, { error: "no such request" }),
+    );
+    const lookup = second.owner.resume()!;
+    // The page reads the signer before the lookup runs: it holds a job.
+    second.owner.held(JOB, FLEET);
+    await lookup();
+    expect(await second.owner.acknowledge()).toBe(false);
+    expect(second.owner.ready()).toBe(false);
+    expect(second.recoveries.at(-1)!.text).toContain(`job ${JOB}`);
+    // The press itself is let go; the signer's job holds the lock now.
+    expect(storage.kept.size).toBe(0);
+  });
+
+  it("keeps the press's lookup as Check again when the acknowledgment is refused", async () => {
+    const storage = siteStorage();
+    const first = page(storage, () => Promise.reject(new TypeError("Failed to fetch")));
+    await first.owner.run("/unfreeze", undefined, () => {}, FLEET);
+    const requestId = [...storage.kept.keys()][0]!.split(":")[1]!;
+    const second = page(storage, (c) => (c.url === "/api/owner/info" ? new Response("{}", { status: 503 }) : json(404, { error: "no such request" })));
+    await second.owner.resume()!();
+    expect(await second.owner.acknowledge()).toBe(false);
+    const asked = second.calls.length;
+    second.recoveries.at(-1)!.retry();
+    await vi.waitFor(() => expect(second.calls.length).toBeGreaterThan(asked));
+    expect(second.calls.at(-1)).toMatchObject({ method: "GET", url: `/api/owner/requests/${requestId}` });
   });
 
   it("stays off, its press kept, when the page that found no record shows another fleet than the signer acts on", async () => {
@@ -520,6 +567,34 @@ describe("a recovery line while a read or an acknowledgment is in flight", () =>
     server.waiting.shift()!();
     await vi.waitFor(() => expect(p.recoveries.length).toBe(drawn + 1));
     expect(p.recoveries.at(-1)).toMatchObject({ ack: true });
+  });
+
+  it("is not drawn again while Check again's answer is still being read", async () => {
+    const storage = siteStorage();
+    const first = page(storage, () => Promise.reject(new TypeError("Failed to fetch")));
+    await first.owner.run("/unfreeze", undefined, () => {}, FLEET);
+    const signer = { ready: true, fleet: FLEET, shown: OTHER as string | null };
+    let lookups = 0;
+    let body!: (job: unknown) => void;
+    const p = page(
+      storage,
+      () => {
+        if (lookups++ === 0) return json(404, { error: "no such request" });
+        // Its headers arrive; its body has not been read yet.
+        return { ok: true, status: 200, json: () => new Promise((r) => (body = r)) } as unknown as Response;
+      },
+      signer,
+    );
+    await p.owner.resume()!();
+    p.recoveries.at(-1)!.retry();
+    await vi.waitFor(() => expect(body).toBeDefined());
+    signer.shown = FLEET;
+    const drawn = p.recoveries.length;
+    p.owner.redraw();
+    expect(p.recoveries.length).toBe(drawn);
+    body({ id: JOB, action: "unfreeze the fleet", fleet: FLEET, state: "failed", log: ["failed: it stopped, and a transaction may already be submitted"] });
+    await vi.waitFor(() => expect(p.recoveries.length).toBe(drawn + 1));
+    expect(p.recoveries.at(-1)!.text).toContain(`job ${JOB}`);
   });
 
   it("is not drawn again while the acknowledgment waits for the signer", async () => {

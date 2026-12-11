@@ -24,10 +24,24 @@ type Store = Pick<Storage, "getItem" | "setItem" | "removeItem" | "key" | "lengt
 /**
  * Where the page keeps each owner POST it sent until its outcome is known,
  * one entry per request id, so a tab never overwrites or removes another
- * tab's: the key's tail is the id, the value the action.
+ * tab's: the key's tail is the id, the value the action and the fleet the
+ * press was sent for, as JSON (an older entry holds the action alone).
  */
 const SAVED = "devex-owner-request:";
 const JOB_ID = /^[0-9a-f]{16}$/;
+
+/** A saved owner press: its request id, its action and the fleet it was sent for, when known. */
+type Press = { requestId: string; action: string; fleet?: string };
+
+function pressOf(saved: string | null): { action: string; fleet?: string } {
+  try {
+    const p = JSON.parse(saved ?? "");
+    if (typeof p?.action === "string") return { action: p.action, fleet: typeof p.fleet === "string" ? p.fleet : undefined };
+  } catch {
+    // an older entry: the action alone
+  }
+  return { action: saved ?? "owner action" };
+}
 
 export function ownerActions(deps: {
   fetch: typeof fetch;
@@ -66,14 +80,14 @@ export function ownerActions(deps: {
   let running = false;
 
   /** Every saved request of this browser's tabs, or "unreadable" when the storage cannot be read. */
-  function outstanding(): { requestId: string; action: string }[] | "unreadable" {
+  function outstanding(): Press[] | "unreadable" {
     try {
       const store = deps.storage();
-      const found: { requestId: string; action: string }[] = [];
+      const found: Press[] = [];
       for (let i = 0; i < store.length; i++) {
         const k = store.key(i);
         const requestId = k?.startsWith(SAVED) ? k.slice(SAVED.length) : "";
-        if (/^[0-9a-f]{16}$/.test(requestId)) found.push({ requestId, action: store.getItem(k!) ?? "owner action" });
+        if (/^[0-9a-f]{16}$/.test(requestId)) found.push({ requestId, ...pressOf(store.getItem(k!)) });
       }
       return found;
     } catch {
@@ -81,9 +95,9 @@ export function ownerActions(deps: {
     }
   }
 
-  function save(requestId: string, action: string): boolean {
+  function save(requestId: string, action: string, fleet: string): boolean {
     try {
-      deps.storage().setItem(SAVED + requestId, action);
+      deps.storage().setItem(SAVED + requestId, JSON.stringify({ action, fleet }));
       return true;
     } catch {
       return false;
@@ -177,12 +191,15 @@ export function ownerActions(deps: {
       if (job.state !== "done" && !stoppedBeforeSigning(job.log ?? [])) {
         markUnresolved(`"${job.action}" (job ${job.id})`, requestId);
         lockedJob = job.id;
-        lockedFleet = job.fleet;
+        lockedFleet = job.fleet ?? lockedFleet;
         const finished = job;
+        const fleet = lockedFleet;
         // A check reads the server's record again, of the press or else of
         // the job; the job as last read has ended and would show nothing new.
         lockedCheck =
-          requestId === undefined ? () => void follow({ ...finished, state: "running" }, requestId) : () => void recover(requestId, job.action ?? "owner action");
+          requestId === undefined
+            ? () => void follow({ ...finished, state: "running" }, requestId)
+            : () => void recover({ requestId, action: job.action ?? "owner action", fleet });
         show(`"${job.action}" (job ${job.id}) ${last.replace(/^failed: /, "") || "stopped"}.`, lockedCheck, true);
         return;
       }
@@ -202,25 +219,34 @@ export function ownerActions(deps: {
    * them on a restart, so the outcome stays unknown and owner actions stay
    * off until the operator has read the chain. It never sends the action again.
    */
-  async function recover(requestId: string, action: string): Promise<void> {
+  async function recover(press: Press): Promise<void> {
+    const { requestId, action } = press;
     markUnresolved(`the "${action}" press`, requestId);
-    const retry = () => void recover(requestId, action);
+    lockedFleet = press.fleet;
+    const retry = () => void recover(press);
+    let job: OwnerJob | "no record";
+    // Busy until the answer is read and handed to follow, which is busy in turn.
     inFlight++;
     try {
-      const res = await deps.fetch(`/api/owner/requests/${requestId}`).finally(() => inFlight--);
-      if (res.status === 404) {
-        show(
-          `The server keeps no record of the "${action}" press (it may have restarted), so whether it ran is unknown. Check the fleet, the queue and the vault on chain before pressing again.`,
-          retry,
-          true,
-        );
-        return;
-      }
-      if (!res.ok) throw new Error(`status ${res.status}`);
-      return await follow(await res.json(), requestId);
+      const res = await deps.fetch(`/api/owner/requests/${requestId}`);
+      if (res.status === 404) job = "no record";
+      else if (!res.ok) throw new Error(`status ${res.status}`);
+      else job = await res.json();
     } catch (err) {
       show(`No answer from the server (${(err as Error).message}); the action may have started. Do not press it again.`, retry, false);
+      return;
+    } finally {
+      inFlight--;
     }
+    if (job === "no record") {
+      show(
+        `The server keeps no record of the "${action}" press (it may have restarted), so whether it ran is unknown. Check the fleet, the queue and the vault on chain before pressing again.`,
+        retry,
+        true,
+      );
+      return;
+    }
+    return follow(job, requestId);
   }
 
   async function send(path: string, body: unknown, release: () => void, requestId: string, action: string, fleet: string): Promise<void> {
@@ -235,7 +261,7 @@ export function ownerActions(deps: {
       job = await res.json();
     } catch {
       // No answer, or not the signer's: it may or may not have started.
-      return recover(requestId, action);
+      return recover({ requestId, action, fleet });
     }
     if (res.status === 409 && job.unresolved) {
       // The signer holds an earlier action of unknown outcome, maybe another
@@ -251,7 +277,7 @@ export function ownerActions(deps: {
       release();
       return;
     }
-    if (!res.ok || !job.id) return recover(requestId, action);
+    if (!res.ok || !job.id) return recover({ requestId, action, fleet });
     await follow(job, requestId);
   }
 
@@ -314,10 +340,10 @@ export function ownerActions(deps: {
       // A press another tab or an earlier load sent, outcome unknown: it is
       // looked up, read-only, and nothing new is sent.
       const [other] = others;
-      if (other) return recover(other.requestId, other.action);
+      if (other) return recover(other);
       const requestId = [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("");
       const action = path.split("/")[1]!;
-      if (!save(requestId, action)) {
+      if (!save(requestId, action, fleet)) {
         ui.say("Not started: this browser cannot keep a record of the press (site storage is off), so a reload could not find it again.");
         return release();
       }
@@ -330,13 +356,13 @@ export function ownerActions(deps: {
     },
 
     /**
-     * The operator checked the chain of the fleet this page shows. When the
-     * signer holds the job as of unknown outcome, owner actions go back on
-     * only once the signer, which checks that the job ran for that fleet,
-     * answers that it let this job go, or a read of the signer shows it holds
-     * no job; a read showing it holds another job moves the lock to that one.
-     * Otherwise the lock and its recovery line stay. Answers whether owner
-     * actions are back on.
+     * The operator checked the chain of the fleet this page shows, which must
+     * be the fleet the press or job ran for when the page knows it. Owner
+     * actions go back on only once the signer, which checks that fleet, answers
+     * that it let this job go, or a good read of the signer shows it holds no
+     * job, as for a press the signer kept no record of; a read showing it holds
+     * another job moves the lock to that one. Otherwise the lock and its
+     * recovery line stay. Answers whether owner actions are back on.
      */
     async acknowledge(): Promise<boolean> {
       const job = lockedJob;
@@ -345,23 +371,29 @@ export function ownerActions(deps: {
       try {
         const fleet = ackFleet();
         if (fleet === null) throw new Error("this page does not show the fleet the signer acts on and the action ran for");
+        let refusal = "";
+        let released = false;
         if (job !== undefined) {
           const res = await deps.fetch(`/api/owner/acknowledge/${job}`, { method: "POST", headers: { "x-owner-fleet": fleet } });
           const answer: { acknowledged?: string; error?: string } = await res.json().catch(() => ({}));
-          if (!res.ok || answer.acknowledged !== job) {
-            // The signer may have let it go already (another tab acknowledged
-            // it); only a good read of what it holds now tells.
-            const read = await deps.fetch("/api/owner/info");
-            const info: { unresolved?: unknown; unresolvedFleet?: unknown } = read.ok ? await read.json() : {};
-            if (info.unresolved !== null && (typeof info.unresolved !== "string" || !JOB_ID.test(info.unresolved) || info.unresolved === job)) {
-              throw new Error(answer.error ?? `status ${res.status}`);
-            }
-            if (info.unresolved !== null) next = { job: info.unresolved, fleet: typeof info.unresolvedFleet === "string" ? info.unresolvedFleet : undefined };
+          released = res.ok && answer.acknowledged === job;
+          refusal = answer.error ?? `status ${res.status}`;
+        }
+        if (!released) {
+          // Without the signer's receipt for this job (another tab may have
+          // acknowledged it, or this press has no job the signer kept), only a
+          // good read of what the signer holds now tells; a hold it reports,
+          // perhaps read before this page knew its press's job, moves the lock.
+          const read = await deps.fetch("/api/owner/info");
+          const info: { unresolved?: unknown; unresolvedFleet?: unknown } = read.ok ? await read.json() : {};
+          if (info.unresolved !== null && (typeof info.unresolved !== "string" || !JOB_ID.test(info.unresolved) || info.unresolved === job)) {
+            throw new Error(refusal || (read.ok ? "the signer's hold could not be read" : `status ${read.status}`));
           }
+          if (info.unresolved !== null) next = { job: info.unresolved, fleet: typeof info.unresolvedFleet === "string" ? info.unresolvedFleet : undefined };
         }
       } catch (err) {
         const what = job === undefined ? "the outcome is unknown" : `the signer did not confirm it let job ${job} go`;
-        show(`Owner actions stay off: ${what} (${(err as Error).message}). Try again once it answers.`, lockedCheck, true);
+        show(`Owner actions stay off: ${what} (${(err as Error).message}). Try again once it answers.`, line?.retry ?? lockedCheck, true);
         return false;
       } finally {
         inFlight--;
@@ -393,7 +425,8 @@ export function ownerActions(deps: {
       const [r] = saved === "unreadable" ? [] : saved;
       if (!r) return null;
       markUnresolved(`the "${r.action}" press`, r.requestId);
-      return () => recover(r.requestId, r.action);
+      lockedFleet = r.fleet;
+      return () => recover(r);
     },
   };
 }
