@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_PROTOCOL_PARAMETERS, MeshWallet, OfflineFetcher, TxBuilder } from "@meshsdk/core";
 
 import {
+  chainReads,
   holdForJournal,
   journalSubmits,
   keepsReserve,
@@ -265,6 +266,27 @@ describe("a transaction the agent sent and has not settled", () => {
     const late: string[] = [];
     expect(await holdForJournal(file, reads(outputs), [float], 0, () => {}, async (u) => void late.push(u.txHash))).toBe(false);
     expect([late, readJournal(file)]).toEqual([[], null]);
+  });
+});
+
+// The chain's answers as Mesh's Blockfrost provider gives them: an HTTP error
+// is thrown as JSON text with its status.
+describe("the chain reads that settle a transaction", () => {
+  const thrown = (status: number) => JSON.stringify({ data: { status_code: status, error: "Not Found", message: "The requested component has not been found." }, headers: {}, status });
+  const fetching = (answer: () => Promise<unknown[]>) =>
+    chainReads({ fetchUTxOs: answer as never, fetchAddressUTxOs: async () => [{ input: { txHash: "ab".repeat(32), outputIndex: 1 }, output: { address: "addr_test1", amount: [] } }] });
+
+  it("reads a 404, or no outputs, as the chain not showing the transaction", async () => {
+    expect(await fetching(async () => Promise.reject(thrown(404))).outputsOf("ab".repeat(32))).toBeNull();
+    expect(await fetching(async () => []).outputsOf("ab".repeat(32))).toBeNull();
+  });
+
+  it("throws on any other failure, so the transaction stays unsettled", async () => {
+    await expect(fetching(async () => Promise.reject(thrown(429))).outputsOf("ab".repeat(32))).rejects.toBe(thrown(429));
+  });
+
+  it("lists what an address holds as hash#index", async () => {
+    expect(await fetching(async () => []).utxosAt("addr_test1")).toEqual([`${"ab".repeat(32)}#1`]);
   });
 });
 

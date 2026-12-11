@@ -3,7 +3,7 @@
 
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 
-import { type BuiltTx, core, type MeshWallet, output, resolveTxHash, SLOT_CONFIG_NETWORK, slotToBeginUnixTime, type TxBuilder, validity } from "@meshsdk/core";
+import { type BuiltTx, core, type IFetcher, type MeshWallet, output, resolveTxHash, SLOT_CONFIG_NETWORK, slotToBeginUnixTime, type TxBuilder, validity } from "@meshsdk/core";
 
 export const ADA = 1_000_000n;
 
@@ -181,6 +181,36 @@ export async function settle(u: Unsettled, chain: SettleReads, watched: string[]
     if (u.inputs.some((i) => held.includes(i))) return "lagging";
   }
   return "landed";
+}
+
+/** The reads `settle` needs, through a Mesh provider; a 404 or no outputs for the transaction means the chain does not show it. */
+export function chainReads(provider: Pick<IFetcher, "fetchUTxOs" | "fetchAddressUTxOs">): SettleReads {
+  return {
+    async outputsOf(txHash) {
+      try {
+        const made = await provider.fetchUTxOs(txHash);
+        // A provider may answer an unknown hash with no outputs rather than a
+        // 404: that is "not shown", never "shown without what it pays".
+        if (made.length === 0) return null;
+        return made.map((u) => ({
+          address: u.output.address,
+          lovelace: BigInt(u.output.amount.find((a) => a.unit === "lovelace")?.quantity ?? "0"),
+        }));
+      } catch (err) {
+        let status: unknown;
+        try {
+          status = JSON.parse(String(err))?.status;
+        } catch {
+          // not the provider's JSON error: rethrown below
+        }
+        if (status === 404) return null;
+        throw err;
+      }
+    },
+    async utxosAt(address) {
+      return (await provider.fetchAddressUTxOs(address)).map((u) => `${u.input.txHash}#${u.input.outputIndex}`);
+    },
+  };
 }
 
 export function readJournal(file: string): Unsettled | null {

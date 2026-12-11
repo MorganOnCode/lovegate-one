@@ -1,0 +1,110 @@
+// The live demo agent's payments on a Yaci devnet, through the same helpers
+// the agent runs (live-round.ts): a call's payment built from one read of the
+// float, signed by the agent's wallet and journaled before it is submitted.
+// One payment lands as a seller credit. Another is submitted while its answer
+// is lost; a fresh agent instance with the same journal then sends nothing
+// until that payment settles, and counts it once. Runs only when a devnet is up.
+
+import { existsSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { config as loadDotenv } from "dotenv";
+import { TxBuilder, YaciProvider } from "@meshsdk/core";
+import { describe, expect, it } from "vitest";
+
+import { chainReads, holdForJournal, journalSubmits, readJournal, signCallKeepingReserve } from "../src/demo/live-round.js";
+import { devnetNetwork, fundedAccount, poll, waitForHash } from "./devnet.js";
+
+for (const path of ["../.env", ".env.local", ".env"]) {
+  if (existsSync(path)) loadDotenv({ path, override: false });
+}
+const indexerUrl = (process.env.INDEXER_URL ?? "").trim();
+const adminUrl = (process.env.YACI_ADMIN_URL ?? "http://localhost:10000").trim();
+const canRun = indexerUrl !== "";
+
+const ADA = 1_000_000n;
+const intent = () => ({ kind: "payment" as const, amount: ADA, fee: 0n });
+
+/** What `seller` holds from transaction `txHash`, in lovelace. */
+async function paidBy(provider: YaciProvider, seller: string, txHash: string): Promise<bigint[]> {
+  return (await provider.fetchUTxOs(txHash))
+    .filter((u) => u.output.address === seller)
+    .map((u) => BigInt(u.output.amount.find((a) => a.unit === "lovelace")!.quantity));
+}
+
+(canRun ? describe : describe.skip)("the live agent's payments on a Yaci devnet", () => {
+  it(
+    "credits the seller once per call, and sends nothing after a lost answer until that payment settles",
+    async () => {
+      const real = new YaciProvider(indexerUrl, adminUrl);
+      const network = await devnetNetwork(real, indexerUrl, adminUrl);
+      const agent = await fundedAccount(real, ["20"]);
+      const seller = await fundedAccount(real, ["2"]);
+      const journal = join(mkdtempSync(join(tmpdir(), "live-journal-")), "journal.json");
+
+      // A call paid as the agent pays it.
+      const first = new YaciProvider(indexerUrl, adminUrl);
+      journalSubmits(first, journal, intent);
+      const call = await signCallKeepingReserve(new TxBuilder({ network, provider: first }), agent.wallet, seller.address, ADA);
+      if (!("signed" in call)) throw new Error("the 20 ADA float refused a 1 ADA call");
+      await call.signed.submit();
+      await waitForHash(real, call.signed.txHash);
+      expect(await paidBy(real, seller.address, call.signed.txHash)).toEqual([ADA]);
+      // The next round settles it once the float's index shows the spend.
+      // `now` 0: the devnet's slots are not preprod's, so its end of validity
+      // is not read as a time here.
+      const quiet: string[] = [];
+      await poll(
+        () => holdForJournal(journal, chainReads(real), [agent.address], 0, (l) => quiet.push(l), async () => {}),
+        (held) => !held,
+        60,
+        1000,
+      );
+      expect(readJournal(journal)).toBeNull();
+
+      // A call whose submit reaches the node but whose answer is lost.
+      const lossy = new YaciProvider(indexerUrl, adminUrl);
+      const send = lossy.submitTx.bind(lossy);
+      lossy.submitTx = async (cbor: string) => {
+        await send(cbor);
+        throw new Error("socket hang up");
+      };
+      journalSubmits(lossy, journal, intent);
+      const lost = await signCallKeepingReserve(new TxBuilder({ network, provider: lossy }), agent.wallet, seller.address, ADA);
+      if (!("signed" in lost)) throw new Error("the float refused a second 1 ADA call");
+      await expect(lost.signed.submit()).rejects.toThrow();
+      expect(readJournal(journal)?.txHash).toBe(lost.signed.txHash);
+
+      // A fresh agent instance, as after a restart: same journal, its own provider.
+      const fresh = new YaciProvider(indexerUrl, adminUrl);
+      const dispatched: string[] = [];
+      const sendFresh = fresh.submitTx.bind(fresh);
+      fresh.submitTx = async (cbor: string) => {
+        dispatched.push(cbor);
+        return sendFresh(cbor);
+      };
+      journalSubmits(fresh, journal, intent);
+      const again = await signCallKeepingReserve(new TxBuilder({ network, provider: fresh }), agent.wallet, seller.address, ADA);
+      if (!("signed" in again)) throw new Error("the float refused a third 1 ADA call");
+      // Built and signed, but refused before the provider is asked.
+      await expect(again.signed.submit()).rejects.toThrow(`transaction ${lost.signed.txHash} is not settled yet; nothing was sent`);
+      expect(dispatched).toEqual([]);
+
+      const lines: string[] = [];
+      const late: string[] = [];
+      await poll(
+        () => holdForJournal(journal, chainReads(fresh), [agent.address], 0, (l) => lines.push(l), async (u) => void late.push(u.txHash)),
+        (held) => !held,
+        60,
+        1000,
+      );
+      console.log(`lost-answer payment ${lost.signed.txHash}: held ${lines.length} round(s), then settled`);
+      expect(late).toEqual([lost.signed.txHash]);
+      expect(dispatched).toEqual([]);
+      expect(await paidBy(real, seller.address, lost.signed.txHash)).toEqual([ADA]);
+      expect(readJournal(journal)).toBeNull();
+    },
+    10 * 60_000,
+  );
+});

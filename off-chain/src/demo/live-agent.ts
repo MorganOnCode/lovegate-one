@@ -31,7 +31,7 @@ import {
   markReported,
   reserveRefill,
   roundStep,
-  type SettleReads,
+  chainReads,
   signCallKeepingReserve,
   type Unsettled,
 } from "./live-round.js";
@@ -266,29 +266,7 @@ async function refillReserve(agent: AgentClient, float: bigint, budgetLeft: bigi
   if (await landRefill(log, (h) => waitForRefill(provider, h, agent.vault), r, ada)) markReported(JOURNAL, r.txHash);
 }
 
-/** The chain reads settling a journal needs, through this agent's provider. */
-const reads: SettleReads = {
-  async outputsOf(txHash) {
-    try {
-      return (await provider.fetchUTxOs(txHash)).map((u) => ({
-        address: u.output.address,
-        lovelace: BigInt(u.output.amount.find((a) => a.unit === "lovelace")?.quantity ?? "0"),
-      }));
-    } catch (err) {
-      let status: unknown;
-      try {
-        status = JSON.parse(String(err))?.status;
-      } catch {
-        // not the provider's JSON error: rethrown below
-      }
-      if (status === 404) return null;
-      throw err;
-    }
-  },
-  async utxosAt(address) {
-    return (await provider.fetchAddressUTxOs(address)).map((u) => `${u.input.txHash}#${u.input.outputIndex}`);
-  },
-};
+const reads = chainReads(provider);
 
 /** Log what a transaction that landed after its round gave up on did, once, as its round would have. */
 async function lateLanded(u: Unsettled): Promise<void> {
