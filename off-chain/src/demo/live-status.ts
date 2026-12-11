@@ -197,6 +197,18 @@ export function liveStatus(lines: string[], now: number): LiveStatus {
       s.doing = `Waiting for you to approve a ${asked}refill`;
       did(at, `asked you to approve a ${asked}refill`);
       event({ at, kind: "ask", text: `It asked you to approve a ${asked}refill, over your approval limit. It spends nothing until you answer.` });
+    } else if ((x = new RegExp(`^the float \\(${NUM} ADA\\) is near its fee reserve; its ${NUM} ADA refill needs the owner: (${HASH})$`).exec(text))) {
+      s.state = "waiting";
+      s.waitingFor = x[3]!;
+      s.payment = null;
+      const asked = `${Number(x[2])} ADA`;
+      s.doing = `Waiting for you to approve a ${asked} refill`;
+      did(at, `asked you to approve a ${asked} refill to keep its fee reserve`);
+      event({ at, kind: "ask", text: `Its wallet is down to ${Number(x[1])} ADA, near the reserve it keeps for fees, so it asked you to approve a ${asked} refill. It spends nothing until you answer.` });
+    } else if ((x = new RegExp(`^the float \\(${NUM} ADA\\) was near its fee reserve: refilled ${NUM} ADA without a co-sign: (${HASH})$`).exec(text))) {
+      s.state = "between";
+      did(at, `refilled its wallet with ${Number(x[2])} ADA`, x[3]);
+      event({ at, kind: "refill", text: `Its wallet was near the reserve it keeps for fees, so it refilled ${Number(x[2])} ADA from the vault.`, hash: x[3], amount: Number(x[2]) });
     } else if ((x = new RegExp(`^waiting for the owner to co-sign (${HASH}); spending nothing until then$`).exec(text))) {
       s.state = "waiting";
       s.waitingFor = x[1]!;

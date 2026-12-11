@@ -69,6 +69,17 @@ describe("the live agent's status, read from its log", () => {
     expect(unseen.events.at(-1)).toMatchObject({ kind: "info", hash: PAY });
   });
 
+  // The agent keeps a fee reserve in its wallet: below it, the round refills
+  // instead of paying, and those lines must read as a refill or a request.
+  it("reads the fee-reserve refill as a request for you or as money that landed", () => {
+    const asked = liveStatus([...start, `2026-12-11T10:14:05Z the float (1.55 ADA) is near its fee reserve; its 8.00 ADA refill needs the owner: ${ASK}`], T("2026-12-11T10:14:06Z"));
+    expect([asked.state, asked.waitingFor]).toEqual(["waiting", ASK]);
+    expect(asked.events.at(-1)).toMatchObject({ kind: "ask" });
+
+    const landed = liveStatus([...start, `2026-12-11T10:14:40Z the float (3.89 ADA) was near its fee reserve: refilled 8.00 ADA without a co-sign: ${REFILL}`], T("2026-12-11T10:14:41Z"));
+    expect(landed.events.at(-1)).toMatchObject({ kind: "refill", hash: REFILL, amount: 8 });
+  });
+
   it("dates a stage the log skipped with the stage after it, so the track still passes through it", () => {
     // Logs written before the signed line existed go from building to submitted.
     const s = liveStatus(
