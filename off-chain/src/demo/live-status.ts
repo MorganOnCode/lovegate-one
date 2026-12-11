@@ -118,6 +118,12 @@ export function liveStatus(lines: string[], now: number): LiveStatus {
     s.payment = { kind, stage, hash: hash ?? (same ? s.payment?.hash : undefined), since: at, reached };
   };
   const event = (e: LiveEvent) => s.events.push(e);
+  // A new transaction's track starts; one that reached the chain stays beside
+  // it, so a page that polls after this line still draws it land first.
+  const keepLanded = () => {
+    s.earlier = s.payment && s.payment.stage >= 4 ? s.payment : null;
+    s.payment = null;
+  };
   const did = (at: number, text: string, hash?: string) => (s.last = { at, text, hash });
   // The seller's answer to a confirmed payment, told on that payment's event.
   const receipt = (hash: string, answer: string, status: string | undefined) => {
@@ -159,18 +165,16 @@ export function liveStatus(lines: string[], now: number): LiveStatus {
       paying = Number(x[1]);
       s.state = "paying";
       s.doing = `Paying the seller ${paying} ADA for a call`;
-      s.payment = null;
+      keepLanded();
       payBuiltAt = at;
       refillAlone = false;
-      s.earlier = null;
       reach(0, at);
     } else if ((x = new RegExp(`^building a refill of ${NUM} ADA from the vault(?:: .*)?$`).exec(text))) {
       refillAlone = true;
       payBuiltAt = null;
-      s.earlier = null;
       s.state = "refilling";
       s.doing = `Building a refill of ${Number(x[1])} ADA from the vault`;
-      s.payment = null;
+      keepLanded();
       reach(0, at, undefined, "refill");
     } else if ((x = new RegExp(`^refilling the float with ${NUM} ADA from the vault, fee ${NUM} ADA: (${HASH})$`).exec(text))) {
       // Sent, not landed: progress only; the money moves when it lands.
