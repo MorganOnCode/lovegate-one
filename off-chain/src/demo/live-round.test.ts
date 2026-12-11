@@ -269,8 +269,25 @@ describe("a transaction the agent sent and has not settled", () => {
     const spent = { spentBy: { [i]: later }, spender };
     expect(await settle(u, reads(outputs, { [float]: [`${later}#1`] }, spent), [float])).toBe("lagging");
     expect(await settle(u, reads(outputs, { [float]: [`${later}#0`, `${later}#1`] }, spent), [float])).toBe("lagging");
-    // Once the index drops the spent one, the valid one stands.
-    expect(await settle(u, reads(outputs, { [float]: [`${later}#0`] }, spent), [float])).toBe("landed");
+    // Dropping the spent one leaves an output that later transaction made
+    // here and that has moved on again: not accounted for at this depth.
+    expect(await settle(u, reads(outputs, { [float]: [`${later}#0`] }, spent), [float])).toBe("lagging");
+  });
+
+  it("holds until every output a later transaction made at a watched address is listed, and none of its inputs are", async () => {
+    const { built, outputs, float } = await sent();
+    const u = unsettledOf(built.signedTx!, { kind: "payment", amount: ADA, fee: 0n });
+    const i = changeOf(outputs, float);
+    const later = "1a".repeat(32);
+    const vault = "addr_test1vault";
+    const other = `${"3c".repeat(32)}#0`;
+    const spender = { hash: later, inputs: [`${built.txHash}#${i}`, other], outputs: [{ index: 0, address: float }, { index: 1, address: vault }] };
+    const spent = { spentBy: { [i]: later }, spender };
+    expect(await settle(u, reads(outputs, { [float]: [`${later}#0`], [vault]: [`${later}#1`] }, spent), [float, vault])).toBe("landed");
+    // A sibling it made at the vault is missing from the vault's listing.
+    expect(await settle(u, reads(outputs, { [float]: [`${later}#0`], [vault]: [] }, spent), [float, vault])).toBe("lagging");
+    // Another input it spent is still listed at the vault.
+    expect(await settle(u, reads(outputs, { [float]: [`${later}#0`], [vault]: [`${later}#1`, other] }, spent), [float, vault])).toBe("lagging");
   });
 
   it("stays unsettled when the chain lists other outputs than the ones it was signed with", async () => {

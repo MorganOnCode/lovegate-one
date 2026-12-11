@@ -165,9 +165,10 @@ export type SettleReads = {
  *   outputs it was signed with, and at each `watched` address (the float and
  *   the vault) the index lists none of the outputs it spent and every output
  *   the signed transaction made there (none the chain says was spent), or
- *   for one the chain says a later valid transaction spent, an output that
- *   later transaction made at the same address, which the chain shows
- *   spending it; balances read now count it;
+ *   for one the chain says a later valid transaction spent, which the chain
+ *   shows spending it, every output that later transaction made at a watched
+ *   address, one of them at the same address, and none of that later
+ *   transaction's inputs either; balances read now count it;
  * - lagging: it landed, but an address index is behind it;
  * - failed: the chain shows it with its scripts failed: only its collateral moved;
  * - lapsed: the chain's own time is a margin past its end of validity and it
@@ -193,26 +194,34 @@ export async function settle(u: Unsettled, chain: SettleReads, watched: string[]
   if (shown.outputs.length !== u.outputs.length || listed.some((o) => o.shown?.address !== o.address)) {
     throw new UnusableAnswer("the chain's outputs for the transaction do not match the ones it was signed with");
   }
-  for (const address of watched) {
-    const held = await chain.utxosAt(address);
-    if (u.inputs.some((i) => held.includes(i))) return "lagging";
-    for (const [index, o] of listed.entries()) {
-      if (o.address !== address) continue;
-      const spender = o.shown!.spentBy;
-      // An output listed at its address while the chain says it was spent is
-      // two views that disagree: neither balance can be trusted yet.
-      if (held.includes(`${u.txHash}#${index}`)) {
-        if (spender !== null) return "lagging";
-        continue;
-      }
-      if (spender === null) return "lagging";
-      const next = await chain.tx(spender);
-      if (!next?.valid || !next.inputs.includes(`${u.txHash}#${index}`)) return "lagging";
-      // The same rule one step on: its listed outputs there, none the chain says was spent.
-      const listedNext = next.outputs.filter((x) => x.address === address && held.includes(`${spender}#${x.index}`));
-      if (listedNext.length === 0 || listedNext.some((x) => x.spentBy !== null)) return "lagging";
+  const held = new Map<string, string[]>();
+  for (const address of watched) held.set(address, await chain.utxosAt(address));
+  // What was spent must be gone from every watched listing, the spends of a
+  // later transaction that stands in for an output included.
+  const consumed = [...u.inputs];
+  for (const [index, o] of listed.entries()) {
+    const there = held.get(o.address);
+    if (!there) continue;
+    const spender = o.shown!.spentBy;
+    // An output listed at its address while the chain says it was spent is
+    // two views that disagree: neither balance can be trusted yet.
+    if (there.includes(`${u.txHash}#${index}`)) {
+      if (spender !== null) return "lagging";
+      continue;
     }
+    if (spender === null) return "lagging";
+    const next = await chain.tx(spender);
+    if (!next?.valid || !next.inputs.includes(`${u.txHash}#${index}`)) return "lagging";
+    consumed.push(...next.inputs);
+    // The same rule one step on: every output it made at a watched address
+    // is listed there and none the chain says was spent.
+    for (const x of next.outputs) {
+      const at = held.get(x.address);
+      if (at && (x.spentBy !== null || !at.includes(`${spender}#${x.index}`))) return "lagging";
+    }
+    if (!next.outputs.some((x) => x.address === o.address)) return "lagging";
   }
+  if ([...held.values()].some((at) => consumed.some((i) => at.includes(i)))) return "lagging";
   return "landed";
 }
 

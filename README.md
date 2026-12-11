@@ -401,9 +401,10 @@ relayed for this network:
   until it is settled: the chain shows it with its scripts passed and the
   float's and the vault's address listings, read so that a failed read never
   looks empty, show the outputs it made there and none it spent (an output
-  the chain says a later transaction spent counts only once that valid later
-  transaction's own output is listed at the same address, and never while the
-  spent output is still listed); or the chain shows its scripts failed; or the chain's own time is
+  the chain says a later transaction spent counts only once every output that
+  valid later transaction made at the float or the vault is listed, none of them
+  spent, and none of its own inputs is still listed, and never while the spent
+  output is still listed); or the chain shows its scripts failed; or the chain's own time is
   ten minutes past its end of validity and it is still not shown. Until then
   every round, including after a restart, spends nothing, no other submit is
   sent (the same transaction again included), and the console shows it
