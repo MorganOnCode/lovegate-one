@@ -128,6 +128,10 @@ const S = {
   liveError: false,
   /** The last queue read failed: the requests shown are from the reading before. */
   pendingError: false,
+  /** Every file the last good queue read listed, or null before one succeeded. */
+  queueFiles: null as Set<string> | null,
+  /** Re-reading the record, fleet and queue after another page's owner job ended. */
+  remoteRefresh: false,
   /** The one vault the signer's "Add 50 test ADA" funds. */
   depositVault: null as string | null,
   /** The last finished action at each control, kept until the next press there. */
@@ -333,6 +337,7 @@ function ownerOff(): string {
   if (S.unresolved) return `Owner actions are off until the outcome of ${S.unresolved} is known.`;
   if (S.declining) return "Declining the waiting request…";
   if (S.signerRunning && !S.job) return "Another owner action is running on this server; owner actions wait until it ends.";
+  if (S.remoteRefresh) return "Reading what another owner action changed; owner actions wait until then.";
   if (!S.signer) return S.signerWhy || "Reaching the owner signer…";
   return "";
 }
@@ -349,7 +354,10 @@ async function readSigner(d: DeploymentRecord): Promise<void> {
   }
   S.signer = Boolean(info?.fleet && info.fleet === fleetIdentity(d) && info.connection?.startsWith(`${network} via `));
   S.depositVault = S.signer ? (info?.depositVault ?? null) : null;
+  const wasRunning = S.signerRunning;
   S.signerRunning = S.signer && typeof info?.running === "string" ? info.running : null;
+  // Idle is not the result: what that job changed is read before any control opens.
+  if (wasRunning && !S.signerRunning && !S.job) void afterRemoteJob();
   // The signer's word on a confirmed step its files missed holds for every
   // page and survives a reload; without the signer, the last word stands.
   const kept = S.signer ? (info?.unreconciled ?? null) : undefined;
@@ -759,6 +767,7 @@ async function readLiveOnce(): Promise<void> {
   if (live) S.live = live;
   S.pendingError = pending === null;
   if (pending) {
+    S.queueFiles = new Set(pending.map((item) => item.file));
     S.pending = pending.flatMap((item) => {
       // The same per-row check the CLI applies; a malformed row is not offered for signing.
       const row = item.request === undefined ? undefined : queueRow(item.file, JSON.stringify(item.request));
@@ -766,8 +775,6 @@ async function readLiveOnce(): Promise<void> {
     });
   }
   if (S.d && S.hero?.name !== (S.live?.vault ?? S.depositVault)) pickHero();
-  // Another page's owner job: read the signer with the feed until it ends.
-  if (S.signerRunning && !S.job && S.d) await readSigner(S.d);
   if (live) animateLive(before, live);
   if (live?.events.some((e) => e.kind === "refill" && e.hash && !S.seenHistory.has(e.hash))) scheduleHistory();
   draw();
@@ -827,6 +834,40 @@ function refreshChain(): void {
         refreshChain();
       }
     });
+}
+
+/** Waits for a chain refresh started now, and any it queues, to end. */
+async function chainSettled(): Promise<void> {
+  refreshChain();
+  while (chainRun) await chainRun;
+}
+
+/** After another page's owner job: the queue, record, fleet and vaults, read before controls open. */
+async function afterRemoteJob(): Promise<void> {
+  if (S.remoteRefresh) return;
+  S.remoteRefresh = true;
+  draw();
+  try {
+    await readLive(true);
+    await chainSettled();
+  } finally {
+    S.remoteRefresh = false;
+    draw();
+  }
+}
+
+// The signer is asked on its own short poll, apart from the live feed, so a
+// job another page starts is seen within seconds; one ask at a time.
+let signerAsk = false;
+async function pollSigner(): Promise<void> {
+  if (signerAsk || S.job || !S.d || chainRun || document.hidden) return;
+  signerAsk = true;
+  try {
+    await readSigner(S.d);
+    draw();
+  } finally {
+    signerAsk = false;
+  }
 }
 
 /** After an owner action: the record, the queue and the chain as they now stand. */
@@ -1002,8 +1043,7 @@ function heroState(): string {
     // Waiting for you only while you can answer: otherwise it waits for the server.
     if (S.ownerUnreadable) return "blocked";
     const p = waitingRequest();
-    // Its request gone from the queue (declined, expired) or another shown:
-    // nothing here answers it, so it is not waiting for you.
+    // Its own request not offered here: nothing answers it, so it is not waiting for you.
     if (p?.file !== live.waitingFor) return "asked";
     if (!canAnswer(answersFor(p.file))) return "blocked";
   }
@@ -1034,6 +1074,19 @@ function answersFor(file: string): { approve: string; decline: string } {
 
 function canAnswer(a: { approve: string; decline: string }): boolean {
   return !a.approve || !a.decline;
+}
+
+/**
+ * Why the agent's request is not the one step 3 offers: another is shown,
+ * the queue could not be read, a good read no longer lists it, or it is
+ * listed but expired or not answerable here.
+ */
+function agentRequestWhy(waitingFor: string | null, p: { file: string } | null): string {
+  if (p) return "It last waited on an earlier refill request, not the one in step 3";
+  if (S.pendingError || S.queueFiles === null) return "The queue cannot be read right now, so its refill request cannot be answered here";
+  if (!waitingFor || !S.queueFiles.has(waitingFor)) return "The refill request it last waited on is no longer in the queue";
+  const r = S.pending.find((x) => x.file === waitingFor);
+  return r && r.request.validUntil <= Date.now() ? "The refill request it last waited on has expired" : "The refill request it last waited on cannot be answered here";
 }
 
 /** The request step 3 offers: the displayed vault's own, in ADA, still valid. */
@@ -1224,9 +1277,7 @@ function draw(): void {
       : agentApproving || (approving && st !== "waiting")
         ? `It spends nothing until the chain settles your approval. ${asksYou ? "Another refill request waits for you in step 3." : "Nothing waits for you."}`
         : st === "asked"
-          ? p
-            ? "It last waited on an earlier refill request, not the one in step 3, and reads the queue again next round."
-            : "The refill request it last waited on is no longer in the queue; it reads the queue again next round."
+          ? `${agentRequestWhy(live?.waitingFor ?? null, p)}; it reads the queue again next round.`
         : (st === "waiting" || st === "blocked" || p) && !asksYou
           ? S.ownerUnreadable
             ? "Approving waits until this server can read its record of an earlier owner step."
@@ -1317,9 +1368,7 @@ function draw(): void {
                 ? "Waiting for this server to read its record of an earlier owner step"
                 : "Waiting for the server before its refill request can be answered"
               : st === "asked"
-                ? p
-                  ? "Waiting on an earlier refill request, not the one in step 3, until its next round"
-                  : "Its refill request is no longer in the queue; it checks again next round"
+                ? `${agentRequestWhy(live?.waitingFor ?? null, p)}; it checks again next round`
               : st === "waiting" && p?.file === live?.waitingFor && ans?.approve
                 ? "Waiting for you: you can decline its refill request; approving waits"
             : (live?.doing ?? "");
@@ -1853,6 +1902,7 @@ async function start(): Promise<void> {
   // and never hold them up.
   await readLive();
   setInterval(() => void readLive(), 5_000);
+  setInterval(() => void pollSigner(), 5_000);
   setInterval(clock, 1_000);
   clock();
   refreshChain();
