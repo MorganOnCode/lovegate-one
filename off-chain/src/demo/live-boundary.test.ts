@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, it } from "vitest";
 
 import { loadEnv } from "../node.js";
-import { type GenesisReader, requirePublicPreprod } from "./live-boundary.js";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+
+import { blockfrostAt } from "../providers.js";
+import { genesisFailure, type GenesisReader, recordOffTarget, requirePublicPreprod } from "./live-boundary.js";
+import type { DeploymentRecord } from "../deployment.js";
 
 // The live demo signs on public preprod only (the brief: preprod only). A Yaci
 // devnet keeps the "preprod" label and a Blockfrost key or URL picks its own
@@ -118,5 +123,50 @@ describe("the live demo's network gate", () => {
     await expect(requirePublicPreprod(connect({ CARDANO_NETWORK: "preview" }), "The signer")).rejects.toThrow(
       "this connection is preview via koios",
     );
+  });
+});
+
+describe("a failed genesis read", () => {
+  it("reports only the HTTP status, never the provider's body or headers", async () => {
+    const MARKER = "disposable-marker-7f3a";
+    const server: Server = await new Promise((done) => {
+      const s = createServer((_req, res) => res.writeHead(403, { "x-debug": MARKER, "content-type": "application/json" }).end(`{"error":"${MARKER}"}`));
+      s.listen(0, "127.0.0.1", () => done(s));
+    });
+    try {
+      const provider = blockfrostAt("https://genesis-test.example-port.dmtr.host", "dmtrKeyForTests", 1);
+      (provider as unknown as { _axiosInstance: { defaults: { baseURL: string } } })._axiosInstance.defaults.baseURL =
+        `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const raw = await provider.get("genesis").catch((e: unknown) => e);
+      expect(String(raw)).toContain(MARKER); // Mesh's own error does carry it
+      const reported = genesisFailure(raw);
+      expect(reported.message).toBe("its /genesis answered HTTP 403");
+      expect(JSON.stringify({ message: reported.message, stack: reported.stack })).not.toContain(MARKER);
+    } finally {
+      server.close();
+    }
+  });
+});
+
+// An owner press acts only on the fleet and vault the console showed: the
+// command checks the record it signs from, and writes into, against them.
+describe("the record an owner press was made for", () => {
+  // The fleet and agent-3 seeds of the preprod demo record.
+  const record = {
+    network: "preprod",
+    fleet: { seedUtxo: { txHash: "7ebfe491" + "0".repeat(56), outputIndex: 1 } },
+    vaults: [{ name: "agent-3", seedUtxo: { txHash: "4a31fb905f131a5f30afc3eb0c226a28f85bcb0b5837db3748294ecaaa198c6f", outputIndex: 0 } }],
+  } as unknown as DeploymentRecord;
+  const fleet = `preprod:7ebfe491${"0".repeat(56)}#1`;
+  const vault = "agent-3@4a31fb905f131a5f30afc3eb0c226a28f85bcb0b5837db3748294ecaaa198c6f#0";
+
+  it("accepts the same fleet and vault, and checks nothing when none is named", () => {
+    expect(recordOffTarget(record, { fleet, vault })).toBeNull();
+    expect(recordOffTarget(record, {})).toBeNull();
+  });
+
+  it("refuses another fleet, and a vault of the same name created from another output", () => {
+    expect(recordOffTarget(record, { fleet: `preprod:${"b".repeat(64)}#1` })).toMatch(/no longer the fleet/);
+    expect(recordOffTarget(record, { fleet, vault: `agent-3@${"c".repeat(64)}#0` })).toMatch(/no longer holds the vault/);
   });
 });

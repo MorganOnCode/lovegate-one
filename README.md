@@ -350,7 +350,11 @@ relayed for this network:
   already started, and a reloaded page finds that job by its id instead of
   pressing again. The signer keeps its latest 20 jobs in memory only: after
   a restart, or once a job leaves those 20, its id is unknown and the page
-  asks the operator to check the chain.
+  asks the operator to check the chain. Every press, a decline included,
+  also names the fleet the page showed, and a deposit or limits change the
+  exact vault (its name and the output it was created from); the signer
+  refuses a press for any other, and the command it runs checks the record
+  it signs from, and later writes into, against the same names.
   Before it runs a co-sign or limits change, the signer writes that step to
   `.owner-unreconciled.json`; when the file cannot be written, it sends
   nothing and says so. It adds the transaction's hash and marks the step

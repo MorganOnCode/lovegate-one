@@ -3,7 +3,7 @@ import { existsSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 import { createProvider, deploymentName, describeConnection, loadDeployment, loadEnv, pendingPath, providerEnvFile, readPendingQueue, resolveNetwork } from "../node.js";
-import { fleetIdentity, requirePublicPreprod } from "./live-boundary.js";
+import { fleetIdentity, requirePublicPreprod, vaultIdentity } from "./live-boundary.js";
 import { chainReads } from "./live-round.js";
 import { createOwnerSigner, readUnreconciled, UNRECONCILED_FILE } from "./owner-signer.js";
 
@@ -37,7 +37,7 @@ const server = createOwnerSigner({
   connection,
   origins,
   fleet: () => fleetIdentity(loadDeployment(record)),
-  vaults: () => (loadDeployment(record)?.vaults ?? []).map((v) => ({ name: v.name, ada: v.budget.policyId === "" })),
+  vaults: () => (loadDeployment(record)?.vaults ?? []).map((v) => ({ name: v.name, ada: v.budget.policyId === "", id: vaultIdentity(v) })),
   depositVault: (process.env.OWNER_DEPOSIT_VAULT ?? "").trim() || null,
   waiting: (vault) => {
     const d = loadDeployment(record);
@@ -69,10 +69,11 @@ const server = createOwnerSigner({
     const shown = await reads.tx(txHash);
     return shown === null ? "absent" : shown.valid ? "landed" : "failed";
   },
-  run: (argv, line) =>
+  run: (argv, line, target) =>
     new Promise((resolve, reject) => {
       // The arguments are checked words, passed as a list: no shell reads them.
-      const child = spawn(process.execPath, ["--import", "tsx", "src/cli.ts", ...argv], { env: childEnv, stdio: ["ignore", "pipe", "pipe"] });
+      const env = { ...childEnv, CARDANO_INIT_EXPECT_FLEET: target.fleet, CARDANO_INIT_EXPECT_VAULT: target.vault ?? "" };
+      const child = spawn(process.execPath, ["--import", "tsx", "src/cli.ts", ...argv], { env, stdio: ["ignore", "pipe", "pipe"] });
       createInterface({ input: child.stdout }).on("line", line);
       createInterface({ input: child.stderr }).on("line", line);
       child.on("error", reject);

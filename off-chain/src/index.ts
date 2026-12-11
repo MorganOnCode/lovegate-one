@@ -9,4 +9,4 @@ export * from "./history.js";
 export * from "./providers.js";
 export * from "./refusal.js";
 export * from "./vault.js";
-export { fleetIdentity } from "./demo/live-boundary.js";
+export { fleetIdentity, vaultIdentity } from "./demo/live-boundary.js";

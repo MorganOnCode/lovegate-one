@@ -18,11 +18,14 @@ const ID = "86d47b7932894a3ea6a242368f4df82c4e0bb629616fccc96e63a98dec564374";
 const HASH = "0b15b95efadb18b6ed835f11483d0e7e30ce05684b4670274f0699a246da1d0c";
 // A disposable marker standing in for what a raw error can carry (a file's text, a URL).
 const MARKER = "disposable-marker-91c2";
+// Each vault's identity as a press names it: its name and the output it was created from.
+const idOf = (name: string) => `${name}@${"a".repeat(64)}#0`;
 const VAULTS: VaultInfo[] = [
-  { name: "agent-1", ada: true },
-  { name: "agent-3", ada: true },
-  { name: "tokens", ada: false },
+  { name: "agent-1", ada: true, id: idOf("agent-1") },
+  { name: "agent-3", ada: true, id: idOf("agent-3") },
+  { name: "tokens", ada: false, id: idOf("tokens") },
 ];
+const FLEET = "preprod:7ebfe491#1";
 let close: () => void = () => {};
 afterEach(() => close());
 
@@ -50,6 +53,7 @@ async function start(
   } = {},
 ) {
   const runs: string[][] = [];
+  const targets: { fleet: string; vault: string | null }[] = [];
   const queue = new Set(opts.queued ?? []);
   const declined: string[] = [];
   // What each removal was logged as: declined, or cleared after an on-chain co-sign.
@@ -64,7 +68,7 @@ async function start(
   const recorded = new Set<string>();
   let kept: Unreconciled | null = opts.kept ?? null;
   // The deployment record: present, or absent while it is being rewritten.
-  let fleet: string | null = "preprod:7ebfe491#1";
+  let fleet: string | null = FLEET;
   let release: () => void = () => {};
   const gate = opts.hold ? new Promise<void>((r) => (release = r)) : Promise.resolve();
   const server = createOwnerSigner({
@@ -99,8 +103,9 @@ async function start(
       await chainGate;
       return chain.get(h) ?? "absent";
     },
-    run: async (argv, line) => {
+    run: async (argv, line, target) => {
       runs.push(argv);
+      targets.push(target);
       if (!opts.stopsAfterLines) await gate;
       const given = opts.byCommand?.[argv[0]!];
       (given?.lines ?? opts.lines ?? []).forEach(line);
@@ -114,12 +119,23 @@ async function start(
     server.close();
   };
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const post = (path: string, body?: unknown, origin = ORIGIN, request?: string, shownFleet?: string) =>
-    fetch(`${base}${path}`, {
+  // A press names the fleet shown (this record's unless given; null names
+  // none) and, for a body naming a vault, that vault's identity unless given.
+  const post = (path: string, body?: unknown, origin = ORIGIN, request?: string, shownFleet: string | null = FLEET, shownVault?: string) => {
+    const named = (body as { name?: unknown } | undefined)?.name;
+    const vault = shownVault ?? (typeof named === "string" ? idOf(named) : undefined);
+    return fetch(`${base}${path}`, {
       method: "POST",
-      headers: { origin, "content-type": "application/json", ...(request ? { "x-owner-request": request } : {}), ...(shownFleet ? { "x-owner-fleet": shownFleet } : {}) },
+      headers: {
+        origin,
+        "content-type": "application/json",
+        ...(request ? { "x-owner-request": request } : {}),
+        ...(shownFleet ? { "x-owner-fleet": shownFleet } : {}),
+        ...(vault ? { "x-owner-vault": vault } : {}),
+      },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
+  };
   const settled = async (id: string) => {
     for (;;) {
       const job = await (await fetch(`${base}/owner/jobs/${id}`)).json();
@@ -136,7 +152,7 @@ async function start(
   };
   const info = async () => (await (await fetch(`${base}/owner/info`)).json()) as { unreconciled: Unreconciled | null };
   const recordGone = (gone: boolean) => void (fleet = gone ? null : "preprod:7ebfe491#1");
-  return { runs, declined, removals, chain, post, act, settled, release, base, queue, recorded, info, recordGone, kept: () => kept, releaseChain: () => releaseChain(), looked };
+  return { runs, targets, declined, removals, chain, post, act, settled, release, base, queue, recorded, info, recordGone, kept: () => kept, releaseChain: () => releaseChain(), looked };
 }
 
 describe("the owner signer", () => {
@@ -149,21 +165,30 @@ describe("the owner signer", () => {
     expect(s.runs).toEqual([["freeze"], ["unfreeze"], ["cosign", ID], ["vault-limits", "agent-3", "30", "8"]]);
   });
 
-  // A Freeze confirmed in the console must reach only the
-  // fleet that page showed, never one that replaced it while the dialog was open.
-  it("signs only for the fleet the page says it showed", async () => {
-    const s = await start();
-    const other = await s.post("/owner/freeze", undefined, ORIGIN, undefined, "preprod:0000aaaa#1");
-    expect(other.status).toBe(409);
-    expect(s.runs).toEqual([]);
+  // A press confirmed in the console must reach only the fleet and vault
+  // the page showed, never ones that replaced them while it was open.
+  it("acts only for the fleet and vault the press names, and tells the command which", async () => {
+    const s = await start({ queued: [ID] });
+    const statuses = [
+      (await s.post("/owner/freeze", undefined, ORIGIN, undefined, null)).status,
+      (await s.post("/owner/freeze", undefined, ORIGIN, undefined, "preprod:0000aaaa#1")).status,
+      (await s.post(`/owner/decline/${ID}`, undefined, ORIGIN, undefined, "preprod:0000aaaa#1")).status,
+      (await s.post("/owner/deposit", { name: "agent-3" }, ORIGIN, undefined, FLEET, `agent-3@${"b".repeat(64)}#0`)).status,
+      (await s.post("/owner/limits", { name: "agent-3", budget: "30", cosign: "8" }, ORIGIN, undefined, FLEET, idOf("agent-1"))).status,
+    ];
+    expect(statuses).toEqual([400, 409, 409, 409, 409]);
     s.recordGone(true);
-    expect((await s.post("/owner/freeze", undefined, ORIGIN, undefined, "preprod:7ebfe491#1")).status).toBe(409);
+    expect((await s.post("/owner/freeze")).status).toBe(409);
     expect(s.runs).toEqual([]);
+    expect(s.queue.has(ID)).toBe(true);
     s.recordGone(false);
-    const same = await s.post("/owner/freeze", undefined, ORIGIN, undefined, "preprod:7ebfe491#1");
-    expect(same.status).toBe(202);
-    await s.settled((await same.json()).id);
-    expect(s.runs).toEqual([["freeze"]]);
+    expect(await s.act("/owner/freeze")).toBe(202);
+    expect(await s.act("/owner/deposit", { name: "agent-3" })).toBe(202);
+    expect(s.runs).toEqual([["freeze"], ["deposit", "agent-3", "50"]]);
+    expect(s.targets).toEqual([
+      { fleet: FLEET, vault: null },
+      { fleet: FLEET, vault: idOf("agent-3") },
+    ]);
   });
 
   it("refuses requests that are not one of the owner actions with valid arguments", async () => {

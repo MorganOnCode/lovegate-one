@@ -23,11 +23,16 @@ import { quietFailure } from "./live-round.js";
 // - what it sends back is a receipt it composed (stages, transaction hashes,
 //   a category of failure), never the command's own output.
 
-export type VaultInfo = { name: string; ada: boolean };
+/** A vault in the record: `id` is its identity as a press names it (vaultIdentity). */
+export type VaultInfo = { name: string; ada: boolean; id: string };
 
 export type OwnerSignerOptions = {
-  /** Runs `cli.ts <argv>` and reports each output line, then the exit code. */
-  run: (argv: string[], line: (text: string) => void) => Promise<number>;
+  /**
+   * Runs `cli.ts <argv>` and reports each output line, then the exit code.
+   * `target` is the fleet, and for a vault's own action the vault, the press
+   * was made for: the command checks its record against them.
+   */
+  run: (argv: string[], line: (text: string) => void, target: { fleet: string; vault: string | null }) => Promise<number>;
   /** The vaults in the deployment record, read when a limits change asks. */
   vaults: () => VaultInfo[];
   /** The deployment this signer acts on, for the page to compare with its own. */
@@ -338,6 +343,20 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
       } catch {
         return json(400, { error: "the body must be a small JSON object" });
       }
+      // Every write names the fleet the page showed when the press was made;
+      // the server acts only for that fleet, so a record replaced in between
+      // never receives a press, or a queue removal, meant for the one before.
+      const shown = req.headers["x-owner-fleet"];
+      if (req.method === "POST") {
+        if (typeof shown !== "string" || shown === "") return json(400, { error: "an owner press names the fleet it was made for" });
+        let fleet: string | null = null;
+        try {
+          fleet = opts.fleet();
+        } catch {
+          fleet = null;
+        }
+        if (fleet === null || fleet !== shown) return json(409, { error: "the fleet this page shows is not the one this server signs for; refresh before acting" });
+      }
       const decline = /^\/owner\/decline\/([^/]+)$/.exec(path);
       if (decline) {
         if (req.method !== "POST") return json(405, { error: "owner actions are POST requests" });
@@ -376,19 +395,6 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
       if (earlier) {
         return ops.get(earlier.id) === op ? json(200, earlier) : json(409, { error: "this request id already started another action", job: earlier.id });
       }
-      // A page names the fleet it showed when the press was made; the server
-      // signs only for that fleet, so a record replaced in between never
-      // receives a press meant for the one before it.
-      const shown = req.headers["x-owner-fleet"];
-      if (typeof shown === "string") {
-        let fleet: string | null = null;
-        try {
-          fleet = opts.fleet();
-        } catch {
-          fleet = null;
-        }
-        if (fleet === null || fleet !== shown) return json(409, { error: "the fleet this page shows is not the one this server signs for; refresh before acting" });
-      }
       const open = /^\/owner\/(deposit|cosign\/|limits)/.test(path) ? await unreconciled() : null;
       if (open) {
         return json(409, {
@@ -405,6 +411,17 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
       }
       const cmd = ownerCommand(req.method ?? "", path, body, opts.vaults, opts.depositVault, opts.waiting);
       if ("error" in cmd) return json(cmd.status, { error: cmd.error });
+      // A vault's own action also names that exact vault, never only its name.
+      const vaultName = cmd.argv[0] === "deposit" || cmd.argv[0] === "vault-limits" ? cmd.argv[1]! : null;
+      let vaultId: string | null = null;
+      if (vaultName) {
+        try {
+          vaultId = opts.vaults().find((v) => v.name === vaultName)?.id ?? null;
+        } catch {
+          vaultId = null;
+        }
+        if (vaultId === null || req.headers["x-owner-vault"] !== vaultId) return json(409, { error: "the vault this page shows is not the one in this server's record; refresh before acting" });
+      }
       if (running) return json(409, { error: `busy: ${running.action}`, job: running.id });
 
       // A co-sign or limits change is kept on disk before its command runs:
@@ -473,7 +490,7 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
         }
       };
       void opts
-        .run(cmd.argv, line)
+        .run(cmd.argv, line, { fleet: shown as string, vault: vaultId })
         .then((code) => {
           job.state = code === 0 ? "done" : "failed";
         })

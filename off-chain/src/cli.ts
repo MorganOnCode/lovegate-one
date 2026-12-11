@@ -7,7 +7,7 @@ import { hasBundledBlueprint } from "./blueprint.js";
 import { Drip, dripSummary, releasable } from "./drip.js";
 import { trailFileName, trailFiles, vaultHistory } from "./history.js";
 import { contextOf, type DeploymentRecord, fleetOf } from "./deployment.js";
-import { dripRegisteredLabel, networkIdOf, settingsPinsOf, vaultPinsOf } from "./verify.js";
+import { recordOffTarget } from "./demo/live-boundary.js";
 import {
   type ChainProvider,
   createProvider,
@@ -91,7 +91,20 @@ function record(c: Ctx): DeploymentRecord {
   const name = deploymentName(c.env);
   const d = loadDeployment(name);
   if (!d) throw new Error(`No deployment for ${name} yet: run protocol-init and fleet-init first`);
+  const off = offTarget(d);
+  if (off) throw new Error(`${off}; nothing was signed`);
   return d;
+}
+
+/**
+ * When the owner signer runs a command for a press, it names the fleet (and
+ * the vault, for a vault's own action) the press was made for. The record is
+ * checked against them before anything is built, and again before a
+ * confirmed transaction is written into it: a record replaced in between is
+ * another fleet's, and gets neither the signature nor the bookkeeping.
+ */
+function offTarget(d: DeploymentRecord): string | null {
+  return recordOffTarget(d, { fleet: process.env.CARDANO_INIT_EXPECT_FLEET, vault: process.env.CARDANO_INIT_EXPECT_VAULT });
 }
 
 /**
@@ -102,6 +115,8 @@ function record(c: Ctx): DeploymentRecord {
 function logTx(d: DeploymentRecord, label: string, txHash: string, change: (current: DeploymentRecord) => void = () => {}): void {
   const saved = updateDeployment(d.network, (current) => {
     const next = current ?? d;
+    const off = offTarget(next);
+    if (off) throw new Error(`${off}; the confirmed transaction ${txHash} is not written into it`);
     change(next);
     next.txs.push({ label, txHash, at: new Date().toISOString() });
     return next;

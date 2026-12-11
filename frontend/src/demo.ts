@@ -12,6 +12,7 @@ import {
   failureText,
   Fleet,
   fleetIdentity,
+  vaultIdentity,
   fleetOf,
   floatHoldings,
   parseDeployment,
@@ -424,7 +425,17 @@ const randomId = () => [...crypto.getRandomValues(new Uint8Array(8))].map((b) =>
 // The press being followed, kept in this browser before it is sent: a reload
 // finds it again by its request id instead of losing an action whose outcome
 // is not known yet.
-type Pressed = { requestId: string; kind: string; place: OwnerPlace; path: string };
+type Pressed = { requestId: string; kind: string; place: OwnerPlace; path: string; target?: Target };
+/**
+ * What a press was made for: the fleet shown, and for a vault's own action
+ * that vault (its identity and name). A result is applied to the page only
+ * while it still shows that fleet and vault; a press kept by an older page
+ * has no target and changes no figures.
+ */
+type Target = { fleet: string; vault: string | null; name: string | null };
+function onTarget(t: Target | undefined): boolean {
+  return Boolean(t && S.d && fleetIdentity(S.d) === t.fleet && (t.vault === null || S.d.vaults.some((v) => vaultIdentity(v) === t.vault)));
+}
 const PRESSED = "devex-demo-owner-press";
 /** False when this browser cannot keep the press: it is then not sent. */
 function remember(p: Pressed | null): boolean {
@@ -467,8 +478,13 @@ async function runOwner(place: OwnerPlace, kind: string, path: string, body?: un
     draw();
     return;
   }
+  // A vault's own action names that exact vault too: the deposit and limits by
+  // their body, an approval by the vault its request draws from.
+  const name = (body as { name?: string } | undefined)?.name ?? (kind === "approve" ? S.pending.find((p) => path === `/cosign/${p.file}`)?.request.vault : undefined) ?? null;
+  const vaultEntry = name === null ? undefined : S.d.vaults.find((v) => v.name === name);
+  const target: Target = { fleet, vault: vaultEntry ? vaultIdentity(vaultEntry) : null, name: vaultEntry ? name : null };
   const requestId = randomId();
-  if (!remember({ requestId, kind, place, path })) {
+  if (!remember({ requestId, kind, place, path, target })) {
     // Without it a reload could not find this press again, and an unknown
     // outcome could be pressed a second time.
     S.receipts[place] = { ok: false, text: "Not started: this browser cannot store a record of the press (site storage is off), so it is not sent", at: Date.now() };
@@ -483,12 +499,12 @@ async function runOwner(place: OwnerPlace, kind: string, path: string, body?: un
   try {
     res = await fetch(`/api/owner${path}`, {
       method: "POST",
-      headers: { "content-type": "application/json", "x-owner-request": requestId, "x-owner-fleet": fleet },
+      headers: { "content-type": "application/json", "x-owner-request": requestId, "x-owner-fleet": fleet, ...(target.vault ? { "x-owner-vault": target.vault } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     job = await res.json();
   } catch {
-    return recoverRequest({ requestId, kind, place, path });
+    return recoverRequest({ requestId, kind, place, path, target });
   }
   if (res.status >= 400 && res.status < 500 && job.error) {
     // Refused before anything ran: nothing to reconcile.
@@ -498,11 +514,11 @@ async function runOwner(place: OwnerPlace, kind: string, path: string, body?: un
     draw();
     return;
   }
-  if (!res.ok || !job.id) return recoverRequest({ requestId, kind, place, path });
-  await followJob({ ...job, place, kind, path });
+  if (!res.ok || !job.id) return recoverRequest({ requestId, kind, place, path, target });
+  await followJob({ ...job, place, kind, path, target });
 }
 
-type PageJob = Job & { place: OwnerPlace; kind: string; path?: string };
+type PageJob = Job & { place: OwnerPlace; kind: string; path?: string; target?: Target };
 async function followJob(job: PageJob): Promise<void> {
   let done = job;
   S.job = done;
@@ -513,7 +529,7 @@ async function followJob(job: PageJob): Promise<void> {
       const res = await fetch(`/api/owner/jobs/${job.id}`);
       if (res.status === 404) return lockUnknown(`"${job.action}"`, true, () => void followJob(job));
       if (!res.ok) throw new Error(`status ${res.status}`);
-      done = { ...(await res.json()), place: job.place, kind: job.kind, path: job.path };
+      done = { ...(await res.json()), place: job.place, kind: job.kind, path: job.path, target: job.target };
       S.job = done;
       draw();
     } catch {
@@ -526,26 +542,29 @@ async function followJob(job: PageJob): Promise<void> {
   S.job = done;
   await trackSettled(done);
   S.job = null;
+  // A result changes this page's figures only while it shows what was pressed for.
+  const here = onTarget(job.target);
+  const elsewhere = here ? "" : " (for the fleet or vault shown when it was pressed, which this page no longer shows)";
   if (done.state === "done") {
     remember(null);
     S.unresolved = null;
-    settled(job.kind, job.path);
-    S.receipts[job.place] = { ok: true, text: DONE_TEXT[job.kind] ?? "Done", hashes, at: Date.now() };
-    ownerLanded(done, hashes);
+    if (here) settled(job.kind, job.path);
+    S.receipts[job.place] = { ok: true, text: `${DONE_TEXT[job.kind] ?? "Done"}${elsewhere}`, hashes, at: Date.now() };
+    if (here) ownerLanded(done, hashes);
   } else if (chainDone(job.kind, hashes)) {
     // Every transaction the action needed is on chain; only the server's own
     // bookkeeping after it failed. Nothing is left to sign, so owner actions
     // come back, but the receipt says what failed instead of claiming success.
     remember(null);
     S.unresolved = null;
-    settled(job.kind, job.path);
-    S.receipts[job.place] = { ok: false, text: `${DONE_TEXT[job.kind] ?? "Done"}: on chain, but the server's own records were not all updated afterwards`, hashes, at: Date.now() };
+    if (here) settled(job.kind, job.path);
+    S.receipts[job.place] = { ok: false, text: `${DONE_TEXT[job.kind] ?? "Done"}${elsewhere}: on chain, but the server's own records were not all updated afterwards`, hashes, at: Date.now() };
     const changed = hashes.filter((x) => x.onChain).at(-1);
-    if (job.kind === "limits" && changed && S.hero) {
-      S.limitsStale = { vault: S.hero.name, hash: changed.hash };
+    if (here && job.kind === "limits" && changed && job.target?.name) {
+      S.limitsStale = { vault: job.target.name, hash: changed.hash };
       S.limitsStaleAt = Date.now();
     }
-    ownerLanded(done, hashes);
+    if (here) ownerLanded(done, hashes);
   } else if (failure.startsWith("refused before signing")) {
     remember(null);
     S.unresolved = null;
@@ -583,7 +602,7 @@ async function recoverRequest(p: Pressed): Promise<void> {
     const res = await fetch(`/api/owner/requests/${p.requestId}`);
     if (res.status === 404) return lockUnknown(`the "${p.kind}" press`, true, () => void recoverRequest(p));
     if (!res.ok) throw new Error(`status ${res.status}`);
-    return await followJob({ ...(await res.json()), place: p.place, kind: p.kind, path: p.path });
+    return await followJob({ ...(await res.json()), place: p.place, kind: p.kind, path: p.path, target: p.target });
   } catch {
     lockUnknown(`the "${p.kind}" press`, false, () => void recoverRequest(p));
   }
@@ -1142,6 +1161,7 @@ const PILL: Record<string, [string, string, string]> = {
   closed: ["", "Closed", "Closed"],
   error: ["wait", "Stopped by an error", "Error"],
   idle: ["", "Idle", "Idle"],
+  unknown: ["", "Status unknown", "Unknown"],
 };
 function pill(el: HTMLElement, st: string, short = false): void {
   const [cls, long, brief] = PILL[st] ?? PILL.idle!;
@@ -1167,6 +1187,8 @@ function approvalOf(id: string | null | undefined): { hash: string; signed: bool
 function heroState(): string {
   const live = S.live;
   if (S.hero && S.vaults.get(S.hero.name)?.open === false) return "closed";
+  // What it is doing comes only from its log: an unreadable log says nothing of it.
+  if (S.liveError) return "unknown";
   if (!live || !live.running) return "idle";
   if (S.frozen && live.state !== "paying") return "frozen";
   if (live.state === "waiting") {
@@ -1405,7 +1427,9 @@ function draw(): void {
               ? "Its vault is closed"
               : (live?.doing ?? "");
   $("#s2-sub").textContent =
-    st === "frozen"
+    st === "unknown"
+      ? "Whether it runs, and what it is doing, is not known until its log is read again, in a few seconds."
+      : st === "frozen"
       ? "Unfreeze in Emergency stop to resume."
       : agentApproving || (approving && st !== "waiting")
         ? `It spends nothing until the chain settles your approval. ${asksYou ? "Another refill request waits for you in step 3." : "Nothing waits for you."}`
@@ -1488,7 +1512,9 @@ function draw(): void {
   $("#hero-name").replaceChildren(name, " ", h("span", { class: "muted", style: "font-weight:400" }, "· research agent"));
   pill($("#hero-pill"), st);
   const nowText =
-    st === "idle"
+    st === "unknown"
+      ? "Unknown: its log cannot be read right now"
+      : st === "idle"
       ? "Nothing: no agent loop runs on this server"
       : st === "closed"
         ? "Nothing: its vault is closed"
@@ -1531,7 +1557,7 @@ function draw(): void {
   const period1 = periodEnd(now, v.interval);
   const since = counterStart(d, v, now);
   const period0 = period1 - v.interval;
-  const paid = live ? live.payments.filter((x) => x.at >= period0) : null;
+  const paid = live && !S.liveError ? live.payments.filter((x) => x.at >= period0) : null;
   const paidAda = (paid ?? []).reduce((a, x) => a + x.amount, 0);
   $("#v-calls").textContent = paid === null ? "–" : String(paid.length);
   $("#l-calls").textContent = `${thisPer(v.interval)}, paid per call`;
@@ -1664,7 +1690,15 @@ function drawNoHero(d: DeploymentRecord): void {
   drawRoster(d, "idle", null);
   // Counted from the log itself: a loop running for an unmatched vault still runs.
   $("#roster-count").textContent = `${d.vaults.length} agents · ${S.liveError ? "running unknown" : `${S.live?.running ? 1 : 0} running`}`;
-  drawStop("");
+  // The Freeze warning is the fleet's: any request still in the queue, or that it cannot be checked.
+  const listed = S.queueFiles?.size ?? 0;
+  drawStop(
+    S.pendingError || S.queueFiles === null
+      ? "This page cannot read the refill queue right now, so it cannot check whether a refill request is outstanding. After a freeze such a request can no longer be signed, and its agent asks again later."
+      : listed > 0
+        ? `${listed === 1 ? "A refill request is" : `${listed} refill requests are`} still in the queue. After a freeze ${listed === 1 ? "it" : "they"} can no longer be signed, and the agent asks again later.`
+        : "",
+  );
   drawFeed(d, null);
   $("#m-fees").replaceChildren();
   $("#m-limits-h").textContent = "Change the agent's limits";
@@ -1724,7 +1758,7 @@ function lastAction(d: DeploymentRecord, name: string, live: LiveStatus | null):
 function roleOf(v: VaultDeployment, isHero: boolean, closed: boolean): string {
   if (closed) return "Retired agent";
   if (isHero) return "Research agent · runs on this server, shown at left";
-  return `${v.interval === 86_400_000 ? "Daily" : v.interval === 3_600_000 ? "Hourly" : "Periodic"}-budget agent · no loop running`;
+  return `${v.interval === 86_400_000 ? "Daily" : v.interval === 3_600_000 ? "Hourly" : "Periodic"}-budget agent${S.liveError ? "" : " · no loop running"}`;
 }
 
 function drawRoster(d: DeploymentRecord, heroSt: string, live: LiveStatus | null): void {
@@ -1734,12 +1768,15 @@ function drawRoster(d: DeploymentRecord, heroSt: string, live: LiveStatus | null
     const isHero = v.name === S.hero?.name;
     const chain = S.vaults.get(v.name);
     const closed = chain?.open === false;
-    const st = isHero ? heroSt : closed ? "closed" : S.frozen ? "frozen" : "idle";
+    // Which agent a loop runs for comes from the log: unreadable, no open vault's status is known.
+    const st = isHero ? heroSt : closed ? "closed" : S.liveError ? "unknown" : S.frozen ? "frozen" : "idle";
     const pillEl = h("span", {});
     pill(pillEl, st, true);
     const nowLine = isHero
       ? ($("#now-what").textContent ?? "").replace(/^./, (c) => c.toLowerCase())
-      : st === "closed"
+      : st === "unknown"
+        ? "unknown; the agent log cannot be read right now"
+        : st === "closed"
         ? "nothing; its vault is closed"
         : st === "frozen"
           ? "nothing; all agents are frozen"
@@ -1768,7 +1805,7 @@ function drawRoster(d: DeploymentRecord, heroSt: string, live: LiveStatus | null
     return li;
   });
   $("#roster").replaceChildren(...rows);
-  $("#roster-count").textContent = `${d.vaults.length} agents · ${live?.running ? 1 : 0} running`;
+  $("#roster-count").textContent = `${d.vaults.length} agents · ${S.liveError ? "running unknown" : `${live?.running ? 1 : 0} running`}`;
 }
 
 /** `waiting` is the Freeze dialog's warning about an outstanding refill request, or "" for none. */
@@ -2025,8 +2062,9 @@ function clock(): void {
   }
   if (p) $("#banner-count").textContent = `expires in ${mmss(p.request.validUntil - Date.now())}`;
   const roundMs = (live?.roundSeconds ?? 30) * 1000;
-  const next = live?.nextRoundAt ?? null;
   const st = heroState();
+  // An unreadable log gives no next round to count down to.
+  const next = st === "unknown" ? null : (live?.nextRoundAt ?? null);
   const busy = st === "paying" || st === "refilling";
   const rem = next === null ? null : Math.max(0, next - Date.now());
   $("#ring-t").textContent = busy ? "now" : rem === null ? "–" : rem === 0 ? "due" : mmss(rem);
@@ -2080,14 +2118,17 @@ function wire(): void {
  * and said to be unknown when the queue cannot settle it.
  */
 async function decline(id: string): Promise<void> {
-  if (S.job || ownerOff()) return;
+  if (S.job || ownerOff() || !S.d) return;
+  // The removal names the fleet shown at the press; the server refuses it for any other.
+  const fleet = fleetIdentity(S.d);
+  if (fleet === null) return;
   const vault = S.pending.find((p) => p.file === id)?.request.vault ?? S.hero?.name ?? "the agent";
   S.declining = id;
   S.receipts.s3 = undefined;
   draw();
   let answered: { ok: boolean; status: number; error?: string; cleared?: boolean } | null = null;
   try {
-    const res = await fetch(`/api/owner/decline/${id}`, { method: "POST" });
+    const res = await fetch(`/api/owner/decline/${id}`, { method: "POST", headers: { "x-owner-fleet": fleet } });
     const body = (await res.json().catch(() => ({}))) as { error?: string; cleared?: string; declined?: string };
     // A 5xx is the relay's or the signer's failure, not its answer: the
     // decline may have happened, so it is settled by the queue below. So is

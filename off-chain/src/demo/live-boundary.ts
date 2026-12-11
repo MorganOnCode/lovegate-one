@@ -1,4 +1,5 @@
 import type { DeploymentRecord } from "../deployment.js";
+import type { VaultDeployment } from "../vault.js";
 import type { NodeEnv } from "../node.js";
 
 // The live demo signs with test keys on public preprod only. The network name
@@ -44,6 +45,27 @@ export async function requirePublicPreprod(env: NodeEnv, who: string, genesisOf:
     const shown = (v: unknown) => (Number.isSafeInteger(v) ? String(v) : "an unreadable value");
     throw refuse(`the API at BLOCKFROST_URL serves network magic ${shown(genesis?.network_magic)} started at ${shown(genesis?.system_start)}, not preprod`);
   }
+}
+
+/**
+ * One vault as an owner press names it: its name and the output it was
+ * created from, so a later vault given the same name is never the same one.
+ */
+export function vaultIdentity(v: VaultDeployment): string {
+  return `${v.name}@${v.seedUtxo.txHash}#${v.seedUtxo.outputIndex}`;
+}
+
+/**
+ * Why a record is not the one an owner press was made for, or null when it
+ * is: a named fleet must be this record's, and a named vault one of its
+ * vaults. Blank names check nothing (a command run without a press).
+ */
+export function recordOffTarget(d: DeploymentRecord, expect: { fleet?: string; vault?: string }): string | null {
+  const fleet = (expect.fleet ?? "").trim();
+  if (fleet && fleetIdentity(d) !== fleet) return "The deployment record is no longer the fleet this press was made for";
+  const vault = (expect.vault ?? "").trim();
+  if (vault && !d.vaults.some((v) => vaultIdentity(v) === vault)) return "The deployment record no longer holds the vault this press was made for";
+  return null;
 }
 
 /** The fleet a deployment record belongs to, as the page and the signer compare it. */
