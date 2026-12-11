@@ -21,6 +21,7 @@ import {
 import { chainTime, Vault } from "../vault.js";
 import { unknownSubmitHash } from "../providers.js";
 import { requirePublicPreprod } from "./live-boundary.js";
+import { ADA, roundStep } from "./live-round.js";
 
 // The live demo's agent: the demo agent (agent.ts) on a loop that does not
 // end, so a console shows a vault at work. Each round it does one thing:
@@ -63,7 +64,6 @@ const provider = createProvider(env.provider);
 const network = await resolveNetwork(env, provider);
 const record = deploymentName(env);
 const wallet = await walletFromMnemonic(provider, env.networkId, mnemonic);
-const ADA = 1_000_000n;
 // The price this demo agrees to pay per call; an invoice for any other amount is not paid.
 const CALL_PRICE = ADA;
 const ada = (q: bigint) => `${(Number(q) / 1e6).toFixed(2)} ADA`;
@@ -184,6 +184,19 @@ async function askForCosign(agent: AgentClient): Promise<void> {
   log(`refill of ${ada(amount)} went through without a co-sign: ${r.txHash}`);
 }
 
+/**
+ * Refill the float up to the co-sign amount, the most the agent may move
+ * without the owner, so it keeps its fee reserve whether or not the owner
+ * answers the scheduled request.
+ */
+async function refillReserve(agent: AgentClient, float: bigint): Promise<void> {
+  const amount = agent.vault.deployment.cosignAbove;
+  const r = await agent.requestRefill(amount);
+  if (r.status === "needs-cosign") return log(`the float (${ada(float)}) is near its fee reserve; its ${ada(amount)} refill needs the owner: ${r.pending.id}`);
+  await waitForRefill(provider, r.txHash, agent.vault);
+  log(`the float (${ada(float)}) was near its fee reserve: refilled ${ada(amount)} without a co-sign: ${r.txHash}`);
+}
+
 /** While frozen: build, never submit, a 1 ADA withdrawal and say whether the vault refuses it. */
 async function probeFrozenVault(agent: AgentClient): Promise<void> {
   try {
@@ -204,9 +217,11 @@ for (let round = 1; ; round++) {
     // latest lines alone (the console's status feed) still knows both.
     log(`round ${round}: budget left ${ada(s.budgetLeft)}, float ${ada(s.float)}, in the vault ${ada(s.vaultBalance)}${s.frozen ? ", fleet FROZEN" : ""}; ${name}, a round every ${roundMs / 1000} s`);
     const waiting = waitingRequest(d, await chainTime(provider));
-    if (s.frozen) await probeFrozenVault(agent);
-    else if (waiting) log(`waiting for the owner to co-sign ${waiting}; spending nothing until then`);
-    else if ((round - 2) % cosignEvery === 0) await askForCosign(agent);
+    const step = roundStep({ frozen: s.frozen, waiting: waiting !== undefined, round, cosignEvery, float: s.float, price: CALL_PRICE });
+    if (step === "probe-frozen") await probeFrozenVault(agent);
+    else if (step === "wait-for-owner") log(`waiting for the owner to co-sign ${waiting}; spending nothing until then`);
+    else if (step === "refill-reserve") await refillReserve(agent, s.float);
+    else if (step === "ask-cosign") await askForCosign(agent);
     else await buyOne(agent);
   } catch (err) {
     // The rules refusing a spend is part of the demo, not the end of it.
