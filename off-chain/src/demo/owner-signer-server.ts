@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 
-import { createProvider, deploymentName, describeConnection, loadDeployment, loadEnv, resolveNetwork } from "../node.js";
+import { createProvider, deploymentName, describeConnection, loadDeployment, loadEnv, providerEnvFile, resolveNetwork } from "../node.js";
 import { fleetIdentity, requirePublicPreprod } from "./live-boundary.js";
 import { createOwnerSigner } from "./owner-signer.js";
 
@@ -10,13 +10,13 @@ import { createOwnerSigner } from "./owner-signer.js";
 //   OWNER_SIGNER_PORT     default 4403
 //   OWNER_SIGNER_ORIGINS  comma-separated origins of the console page
 //
-// It reads only the root connection file, never a file holding a key, and
-// starts only on public preprod. Each CLI it runs is pinned to the
+// It reads only the root connection file and the chain provider's file, never
+// a file holding a wallet key, and starts only on public preprod. Each CLI it runs is pinned to the
 // connection checked here, so a child that would reach another chain stops
 // before it loads the owner's wallet.
 
-const env = loadEnv(["../.env"]);
-requirePublicPreprod(env, "The owner signer");
+const env = loadEnv(["../.env", providerEnvFile()]);
+await requirePublicPreprod(env, "The owner signer");
 const provider = createProvider(env.provider);
 await resolveNetwork(env, provider);
 const connection = describeConnection(env);

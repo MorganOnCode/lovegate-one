@@ -316,13 +316,19 @@ CIP-30 browser wallet.
 A hosted demo can instead sign the owner's four console actions (co-sign,
 freeze, unfreeze, change an ADA vault's limits) on the server with a test
 owner key. Anyone who can open that page acts as the owner, so it runs on
-preprod through Koios's public API only, and on a private network address only:
+public preprod only, and on a private network address only. Its chain
+connection is Koios's preprod API, or a Blockfrost-compatible API at
+`BLOCKFROST_URL` (such as a Demeter endpoint, from the provider file) whose
+`/genesis` is preprod's: network magic 1, started 1654041600. Under the dev
+server the page reads that API from the browser with its key, so the key
+reaches whoever can open the page:
 
 - `just -f off-chain/Justfile owner-signer` starts the signer on 127.0.0.1
   (`OWNER_SIGNER_PORT`, default 4403; `OWNER_SIGNER_ORIGINS` names the page's
   origin). It holds no key: each action runs the CLI's `cosign`, `freeze`,
   `unfreeze` or `vault-limits`, which reads `off-chain/.env.local`. It refuses
-  to start on a devnet, through another provider or on another network, and
+  to start on a devnet, on another network, or through an API that does not
+  show preprod's genesis, and
   returns only a receipt (steps and transaction hashes), never the command's
   output. A command that stops after it may have submitted says so: check the
   chain before acting again.

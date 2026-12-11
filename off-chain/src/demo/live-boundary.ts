@@ -1,17 +1,46 @@
 import type { DeploymentRecord } from "../deployment.js";
 import type { NodeEnv } from "../node.js";
 
-// The live demo signs with test keys on public preprod only, through Koios's
-// preprod API. The network name alone does not say which chain a process
-// reaches: a devnet endpoint in INDEXER_URL keeps the "preprod" label, and a
-// Blockfrost project ID picks its own network whatever the label says. Koios
-// is addressed by network (preprod.koios.rest), so it is the one connection
-// whose chain the label fixes.
+// The live demo signs with test keys on public preprod only. The network name
+// alone does not say which chain a process reaches: a devnet endpoint in
+// INDEXER_URL keeps the "preprod" label, and a Blockfrost key or URL picks its
+// own network whatever the label says. Koios is addressed by network
+// (preprod.koios.rest), so its label fixes the chain. A Blockfrost-compatible
+// API at BLOCKFROST_URL has to show it: its genesis must be preprod's.
 
-/** Throws unless `env` reaches preprod through Koios's preprod API. */
-export function requirePublicPreprod(env: NodeEnv, who: string): void {
-  if (env.network !== "preprod" || env.provider.kind !== "koios" || env.provider.network !== "preprod") {
-    throw new Error(`${who} runs on preprod through Koios only; this connection is ${env.network} via ${env.provider.kind}`);
+/** Preprod's genesis as a Blockfrost-compatible /genesis reports it. */
+export const PREPROD_GENESIS = { network_magic: 1, system_start: 1654041600 } as const;
+
+export type GenesisReader = (url: string, key: string) => Promise<unknown>;
+
+// The key goes in Demeter's header, as blockfrostAt sends it, and a redirect
+// is refused so the key is never carried to another host.
+const readGenesis: GenesisReader = async (url, key) => {
+  const res = await fetch(`${url}/genesis`, { headers: { "dmtr-api-key": key }, redirect: "error" });
+  if (!res.ok) throw new Error(`its /genesis answered HTTP ${res.status}`);
+  return res.json();
+};
+
+/**
+ * Throws unless `env` reaches public preprod: through Koios's preprod API, or
+ * through a Blockfrost-compatible API at BLOCKFROST_URL whose genesis is
+ * preprod's.
+ */
+export async function requirePublicPreprod(env: NodeEnv, who: string, genesisOf: GenesisReader = readGenesis): Promise<void> {
+  const p = env.provider;
+  const refuse = (why: string) =>
+    new Error(`${who} runs on public preprod only, through Koios or a Blockfrost-compatible API serving preprod; ${why}`);
+  if (env.network !== "preprod") throw refuse(`this connection is ${env.network} via ${p.kind}`);
+  if (p.kind === "koios" && p.network === "preprod") return;
+  if (p.kind !== "blockfrost-url") throw refuse(`this connection is ${env.network} via ${p.kind}`);
+  let genesis: { network_magic?: unknown; system_start?: unknown } | null;
+  try {
+    genesis = (await genesisOf(p.url, p.key)) as typeof genesis;
+  } catch (err) {
+    throw refuse(`the API at BLOCKFROST_URL could not show its chain: ${(err as Error).message}`);
+  }
+  if (genesis?.network_magic !== PREPROD_GENESIS.network_magic || genesis?.system_start !== PREPROD_GENESIS.system_start) {
+    throw refuse(`the API at BLOCKFROST_URL serves network magic ${String(genesis?.network_magic)}, not preprod`);
   }
 }
 

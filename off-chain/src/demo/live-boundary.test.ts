@@ -1,13 +1,23 @@
 import { afterEach, describe, expect, it } from "vitest";
 
 import { loadEnv } from "../node.js";
-import { requirePublicPreprod } from "./live-boundary.js";
+import { type GenesisReader, requirePublicPreprod } from "./live-boundary.js";
 
 // The live demo signs on public preprod only (the brief: preprod only). A Yaci
-// devnet keeps the "preprod" label and a Blockfrost project ID picks its own
+// devnet keeps the "preprod" label and a Blockfrost key or URL picks its own
 // network, so the label alone must not pass.
 
-const keys = ["CARDANO_NETWORK", "INDEXER_URL", "YACI_ADMIN_URL", "DEMETER_API_KEY", "BLOCKFROST_PROJECT_ID", "KOIOS_API_KEY", "CARDANO_INIT_EXPECT_CONNECTION"];
+const keys = [
+  "CARDANO_NETWORK",
+  "INDEXER_URL",
+  "YACI_ADMIN_URL",
+  "DEMETER_API_KEY",
+  "BLOCKFROST_PROJECT_ID",
+  "BLOCKFROST_URL",
+  "BLOCKFROST_NETWORK",
+  "KOIOS_API_KEY",
+  "CARDANO_INIT_EXPECT_CONNECTION",
+];
 const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
 afterEach(() => {
   for (const k of keys) {
@@ -22,22 +32,68 @@ function connect(vars: Record<string, string>) {
   return loadEnv([]);
 }
 
+// /genesis as a Demeter-hosted Blockfrost preprod endpoint answered it.
+const preprodGenesis = {
+  active_slots_coefficient: 0.05,
+  update_quorum: 5,
+  max_lovelace_supply: "45000000000000000",
+  network_magic: 1,
+  epoch_length: 432000,
+  system_start: 1654041600,
+  slots_per_kes_period: 129600,
+  slot_length: 1,
+  max_kes_evolutions: 62,
+  security_param: 2160,
+};
+// Preview's genesis: network magic 2, started 2022-10-25T00:00:00Z.
+const previewGenesis = { ...preprodGenesis, network_magic: 2, system_start: 1666656000, epoch_length: 86400 };
+
+const demeter = { CARDANO_NETWORK: "preprod", BLOCKFROST_URL: "https://preprod-blockfrost.example.dmtr.host", BLOCKFROST_PROJECT_ID: "dmtrKeyForTests" };
+const answering = (genesis: unknown): GenesisReader => async () => genesis;
+
 describe("the live demo's network gate", () => {
-  it("lets public preprod through", () => {
-    expect(() => requirePublicPreprod(connect({ CARDANO_NETWORK: "preprod" }), "The signer")).not.toThrow();
+  it("lets Koios preprod through", async () => {
+    await expect(requirePublicPreprod(connect({ CARDANO_NETWORK: "preprod" }), "The signer")).resolves.toBeUndefined();
   });
 
-  it("stops a devnet that carries the preprod label", () => {
+  it("lets through a Blockfrost-compatible API whose genesis is preprod's, asking that endpoint with its own key", async () => {
+    const asked: string[][] = [];
+    const reader: GenesisReader = async (url, key) => {
+      asked.push([url, key]);
+      return preprodGenesis;
+    };
+    await expect(requirePublicPreprod(connect(demeter), "The signer", reader)).resolves.toBeUndefined();
+    expect(asked).toEqual([["https://preprod-blockfrost.example.dmtr.host", "dmtrKeyForTests"]]);
+  });
+
+  it("stops a Blockfrost-compatible API labelled preprod that serves preview", async () => {
+    await expect(requirePublicPreprod(connect(demeter), "The signer", answering(previewGenesis))).rejects.toThrow(
+      "the API at BLOCKFROST_URL serves network magic 2, not preprod",
+    );
+  });
+
+  it("stops when the API cannot show its chain", async () => {
+    const refusing: GenesisReader = async () => {
+      throw new Error("its /genesis answered HTTP 403");
+    };
+    await expect(requirePublicPreprod(connect(demeter), "The signer", refusing)).rejects.toThrow(
+      "the API at BLOCKFROST_URL could not show its chain: its /genesis answered HTTP 403",
+    );
+  });
+
+  it("stops a devnet that carries the preprod label", async () => {
     const env = connect({ CARDANO_NETWORK: "preprod", INDEXER_URL: "http://localhost:8080/api/v1/" });
-    expect(() => requirePublicPreprod(env, "The signer")).toThrow("The signer runs on preprod through Koios only; this connection is preprod via yaci");
+    await expect(requirePublicPreprod(env, "The signer")).rejects.toThrow("this connection is preprod via yaci");
   });
 
-  it("stops a Blockfrost project under the preprod label", () => {
+  it("stops a blockfrost.io project under the preprod label", async () => {
     const env = connect({ CARDANO_NETWORK: "preprod", BLOCKFROST_PROJECT_ID: "mainnetAbCdEf0123456789" });
-    expect(() => requirePublicPreprod(env, "The signer")).toThrow("this connection is preprod via blockfrost-key");
+    await expect(requirePublicPreprod(env, "The signer")).rejects.toThrow("this connection is preprod via blockfrost-key");
   });
 
-  it("stops preview", () => {
-    expect(() => requirePublicPreprod(connect({ CARDANO_NETWORK: "preview" }), "The signer")).toThrow("this connection is preview via koios");
+  it("stops preview", async () => {
+    await expect(requirePublicPreprod(connect({ CARDANO_NETWORK: "preview" }), "The signer")).rejects.toThrow(
+      "this connection is preview via koios",
+    );
   });
 });
