@@ -203,22 +203,35 @@ export function deploymentPath(name: string): string {
 
 /** The deployment record names another fleet than CARDANO_INIT_EXPECT_FLEET; the CLI exits with `exitCode`. */
 export class FleetChanged extends Error {
-  readonly exitCode = FLEET_CHANGED_EXIT;
+  constructor(
+    message: string,
+    readonly exitCode: number,
+  ) {
+    super(message);
+  }
 }
+
+// Whether this process has read the checked fleet's record once. Each
+// command reads it first, before it signs anything; a later read, such as
+// the update that logs a confirmed transaction, may come after a submit.
+let fleetRead = false;
 
 /**
  * The deployment record `name`, or null when there is none. A process whose
  * caller checked a fleet (the owner signer, through CARDANO_INIT_EXPECT_FLEET)
  * reads only that fleet's record: every read, the one a command signs from
- * and the one it updates, refuses another.
+ * and the one it updates, refuses another. Only a refusal at the first read
+ * exits with FLEET_CHANGED_EXIT, which says nothing was signed; a later one
+ * exits 1, as any failure that may follow a submit does.
  */
 export function loadDeployment(name: string): DeploymentRecord | null {
   const path = deploymentPath(name);
   const d = existsSync(path) ? parseDeployment(readFileSync(path, "utf-8")) : null;
   const expected = process.env.CARDANO_INIT_EXPECT_FLEET;
   if (expected && fleetIdentity(d) !== expected) {
-    throw new FleetChanged(`This command was checked for fleet ${expected}, but the deployment record now names ${fleetIdentity(d) ?? "none"}; stopping`);
+    throw new FleetChanged(`This command was checked for fleet ${expected}, but the deployment record now names ${fleetIdentity(d) ?? "none"}; stopping`, fleetRead ? 1 : FLEET_CHANGED_EXIT);
   }
+  if (expected) fleetRead = true;
   return d;
 }
 

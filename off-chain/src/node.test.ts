@@ -1,8 +1,8 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { FLEET_CHANGED_EXIT } from "./agent.js";
 import { fleetIdentity } from "./demo/live-boundary.js";
-import { FleetChanged, loadDeployment, loadEnv } from "./node.js";
+import { loadEnv } from "./node.js";
 
 // The demo script checks its connection once, then pins it so a later process
 // (a freeze, an unfreeze, a close) cannot act on another chain after the .env
@@ -43,23 +43,43 @@ describe("a pinned connection", () => {
 });
 
 describe("a command the owner signer checked for one fleet", () => {
-  // Review finding bind-owner-press-through-cli: the signer checks the fleet,
-  // then its CLI child reads the deployment record again before it signs and
-  // when it logs; a redeploy in between must not move the command to another fleet.
-  it("reads the deployment record only while it names that fleet", () => {
+  // The signer checks the fleet, then its CLI child reads the deployment
+  // record again before it signs and when it logs a confirmed step; a
+  // redeploy in between must not move the command to another fleet, and a
+  // refusal after a step may have gone on chain must not read as nothing sent.
+  const other = "preprod:4d1e2c3b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f00f#0";
+  /** node.ts as a new process loads it: no record read yet. */
+  const freshProcess = async () => {
+    vi.resetModules();
+    return await import("./node.js");
+  };
+  const thrown = (read: () => unknown): unknown => {
+    try {
+      read();
+    } catch (err) {
+      return err;
+    }
+    return undefined;
+  };
+
+  it("refuses another fleet at the command's first read of the record, with the code that says nothing was signed", async () => {
+    const node = await freshProcess();
+    process.env.CARDANO_INIT_EXPECT_FLEET = other;
+    const refused = thrown(() => node.loadDeployment("preprod"));
+    expect(refused).toBeInstanceOf(node.FleetChanged);
+    expect((refused as InstanceType<typeof node.FleetChanged>).exitCode).toBe(FLEET_CHANGED_EXIT);
+  });
+
+  it("refuses another fleet at a later read, as the update logging a confirmed step makes, as a failure that may follow a submit", async () => {
+    const node = await freshProcess();
     delete process.env.CARDANO_INIT_EXPECT_FLEET;
-    const preprod = loadDeployment("preprod");
+    const preprod = node.loadDeployment("preprod");
     expect(fleetIdentity(preprod)).not.toBeNull();
     process.env.CARDANO_INIT_EXPECT_FLEET = fleetIdentity(preprod)!;
-    expect(loadDeployment("preprod")).toEqual(preprod);
-    process.env.CARDANO_INIT_EXPECT_FLEET = "preprod:4d1e2c3b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f00f#0";
-    let refused: unknown;
-    try {
-      loadDeployment("preprod");
-    } catch (err) {
-      refused = err;
-    }
-    expect(refused).toBeInstanceOf(FleetChanged);
-    expect((refused as FleetChanged).exitCode).toBe(FLEET_CHANGED_EXIT);
+    expect(node.loadDeployment("preprod")).toEqual(preprod);
+    process.env.CARDANO_INIT_EXPECT_FLEET = other;
+    const refused = thrown(() => node.updateDeployment("preprod", (d) => d!));
+    expect(refused).toBeInstanceOf(node.FleetChanged);
+    expect((refused as InstanceType<typeof node.FleetChanged>).exitCode).toBe(1);
   });
 });
