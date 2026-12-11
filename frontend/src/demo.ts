@@ -1110,6 +1110,9 @@ function draw(): void {
   $("#banner").hidden = !p;
   // A request whose approval the signer already started waits for the chain, not for you.
   const approving = p ? approvalSettling() : null;
+  // A request you can answer now: not one your approval of may still land,
+  // and not while the server cannot read its record of an owner step.
+  const asksYou = Boolean(p) && !approving && !S.ownerUnreadable;
   $("#banner").classList.toggle("calm", Boolean(approving) || S.ownerUnreadable);
   if (p) {
     const amt = toAda(BigInt(p.request.amount));
@@ -1342,9 +1345,9 @@ function draw(): void {
   $("#v-fees").textContent = feesText ? `· ${feesText} ${thisPer(v.interval)}` : "";
 
   drawRoster(d, st, live);
-  drawStop(Boolean(p));
+  drawStop(asksYou);
   drawFeed(d, live);
-  drawMore(d, v, feesText, Boolean(p));
+  drawMore(d, v, feesText, asksYou);
 }
 
 const initials = (name: string) => (/(\d+)$/.exec(name) ? `A${/(\d+)$/.exec(name)![1]}` : name.slice(0, 2).toUpperCase());
