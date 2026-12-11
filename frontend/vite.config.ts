@@ -277,7 +277,9 @@ export function consoleConfig({ command, isPreview }: ConfigEnv, env: Record<str
             }),
       },
     },
-    build: { target: "es2022" },
+    // Two pages: the console (index.html) and the landing page, a replay of
+    // recorded preprod runs that reads nothing from the server.
+    build: { target: "es2022", rollupOptions: { input: { main: resolve(__dirname, "index.html"), landing: resolve(__dirname, "landing.html") } } },
     optimizeDeps: { esbuildOptions: { target: "es2022" } },
   };
 }

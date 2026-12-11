@@ -301,6 +301,14 @@ just app                                 # LG1, the user app, beside the landing
 
 `just app` serves LG1 by Lovegate at `http://127.0.0.1:4174`: the LG1 homepage at `/` (plain files in `app/home/`) and the user app at `/app/`. Behind a proxy that ends TLS, set `APP_PUBLIC_ORIGIN` to the public https address (for example `https://lovegate.one`): agents' MCP setup then uses it and the session cookie is marked Secure. The server refuses an http value. Set `APP_TRUSTED_PROXY_HEADER` to the header the proxy fills with the visitor's address (`CF-Connecting-IP` behind a Cloudflare tunnel) so each visitor gets its own sign-in allowance; use it only with a proxy that overwrites that header, because otherwise a visitor can set it. It is a separate client from the judges' landing page and the operator console in `frontend/`. Chain writes run only when `.env` points at a local devnet. Sign-in is a CIP-30 wallet; an agent's mnemonic is made with `just -f app/Justfile keygen` and is not sent to the server.
 
+The frontend also builds a one-page landing page, `landing.html` (served at
+`/landing.html` by `just frontend`; code in `frontend/src/landing/`). It replays
+recorded preprod runs of the hosted demo's agent-3: a payment, a refill waiting
+for the owner, a refill the budget refuses and a fleet freeze, each linking to
+its recorded transaction. It reads nothing from the server and signs nothing,
+so a static build of it can be hosted anywhere. Its figures, hashes and log
+rows live in `frontend/src/landing/data.ts`.
+
 `just frontend` reads `CARDANO_NETWORK` from `.env` (preprod) and a provider
 key from `.env.local`: copy [`.env.example`](.env.example) and set
 `DEMETER_API_KEY`, `BLOCKFROST_URL` with its key in `BLOCKFROST_PROJECT_ID`
