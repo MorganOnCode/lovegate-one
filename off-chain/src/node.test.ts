@@ -1,4 +1,8 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { FLEET_CHANGED_EXIT } from "./agent.js";
 import { fleetIdentity } from "./demo/live-boundary.js";
@@ -48,6 +52,20 @@ describe("a command the owner signer checked for one fleet", () => {
   // redeploy in between must not move the command to another fleet, and a
   // refusal after a step may have gone on chain must not read as nothing sent.
   const other = "preprod:4d1e2c3b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f00f#0";
+  // The commands read ../deployments/ from where they run: here a disposable
+  // copy of the committed preprod record, so no read or update reaches it.
+  const committed = join(import.meta.dirname, "..", "..", "deployments", "preprod.json");
+  const home = process.cwd();
+  let record = "";
+  beforeEach(() => {
+    const root = mkdtempSync(join(tmpdir(), "fleet-record-"));
+    mkdirSync(join(root, "deployments"));
+    mkdirSync(join(root, "off-chain"));
+    record = join(root, "deployments", "preprod.json");
+    copyFileSync(committed, record);
+    process.chdir(join(root, "off-chain"));
+  });
+  afterEach(() => process.chdir(home));
   /** node.ts as a new process loads it: no record read yet. */
   const freshProcess = async () => {
     vi.resetModules();
@@ -78,8 +96,11 @@ describe("a command the owner signer checked for one fleet", () => {
     process.env.CARDANO_INIT_EXPECT_FLEET = fleetIdentity(preprod)!;
     expect(node.loadDeployment("preprod")).toEqual(preprod);
     process.env.CARDANO_INIT_EXPECT_FLEET = other;
+    const before = readFileSync(record, "utf8");
     const refused = thrown(() => node.updateDeployment("preprod", (d) => d!));
     expect(refused).toBeInstanceOf(node.FleetChanged);
     expect((refused as InstanceType<typeof node.FleetChanged>).exitCode).toBe(1);
+    expect(readFileSync(record, "utf8")).toBe(before);
+    expect(existsSync(join(record, "..", ".lock"))).toBe(false);
   });
 });

@@ -1,11 +1,7 @@
-import { spawn } from "node:child_process";
-import { existsSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { createInterface } from "node:readline";
-
-import { createProvider, deploymentName, describeConnection, loadDeployment, loadEnv, pendingPath, providerEnvFile, readPendingQueue, resolveNetwork } from "../node.js";
-import { fleetIdentity, requirePublicPreprod, vaultIdentity } from "./live-boundary.js";
-import { chainReads } from "./live-round.js";
-import { createOwnerSigner, readUnreconciled, UNRECONCILED_FILE } from "./owner-signer.js";
+import { createProvider, deploymentName, describeConnection, loadDeployment, loadEnv, providerEnvFile, resolveNetwork } from "../node.js";
+import { fleetIdentity, requirePublicPreprod } from "./live-boundary.js";
+import { createOwnerSigner } from "./owner-signer.js";
+import { ownerChildEnv, ownerCliRunner } from "./owner-signer-child.js";
 
 // Starts the live demo's owner signer (see owner-signer.ts) on 127.0.0.1.
 //
@@ -30,28 +26,18 @@ const port = Number(process.env.OWNER_SIGNER_PORT ?? "4403");
 const origins = (process.env.OWNER_SIGNER_ORIGINS ?? "").split(",").map((o) => o.trim()).filter(Boolean);
 if (origins.length === 0) throw new Error("OWNER_SIGNER_ORIGINS is not set: name the console's origin");
 
-const childEnv: NodeJS.ProcessEnv = { ...process.env, CARDANO_INIT_EXPECT_CONNECTION: connection };
-for (const k of ["OWNER_MNEMONIC", "PROTOCOL_MNEMONIC", "SELLER_MNEMONIC", "AGENT_MNEMONIC"]) delete childEnv[k];
+const runCli = ownerCliRunner(ownerChildEnv(connection));
 
 const server = createOwnerSigner({
   connection,
   origins,
   fleet: () => fleetIdentity(loadDeployment(record)),
   vaults: () => (loadDeployment(record)?.vaults ?? []).map((v) => ({ name: v.name, ada: v.budget.policyId === "" })),
-  run: (argv, line, fleet) =>
-    new Promise((resolve, reject) => {
-      // The arguments are checked words, passed as a list: no shell reads them.
-      // The command reads only the fleet this press was checked for (loadDeployment).
-      const env = { ...childEnv, CARDANO_INIT_EXPECT_FLEET: fleet };
-      const child = spawn(process.execPath, ["--import", "tsx", "src/cli.ts", ...argv], { env, stdio: ["ignore", "pipe", "pipe"] });
-      createInterface({ input: child.stdout }).on("line", line);
-      createInterface({ input: child.stderr }).on("line", line);
-      child.on("error", reject);
-      child.on("close", (code) => {
-        console.log(`${argv[0]} exited ${code}`);
-        resolve(code ?? 1);
-      });
-    }),
+  run: async (argv, line, fleet) => {
+    const code = await runCli(argv, line, fleet);
+    console.log(`${argv[0]} exited ${code}`);
+    return code;
+  },
 });
 server.listen(port, "127.0.0.1", () => {
   console.log(`Owner signer on http://127.0.0.1:${port}/owner, ${connection}, accepting ${origins.join(", ")}`);
