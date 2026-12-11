@@ -10,6 +10,7 @@ import {
   queueWriter,
   resolveNetwork,
   waitForRefill,
+  waitForTx,
   walletFromMnemonic,
 } from "agentic-defi-off-chain/node";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -76,10 +77,23 @@ const onCosign = async (p: PendingCosign) => {
   if (remote) await remote(p);
 };
 const client = latestClient(current, input, wallet, { onCosign });
+// The tool gateway's tools are offered only with its address set: the agent
+// pays tool invoices at that address and no other.
+const gatewayAddress = (process.env.GATEWAY_ADDRESS ?? "").trim();
+const tools = gatewayAddress
+  ? {
+      gatewayUrl: (process.env.GATEWAY_URL ?? "http://127.0.0.1:4403").trim(),
+      payTo: gatewayAddress,
+      network: env.network,
+      maxPrice: BigInt(Math.round(Number(process.env.TOOL_MAX_PRICE_ADA ?? "2") * 1e6)),
+      confirmed: (h: string) => waitForTx(provider, h, undefined, 180_000),
+    }
+  : undefined;
 await vaultServer(
   name,
   client,
   (h, vault) => waitForRefill(provider, h, vault),
   async () => readPendingQueue(d),
   () => chainTime(provider),
+  tools,
 ).connect(new StdioServerTransport());
