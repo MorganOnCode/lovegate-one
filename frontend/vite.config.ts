@@ -9,6 +9,8 @@ import { mergeEnvSources, providerEnvFile, readEnvFile, viteEnvSources } from "a
 import { defineConfig, type Plugin, type ProxyOptions } from "vite";
 import { nodePolyfills } from "vite-plugin-node-polyfills";
 
+import { framePolicy } from "./frame-policy";
+
 // The console is static except for two local files the operator's own machine
 // serves it: the deployment record (public chain data, committed) and the
 // refills waiting for a co-sign (written by the agent's CLI). The dev server
@@ -162,12 +164,6 @@ function blockfrostUrlRelay(url: string, key: string): Plugin {
   };
 }
 
-/** Sent with every answer the console's server gives a browser. */
-export const FRAME_HEADERS = {
-  "x-frame-options": "DENY",
-  "content-security-policy": "frame-ancestors 'none'",
-  "x-content-type-options": "nosniff",
-};
 
 export default defineConfig(({ command, mode, isPreview }) => {
   // The process environment, then the mode files, .env.local and .env, as
@@ -190,7 +186,9 @@ export default defineConfig(({ command, mode, isPreview }) => {
     // No variable reaches the page by prefix; the network and keys go through define.
     envPrefix: ["AGENT_CONSOLE_UNUSED_"],
     define: { __PROVIDER_KEYS__: JSON.stringify(keys), __NETWORK__: JSON.stringify(network), __OWNER_RELAY__: JSON.stringify(relay), __BLOCKFROST_RELAY__: JSON.stringify(blockfrost !== null) },
-    plugins: [nodePolyfills({
+    // framePolicy first: its headers go on every answer, the API, relays and
+    // proxied signer included.
+    plugins: [framePolicy(), nodePolyfills({
         include: ["buffer", "crypto", "stream", "util", "events", "process"],
         // With globals on, the plugin rewrites imports in the linked ../off-chain
         // package's files to its shims, which then resolve from
@@ -201,9 +199,6 @@ export default defineConfig(({ command, mode, isPreview }) => {
     server: {
       port: Number(process.env.FRONTEND_PORT ?? 5173),
       host: "127.0.0.1",
-      // No other page may frame the console: framed, a click could be steered
-      // onto an owner action (freeze, co-sign) that the signer then signs.
-      headers: FRAME_HEADERS,
       // The hosted demo is also reached through an HTTPS name in front of it
       // (tailscale serve), which the dev server refuses unless it is named.
       ...(relay && process.env.CONSOLE_PUBLIC_HOST ? { allowedHosts: [process.env.CONSOLE_PUBLIC_HOST.trim()] } : {}),
@@ -261,7 +256,6 @@ export default defineConfig(({ command, mode, isPreview }) => {
             }),
       },
     },
-    preview: { headers: FRAME_HEADERS },
     build: { target: "es2022" },
     optimizeDeps: { esbuildOptions: { target: "es2022" } },
   };

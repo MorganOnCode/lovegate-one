@@ -29,7 +29,9 @@ const MAX_SUBMIT_BYTES = 64 * 1024;
 const INERT_HEADERS = {
   "content-type": "application/json; charset=utf-8",
   "x-content-type-options": "nosniff",
-  "content-security-policy": "default-src 'none'; sandbox",
+  // frame-ancestors too: this policy replaces the console's own on these answers.
+  "content-security-policy": "default-src 'none'; sandbox; frame-ancestors 'none'",
+  "x-frame-options": "DENY",
 };
 
 const PROVIDER_KEYS = ["DEMETER_API_KEY", "BLOCKFROST_PROJECT_ID", "BLOCKFROST_URL", "BLOCKFROST_NETWORK", "KOIOS_API_KEY"] as const;

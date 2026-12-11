@@ -366,12 +366,14 @@ relayed for this network:
   then a refill above the co-sign amount for the owner. It pauses purchases
   while the fleet is frozen (the freeze blocks vault withdrawals; the float is
   the agent's own wallet) and while one of its refills waits for the owner.
-  It keeps 4 ADA in its float for the next refill's own fee: below that plus
-  a call's price it refills the float back to its 8 ADA target instead of
-  paying, so an unanswered request that expires never leaves it unable to
-  build a refill. That refill goes through on the agent's key when the
-  refill plus its protocol fee is within the co-sign amount, and otherwise
-  waits for the owner like any other.
+  It keeps 4 ADA in its float for the next refill's own fee. It buys a call
+  only from 6 ADA or more: the 1 ADA price, up to 1 ADA of the call's network
+  fee (preprod's limit for a transaction without scripts is about 0.88 ADA),
+  and the 4 ADA reserve. Below that it refills instead of paying, back to its
+  8 ADA target and never by less than 6 ADA, so an unanswered request that
+  expires never leaves it unable to build a refill. That refill goes through
+  on the agent's key when the refill plus its protocol fee is within the
+  co-sign amount, and otherwise waits for the owner like any other.
 - In this mode the console shows the demo page (`frontend/src/demo.ts`)
   instead of the operator console: three numbered steps (fund the vault,
   watch the agent spend, approve a bigger refill), the live agent's money
@@ -383,9 +385,9 @@ relayed for this network:
   would connect. To serve it under an HTTPS name in front of the dev server
   (for example with `tailscale serve`), set `CONSOLE_PUBLIC_HOST` to that name
   and add its origin to `OWNER_SIGNER_ORIGINS`. The console's server
-  forbids other pages to frame it (`X-Frame-Options: DENY` and
-  `frame-ancestors 'none'`), so no page can steer a click onto an owner
-  action. The
+  forbids other pages to frame any of its answers, its API, relays and the
+  proxied signer included (`X-Frame-Options: DENY` and `frame-ancestors
+  'none'`), so no page can steer a click onto an owner action. The
   [demo walkthrough](docs/demo-walkthrough.md#the-hosted-demo-console) says
   what each step shows. `OWNER_DEPOSIT_VAULT` names the one vault "Add 50
   test ADA" funds, the live agent's; unset, the signer adds to none. A

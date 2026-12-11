@@ -35,6 +35,8 @@ export type LiveEvent = {
   fee?: number;
 };
 
+export type TxTrack = { kind: "payment" | "refill"; stage: number; hash?: string; since: number; reached: number[] };
+
 export type LiveStatus = {
   vault: string | null;
   roundSeconds: number | null;
@@ -48,7 +50,13 @@ export type LiveStatus = {
    * chain), its hash once signed, and when it reached each stage, so a reader
    * polling less often than the stages pass still sees every one.
    */
-  payment: { kind: "payment" | "refill"; stage: number; hash?: string; since: number; reached: number[] } | null;
+  payment: TxTrack | null;
+  /**
+   * A refill that landed on the way to the payment now under way, kept until
+   * the round ends, so a reader polling less often than both still draws the
+   * refill's last stage before the payment's.
+   */
+  earlier: TxTrack | null;
   last: { at: number; text: string; hash?: string } | null;
   /** The request it waits on, while it waits. */
   waitingFor: string | null;
@@ -79,6 +87,7 @@ export function liveStatus(lines: string[], now: number): LiveStatus {
     state: "between",
     doing: "Starting up",
     payment: null,
+    earlier: null,
     last: null,
     waitingFor: null,
     lastLineAt: null,
@@ -101,6 +110,7 @@ export function liveStatus(lines: string[], now: number): LiveStatus {
   // reached[k] is when PAYMENT_STAGES[k] began; stage 4 means on chain.
   const reach = (stage: number, at: number, hash?: string, kind: "payment" | "refill" = "payment") => {
     const same = s.payment?.kind === kind;
+    if (!same && kind === "payment" && s.payment?.kind === "refill" && s.payment.stage >= 4) s.earlier = s.payment;
     const reached = same ? [...s.payment!.reached] : kind === "payment" && payBuiltAt !== null ? [payBuiltAt] : [];
     for (let k = reached.length; k <= Math.min(stage, 3); k++) reached.push(at);
     s.payment = { kind, stage, hash: hash ?? (same ? s.payment?.hash : undefined), since: at, reached };
@@ -130,6 +140,7 @@ export function liveStatus(lines: string[], now: number): LiveStatus {
       s.figures = { at, budgetLeft: Number(x[2]), wallet: Number(x[3]), vault: Number(x[4]), frozen: Boolean(x[5]) };
       // A new round ends whatever the last one left in progress.
       s.payment = null;
+      s.earlier = null;
       s.waitingFor = null;
       s.state = x[5] ? "frozen" : "between";
       s.doing = x[5] ? "Paused: all agents are frozen" : "Starting its round";
@@ -140,10 +151,12 @@ export function liveStatus(lines: string[], now: number): LiveStatus {
       s.payment = null;
       payBuiltAt = at;
       refillAlone = false;
+      s.earlier = null;
       reach(0, at);
     } else if ((x = new RegExp(`^building a refill of ${NUM} ADA from the vault(?:: .*)?$`).exec(text))) {
       refillAlone = true;
       payBuiltAt = null;
+      s.earlier = null;
       s.state = "refilling";
       s.doing = `Building a refill of ${Number(x[1])} ADA from the vault`;
       s.payment = null;

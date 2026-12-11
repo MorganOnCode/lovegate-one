@@ -81,6 +81,24 @@ describe("the live agent's status, read from its log", () => {
     expect(landed.events.at(-1)).toMatchObject({ kind: "refill", hash: REFILL, amount: 8 });
   });
 
+  // A refill that lands on the way to a payment keeps its finished track
+  // beside the payment's, so a page that polled once still shows the refill
+  // reach On chain before the payment starts.
+  it("keeps a refill that landed on the way to a payment until the round ends", () => {
+    const lines = [
+      ...start,
+      "2026-12-11T10:14:00Z building a 1.00 ADA payment for a call",
+      `2026-12-11T10:14:03Z refilling the float with 6.60 ADA from the vault, fee 1.14 ADA: ${REFILL}`,
+      `2026-12-11T10:15:01Z refilled the float from the vault: ${REFILL}`,
+      `2026-12-11T10:15:03Z signed the payment: ${PAY}`,
+    ];
+    const s = liveStatus(lines, T("2026-12-11T10:15:04Z"));
+    expect(s.earlier).toMatchObject({ kind: "refill", stage: 4, hash: REFILL });
+    expect(s.payment).toMatchObject({ kind: "payment", stage: 1, hash: PAY, reached: [T("2026-12-11T10:14:00Z"), T("2026-12-11T10:15:03Z")] });
+    const next = liveStatus([...lines, "2026-12-11T10:16:00Z round 32: budget left 19.86 ADA, float 16.74 ADA, in the vault 267.59 ADA"], T("2026-12-11T10:16:01Z"));
+    expect(next.earlier).toBeNull();
+  });
+
   it("dates a stage the log skipped with the stage after it, so the track still passes through it", () => {
     // Logs written before the signed line existed go from building to submitted.
     const s = liveStatus(

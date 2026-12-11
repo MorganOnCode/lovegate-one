@@ -436,6 +436,15 @@ async function followJob(job: PageJob): Promise<void> {
     settled(job.kind, job.path);
     S.receipts[job.place] = { ok: true, text: DONE_TEXT[job.kind] ?? "Done", hashes, at: Date.now() };
     ownerLanded(done, hashes);
+  } else if (chainDone(job.kind, hashes)) {
+    // Every transaction the action needed is on chain; only the server's own
+    // bookkeeping after it failed. Nothing is left to sign, so owner actions
+    // come back, but the receipt says what failed instead of claiming success.
+    remember(null);
+    S.unresolved = null;
+    settled(job.kind, job.path);
+    S.receipts[job.place] = { ok: false, text: `${DONE_TEXT[job.kind] ?? "Done"}: on chain, but the server's own records were not all updated afterwards`, hashes, at: Date.now() };
+    ownerLanded(done, hashes);
   } else if (failure.startsWith("refused before signing")) {
     remember(null);
     S.unresolved = null;
@@ -525,7 +534,7 @@ function lockUnknown(what: string, missing: boolean, retry: () => void, failure 
  * are its proposal, before the wait, and its change, after it. A partial job
  * so names the transaction to check on chain before acting again.
  */
-function txHashes(log: string[], kind: string): { label: string; hash: string }[] {
+function txHashes(log: string[], kind: string): { label: string; hash: string; onChain: boolean }[] {
   const twoStep = kind === "freeze" || kind === "unfreeze";
   const txs = new Map<string, { status: "signed" | "sent" | "confirmed"; what: string }>();
   let waited = false;
@@ -541,10 +550,16 @@ function txHashes(log: string[], kind: string): { label: string; hash: string }[
     txs.set(hash, { status, what: txs.get(hash)?.what ?? what });
   }
   return [...txs].map(([hash, t]) => {
-    const state = t.status === "confirmed" ? "" : t.status === "signed" ? "signed; submission unverified" : "sent, not confirmed";
+    const state = t.status === "confirmed" ? "on chain" : t.status === "signed" ? "signed; submission unverified" : "sent, not confirmed";
     const label = [t.what, state].filter(Boolean).join(", ");
-    return { label: label.charAt(0).toUpperCase() + label.slice(1), hash };
+    return { label: label.charAt(0).toUpperCase() + label.slice(1), hash, onChain: t.status === "confirmed" };
   });
+}
+
+/** Whether every transaction an action needs is on chain: a freeze's change, or the one transaction of any other. */
+function chainDone(kind: string, hashes: { label: string; onChain: boolean }[]): boolean {
+  if (kind === "freeze" || kind === "unfreeze") return hashes.some((x) => x.onChain && x.label.startsWith("Change"));
+  return hashes.length > 0 && hashes.every((x) => x.onChain);
 }
 
 /** A finished owner action's money, drawn moving once. */
@@ -608,6 +623,19 @@ async function trackSettled(job: Job & { kind: string }): Promise<void> {
   // The last stage stays on screen for one step before the receipt replaces it.
   draw();
   await new Promise((r) => setTimeout(r, STEP_MS * 2));
+}
+
+/**
+ * Of transactions drawn one after another, the first whose stages are not all
+ * drawn yet, or whose last stage was drawn less than a step ago; else the last.
+ */
+function nextTrack<T extends { key: string; target: number }>(tracks: T[]): T | undefined {
+  return (
+    tracks.find((x) => {
+      const shown = shownStage.get(x.key);
+      return !shown || shown.i < x.target || performance.now() - shown.at < STEP_MS;
+    }) ?? tracks.at(-1)
+  );
 }
 
 // A step is taken by time, not by redraw: several redraws close together
@@ -953,13 +981,7 @@ function jobBox(text: string, j: Job & { kind: string }): HTMLElement {
   const i = smooth(t.main.key, t.main.target);
   const parts: (Node | string)[] = [h("div", { class: "jobline" }, text), trackEl(t.main.labels, i, i < t.main.labels.length)];
   if (t.sub) parts.push(h("div", { class: "mono muted", style: "margin-top:4px" }, t.sub));
-  // The first transaction whose stages are not all drawn yet, or whose last
-  // stage was drawn less than a step ago, else the last one.
-  const tx =
-    t.txs.find((x) => {
-      const shown = shownStage.get(x.key);
-      return !shown || shown.i < x.target || performance.now() - shown.at < STEP_MS;
-    }) ?? t.txs.at(-1);
+  const tx = nextTrack(t.txs);
   if (tx) {
     const k = smooth(tx.key, tx.target);
     parts.push(h("div", { class: "mono muted", style: "margin-top:8px" }, `${tx.name} transaction`), trackEl(tx.labels, k, k < tx.labels.length));
@@ -1104,10 +1126,11 @@ function draw(): void {
   const nowText =
     st === "idle" ? "Nothing: no agent loop runs on this server" : st === "closed" ? "Nothing: its vault is closed" : st === "frozen" ? "Paused: all agents are frozen" : (live?.doing ?? "");
   $("#now-what").textContent = nowText;
-  const pay = live?.payment;
+  // A refill that landed on the way to this payment is drawn to its end first.
+  const pay = nextTrack([live?.earlier, live?.payment].flatMap((x) => (x ? [{ ...x, key: `${x.kind}-${x.reached[0]}`, target: x.stage }] : [])));
   if (pay && (st === "paying" || st === "refilling" || (pay.stage >= 4 && st === "between"))) {
     // Stages passed between two polls are still drawn, one step at a time.
-    const shownAt = smooth(`${pay.kind}-${pay.reached[0]}`, pay.stage);
+    const shownAt = smooth(pay.key, pay.stage);
     $("#now-track").replaceChildren(
       trackEl(TX_STAGES, shownAt, shownAt < 4),
       ...(pay.hash ? [h("div", { class: "mono muted", style: "margin-top:4px" }, `${pay.kind === "refill" ? "Refill" : "Payment"} ${shortHash(pay.hash)} · ${shownAt >= 4 ? "on chain" : shownAt >= 2 ? "sent, waiting for the chain" : shownAt >= 1 ? "signed by the agent" : "being built"}`)] : []),
