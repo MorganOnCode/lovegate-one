@@ -50,6 +50,35 @@ export const MESH_PACKAGES = ["@meshsdk/core", "@meshsdk/core-cst", "@meshsdk/co
 
 const KOIOS_REQUEST_HEADERS = new Set(["accept", "accept-encoding", "content-length", "content-type", "host"]);
 
+/**
+ * The /koios relay's handling of each request and answer. A request carries
+ * only the allowed headers, with Koios's key when one is set. The hosted demo
+ * (`relay`) answers with Koios's body inertly, as the Blockfrost relay does,
+ * and so with none of Koios's headers: it asks Koios for an uncompressed
+ * answer, since compressed bytes would reach the page without the
+ * Content-Encoding that names them. The local console passes the answer on
+ * whole, its encoding header included.
+ */
+export function koiosProxyHooks(relay: boolean, koiosKey: string | undefined): NonNullable<ProxyOptions["configure"]> {
+  return (proxy) => {
+    proxy.on("proxyReq", (req) => {
+      for (const name of req.getHeaderNames()) if (!KOIOS_REQUEST_HEADERS.has(name)) req.removeHeader(name);
+      if (relay) req.setHeader("accept-encoding", "identity");
+      if (koiosKey) req.setHeader("authorization", `Bearer ${koiosKey}`);
+    });
+    proxy.on("proxyRes", (upstream, _req, res) => {
+      delete upstream.headers["set-cookie"];
+      if (!relay) return;
+      const chunks: Buffer[] = [];
+      upstream.on("data", (c: Buffer) => chunks.push(c));
+      upstream.on("end", () => {
+        const retryAfter = upstream.headers["retry-after"];
+        answerInertly(res, upstream.statusCode ?? 502, Buffer.concat(chunks), Array.isArray(retryAfter) ? retryAfter[0] : retryAfter);
+      });
+    });
+  };
+}
+
 export function localFiles(network: Network, hosted: boolean): Plugin {
   // The CLI queues refills per deployment; ids are transaction hashes only.
   const pendingDir = resolve(dataRoot, "off-chain", "pending", network);
@@ -232,25 +261,7 @@ export default defineConfig(({ command, mode, isPreview }) => {
                 changeOrigin: true,
                 selfHandleResponse: relay,
                 rewrite: (path: string) => path.replace(/^\/koios/, ""),
-                configure: (proxy) => {
-                  proxy.on("proxyReq", (req) => {
-                    for (const name of req.getHeaderNames()) if (!KOIOS_REQUEST_HEADERS.has(name)) req.removeHeader(name);
-                    if (koiosKey) req.setHeader("authorization", `Bearer ${koiosKey}`);
-                    // The hosted relay passes the body on as it came, with no
-                    // Content-Encoding of its own: ask Koios for it uncompressed.
-                    if (relay) req.setHeader("accept-encoding", "identity");
-                  });
-                  proxy.on("proxyRes", (upstream, _req, res) => {
-                    delete upstream.headers["set-cookie"];
-                    if (!relay) return;
-                    const chunks: Buffer[] = [];
-                    upstream.on("data", (c: Buffer) => chunks.push(c));
-                    upstream.on("end", () => {
-                      const retryAfter = upstream.headers["retry-after"];
-                      answerInertly(res, upstream.statusCode ?? 502, Buffer.concat(chunks), Array.isArray(retryAfter) ? retryAfter[0] : retryAfter);
-                    });
-                  });
-                },
+                configure: koiosProxyHooks(relay, koiosKey),
               },
             }),
       },
