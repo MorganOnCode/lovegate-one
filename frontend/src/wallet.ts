@@ -39,3 +39,21 @@ export async function signAndSubmitPartial(
   const witnessSet = await wallet.api.signTx(partialTx, true);
   return submit(await addWitnesses(partialTx, witnessSet));
 }
+
+/**
+ * After the wallet submitted a co-signed refill: its queue entry tells the
+ * agent the refill still waits, so, as the CLI's co-sign does, it is removed
+ * only once the float and the vault both show the refill (`ready`). Until
+ * then it stays, and the agent retires it once the chain settles it.
+ */
+export async function settleWalletCosign(hash: string, ready: () => Promise<void>, remove: () => Promise<unknown>, say: (text: string) => void): Promise<void> {
+  const short = `${hash.slice(0, 8)}…${hash.slice(-6)}`;
+  say(`Submitted ${short}; it leaves the queue once the float and the vault show it…`);
+  try {
+    await ready();
+  } catch {
+    return say(`Submitted ${short}, not yet readable at the float and the vault, so it stays in the queue. Do not co-sign it again; the agent retires it once the chain settles it.`);
+  }
+  await remove();
+  say(`Co-signed refill ${short} landed and left the queue.`);
+}

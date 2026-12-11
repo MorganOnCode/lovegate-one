@@ -37,9 +37,10 @@ import {
   type VaultHistory,
   vaultHistory,
   verifyPending,
+  waitForRefill,
 } from "agentic-defi-off-chain";
 
-import { connectWallet, type ConnectedWallet, installedWallets, signAndSubmitPartial } from "./wallet";
+import { connectWallet, type ConnectedWallet, installedWallets, settleWalletCosign, signAndSubmitPartial } from "./wallet";
 
 // The treasury console: what each agent may still spend and what it could lose,
 // the fleet freeze switch, refills waiting for the owner's co-sign, and the
@@ -687,7 +688,8 @@ function pendingRow(d: DeploymentRecord, file: string, p: PendingCosign, now: nu
     if (!v) return;
     try {
       // Sign only what the request says: the transaction itself is checked.
-      const problems = await verifyPending(new Vault(input, v, contextOf(d)), p, await chainTime(provider));
+      const vault = new Vault(input, v, contextOf(d));
+      const problems = await verifyPending(vault, p, await chainTime(provider));
       // The request picked is the queue file; it must name the transaction signed.
       if (file !== p.id || p.id !== p.txHash) problems.push("the request's file does not name its transaction");
       if (problems.length > 0) return say(`Not signed: ${problems.join("; ")}`);
@@ -698,8 +700,8 @@ function pendingRow(d: DeploymentRecord, file: string, p: PendingCosign, now: nu
       }
       if (!wallet) return say("Connect the owner's wallet first.");
       const hash = await signAndSubmitPartial(wallet, p.partialTx, (tx) => provider.submitTx(tx));
-      await fetch(`/api/pending/${file}`, { method: "DELETE" });
-      say(`Submitted ${short(hash)}.`);
+      button.setAttribute("disabled", "");
+      await settleWalletCosign(hash, () => waitForRefill(provider, hash, vault), () => fetch(`/api/pending/${file}`, { method: "DELETE" }), say);
     } catch (err) {
       say(`Failed: ${failureText(err)}`);
     }
