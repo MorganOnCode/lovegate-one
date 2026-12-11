@@ -68,7 +68,21 @@ describe("the live demo's network gate", () => {
 
   it("stops a Blockfrost-compatible API labelled preprod that serves preview", async () => {
     await expect(requirePublicPreprod(connect(demeter), "The signer", answering(previewGenesis))).rejects.toThrow(
-      "the API at BLOCKFROST_URL serves network magic 2, not preprod",
+      "the API at BLOCKFROST_URL serves network magic 2 started at 1666656000, not preprod",
+    );
+  });
+
+  // Each genesis field is checked on its own: a chain that shares one of them
+  // with preprod is still another chain.
+  it("stops an API whose network magic is preprod's but whose chain started at another time", async () => {
+    await expect(
+      requirePublicPreprod(connect(demeter), "The signer", answering({ ...preprodGenesis, system_start: 1666656000 })),
+    ).rejects.toThrow("the API at BLOCKFROST_URL serves network magic 1 started at 1666656000, not preprod");
+  });
+
+  it("stops an API that started when preprod did but carries another network magic", async () => {
+    await expect(requirePublicPreprod(connect(demeter), "The signer", answering({ ...preprodGenesis, network_magic: 42 }))).rejects.toThrow(
+      "the API at BLOCKFROST_URL serves network magic 42 started at 1654041600, not preprod",
     );
   });
 
