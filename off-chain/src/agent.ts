@@ -466,6 +466,25 @@ export async function verifyPending(vault: Vault, pending: PendingCosign, now: n
 }
 
 /**
+ * After the owner's co-sign of queued request `request` went to the submitter,
+ * which answered `answered`: the queue entry, the agent's sign that the refill
+ * still waits, goes only once the chain shows the request's own transaction
+ * where the agent's next spend reads (`ready`). That transaction is what was
+ * checked and signed, so a submitter naming another one retires nothing by it.
+ */
+export async function retireCosigned(
+  request: string,
+  answered: string,
+  ready: (txHash: string) => Promise<void>,
+  remove: () => void,
+  say: (line: string) => void,
+): Promise<void> {
+  if (answered !== request) say(`the submitter answered ${answered}, not the signed request ${request}; waiting for ${request} itself`);
+  await ready(request);
+  remove();
+}
+
+/**
  * The owner's side of a pending refill: check it against the transaction
  * (see `verifyPending`), then add the owner's signature and submit. Works with
  * any wallet whose `signTx(tx, partial)` returns the full transaction (Mesh's

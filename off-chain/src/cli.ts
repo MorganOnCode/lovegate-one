@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 
 import { type BuiltTx, type MeshWallet, type NetworkInput, output, ScriptEvaluationError, type ScriptFailure, TxBuilder } from "@meshsdk/core";
 
-import { AgentClient, cosignAndSubmit, floatHoldings, type PendingCosign } from "./agent.js";
+import { AgentClient, cosignAndSubmit, floatHoldings, type PendingCosign, retireCosigned } from "./agent.js";
 import { hasBundledBlueprint } from "./blueprint.js";
 import { Drip, dripSummary, releasable } from "./drip.js";
 import { trailFileName, trailFiles, vaultHistory } from "./history.js";
@@ -500,13 +500,10 @@ const commands: Record<string, (c: Ctx, args: string[]) => Promise<void>> = {
     const path = pendingPath(d, id ?? "");
     const p = JSON.parse(readFileSync(path, "utf-8")) as PendingCosign;
     const vault = vaultOf(c, d, p.vault);
-    const hash = await cosignAndSubmit(await ownerWallet(c), vault, p, id!);
-    // The queue entry is the agent's sign that the refill still waits; it goes
-    // only once the refill is readable where the agent's next spend reads.
-    await waitForRefill(c.provider, hash, vault);
+    const answered = await cosignAndSubmit(await ownerWallet(c), vault, p, id!);
     // The live agent removes a request it sees landed after its expiry.
-    rmSync(path, { force: true });
-    logTx(d, `owner co-signed refill ${p.id}`, hash);
+    await retireCosigned(id!, answered, (h) => waitForRefill(c.provider, h, vault), () => rmSync(path, { force: true }), console.log);
+    logTx(d, `owner co-signed refill ${p.id}`, id!);
   },
 
   async freeze(c) {
