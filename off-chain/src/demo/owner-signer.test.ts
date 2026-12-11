@@ -12,6 +12,8 @@ import { createOwnerSigner, type Unreconciled, type VaultInfo } from "./owner-si
 const ORIGIN = "http://100.116.155.128:5180";
 const ID = "86d47b7932894a3ea6a242368f4df82c4e0bb629616fccc96e63a98dec564374";
 const HASH = "0b15b95efadb18b6ed835f11483d0e7e30ce05684b4670274f0699a246da1d0c";
+// A disposable marker standing in for what a raw error can carry (a file's text, a URL).
+const MARKER = "disposable-marker-91c2";
 const VAULTS: VaultInfo[] = [
   { name: "agent-1", ada: true },
   { name: "agent-3", ada: true },
@@ -72,7 +74,7 @@ async function start(
     recorded: (h) => recorded.has(h),
     unreconciled: {
       get: () => {
-        if (opts.unreadable) throw new SyntaxError("Unexpected end of JSON input");
+        if (opts.unreadable) throw new SyntaxError(`Unexpected token in JSON at position 3: ${MARKER}`);
         return kept;
       },
       set: (u) => {
@@ -274,6 +276,19 @@ describe("the owner signer", () => {
     expect((await s.post(`/owner/decline/${ID}`)).status).toBe(503);
     expect((await s.post("/owner/freeze")).status).toBe(202);
     expect(s.runs).toEqual([["freeze"]]);
+  });
+
+  it("logs a failure as its kind, never its own words", async () => {
+    const s = await start({ unreadable: true });
+    const errors: string[] = [];
+    const error = console.error;
+    console.error = (...args: unknown[]) => void errors.push(args.map(String).join(" "));
+    try {
+      await s.info();
+    } finally {
+      console.error = error;
+    }
+    expect(errors).toEqual(["reading the kept owner step: SyntaxError"]);
   });
 
   it("holds the record's old limits as unknown after a confirmed change the record missed, until the record lists it", async () => {
