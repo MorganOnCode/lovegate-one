@@ -1,6 +1,6 @@
 import { rmSync } from "node:fs";
 
-import { ScriptEvaluationError } from "@meshsdk/core";
+import { ScriptEvaluationError, type ScriptFailure } from "@meshsdk/core";
 
 import { AgentClient } from "../agent.js";
 import { contextOf } from "../deployment.js";
@@ -62,17 +62,29 @@ const network = await resolveNetwork(env, provider);
 const record = deploymentName(env);
 const wallet = await walletFromMnemonic(provider, env.networkId, mnemonic);
 const ADA = 1_000_000n;
+// The price this demo agrees to pay per call; an invoice for any other amount is not paid.
+const CALL_PRICE = ADA;
 const ada = (q: bigint) => `${(Number(q) / 1e6).toFixed(2)} ADA`;
 const log = (text: string) => console.log(`${new Date().toISOString().slice(0, 19)}Z ${text}`);
+
+/**
+ * The scripts that ran and failed, as the CLI's `try` reads them: an
+ * evaluation error with no script failures (a malformed or missing evaluator
+ * result) means no rule was checked.
+ */
+function scriptFailures(err: unknown): ScriptFailure[] {
+  const e = err as { code?: string; details?: { failures?: ScriptFailure[] } };
+  return ScriptEvaluationError.is(err) ? err.failures : e.code === "EVALUATION_FAILED" ? (e.details?.failures ?? []) : [];
+}
 
 /** A failure in fixed words for the panel; its own text goes to standard error. */
 function failure(err: unknown): string {
   console.error(err);
   const e = err as Error & { code?: string };
-  if (ScriptEvaluationError.is(err) || e.code === "EVALUATION_FAILED") return "refused by the vault's on-chain rules";
+  if (scriptFailures(err).length > 0) return "refused by the vault's on-chain rules";
   if (/budget left/.test(e.message ?? "")) return "refused: over the budget left this period";
   if (/closed or not created/.test(e.message ?? "")) return "the vault is closed";
-  return "failed (not a rule refusal); the details are in the service journal";
+  return "failed before any rule was checked; the details are in the service journal";
 }
 
 /**
@@ -110,6 +122,9 @@ async function buyOne(agent: AgentClient): Promise<void> {
   if (invoice.payTo !== seller || (invoice.unit ?? "lovelace") !== "lovelace" || invoice.network !== env.network) {
     return log("the seller's invoice names another address, asset or network; not paying");
   }
+  if (!/^\d{1,15}$/.test(invoice.price) || BigInt(invoice.price) !== CALL_PRICE) {
+    return log(`the seller asks for a price other than ${ada(CALL_PRICE)}; not paying`);
+  }
   const payment = await agent.pay(seller, BigInt(invoice.price), (h) => waitForRefill(provider, h, agent.vault));
   if (payment.status === "needs-cosign") return log(`the float's refill needs the owner: queued ${payment.pending.id}`);
   if (payment.refill?.status === "submitted") log(`refilled the float from the vault: ${payment.refill.txHash}`);
@@ -132,7 +147,8 @@ async function probeFrozenVault(agent: AgentClient): Promise<void> {
     await agent.vault.spend(wallet, ADA);
     log("fleet frozen, yet the vault would accept a 1 ADA withdrawal (not submitted)");
   } catch (err) {
-    log(`fleet frozen: a 1 ADA withdrawal from the vault is ${failure(err)}; purchases paused`);
+    const refused = scriptFailures(err).length > 0;
+    log(`fleet frozen: purchases paused; a 1 ADA withdrawal from the vault ${refused ? "is refused by its on-chain rules" : `could not be checked (${failure(err)})`}`);
   }
 }
 
