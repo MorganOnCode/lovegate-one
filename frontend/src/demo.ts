@@ -1095,6 +1095,7 @@ function draw(): void {
   $("#banner").hidden = !p;
   // A request whose approval the signer already started waits for the chain, not for you.
   const approving = p && S.cosignUnsettled?.hash === p.file ? S.cosignUnsettled : null;
+  $("#banner").classList.toggle("calm", Boolean(approving));
   if (p) {
     const amt = toAda(BigInt(p.request.amount));
     const out = amt + toAda(BigInt(p.request.fee));
@@ -1126,7 +1127,7 @@ function draw(): void {
       b.disabled = fundOff;
       if (fundWhy) b.title = fundWhy;
       const note = (text: string) => h("p", { class: "muted", style: "font-size:var(--t-xs);width:100%" }, text);
-      const why = p && !off ? note("Paused while a request waits: adding funds now would void it.") : !off && ownerHeld() ? note(ownerHeld()) : "";
+      const why = approving && !off ? note(ownerHeld()) : p && !off ? note("Paused while a request waits: adding funds now would void it.") : !off && ownerHeld() ? note(ownerHeld()) : "";
       return [b, why, receiptEl("s1")];
     });
   }
@@ -1137,7 +1138,9 @@ function draw(): void {
     ? "Cannot read the agent's log right now"
     : st === "frozen"
       ? "Paused: all agents frozen"
-      : st === "waiting" || p
+      : approving
+        ? "Paused until your approval settles"
+        : st === "waiting" || p
         ? "Paused until you answer"
         : st === "held"
           ? (live?.doing ?? "Holding")
@@ -1149,7 +1152,9 @@ function draw(): void {
   $("#s2-sub").textContent =
     st === "frozen"
       ? "Unfreeze in Emergency stop to resume."
-      : st === "waiting" || p
+      : approving
+        ? "It spends nothing until the chain settles your approval. Nothing waits for you."
+        : st === "waiting" || p
         ? "It spends nothing while a request waits."
         : st === "confirming"
           ? "It spends nothing until its last transaction is settled on chain. Nothing waits for you."
@@ -1714,11 +1719,11 @@ async function decline(id: string): Promise<void> {
   } else if (answered) {
     S.receipts.s3 = { ok: false, text: `Not declined: ${answered.error ?? `status ${answered.status}`}.`, at: Date.now() };
   } else if (still === true) {
-    S.receipts.s3 = { ok: false, text: "Not declined: the server did not answer, and the request is still waiting.", at: Date.now() };
+    S.receipts.s3 = { ok: false, text: "Not declined: the server did not confirm a decline, and the request is still waiting.", at: Date.now() };
   } else {
     S.receipts.s3 = {
       ok: false,
-      text: `Unknown: the server did not answer, and the request ${still === false ? "no longer waits" : "could not be read again"}; it may have been declined`,
+      text: `Unknown: the server did not confirm a decline, and the request ${still === false ? "no longer waits" : "could not be read again"}; it may have been declined`,
       at: Date.now(),
     };
   }

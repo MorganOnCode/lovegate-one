@@ -73,6 +73,9 @@ form.limits input { width: 7em; font: inherit; padding: 6px 8px; border: 1px sol
 .banner .ico { flex: none; width: 24px; height: 24px; border-radius: 50%; background: var(--warn); color: var(--surface); display: grid; place-items: center; font-weight: 700; font-size: 14px; }
 .banner p { flex: 1; font-size: var(--t-md); }
 .banner .count { font-weight: 600; white-space: nowrap; color: var(--warn); }
+.banner.calm { border-color: var(--line); background: var(--surface); }
+.banner.calm .ico { background: var(--muted); }
+.banner.calm .count { color: var(--muted); }
 
 /* Card */
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r3); box-shadow: var(--shadow); }
