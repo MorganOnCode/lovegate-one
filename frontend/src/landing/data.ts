@@ -37,7 +37,8 @@ export const AGENT3 = {
   cosignAbove: 8,
   expires: "18 Dec 2026",
   lossLimit: "4,896.22",
-  roundEvery: "30 seconds",
+  // The recorded runs: the live agent then ran a round every 120 s (its status reads roundSeconds 120).
+  roundEvery: "2 minutes",
   lastAction: "paid the seller 1 ADA · 11:13 UTC",
 };
 
