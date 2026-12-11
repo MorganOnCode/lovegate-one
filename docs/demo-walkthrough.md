@@ -94,8 +94,7 @@ owner actions. The hosted live demo runs a different page from the same
 owner key (see "Private hosted demo mode" in the [README](../README.md)).
 It needs no wallet, and anyone who can open it acts as the owner, so it is
 served on a private network only. It is a one-page homepage: the idea,
-with the marks of AI agents a vault can serve circling behind the headline
-(still when the browser asks for reduced motion), a live money-flow figure with the live agent's maximum loss, the problem it
+a live money-flow figure with the live agent's maximum loss, the problem it
 answers, then the live console, which tells the demo in three numbered
 steps:
 

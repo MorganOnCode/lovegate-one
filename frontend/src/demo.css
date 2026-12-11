@@ -101,47 +101,7 @@ header.site { background: var(--surface); border-bottom: 1px solid var(--line); 
 .entry { font-size: 10.5px; color: var(--muted); border: 1px solid var(--line); border-radius: var(--r1); padding: 1px 8px; text-align: center; }
 
 /* Hero */
-.hero { position: relative; isolation: isolate; text-align: center; padding: 60px 0 36px; display: flex; flex-direction: column; align-items: center; }
-.hero > :not(.orbit) { position: relative; z-index: 1; }
-
-/* Hero orbit: the agents a vault serves, circling behind the headline. Rings
-   are tilted by squashing their plane; each mark undoes the squash and the
-   turn so it stays upright. The clear zone fades marks out under the text. */
-.orbit { position: absolute; inset: 0 calc(-1 * var(--s6)); z-index: 0; pointer-events: none; overflow: clip;
-  --mark: var(--fg-2); --cx: 50%; --cy: 189px;
-  -webkit-mask-image: radial-gradient(ellipse 390px 140px at var(--cx) var(--cy), transparent 68%, #000 100%), linear-gradient(transparent, #000 22px, #000 calc(100% - 22px), transparent);
-  -webkit-mask-composite: source-in;
-  mask-image: radial-gradient(ellipse 390px 140px at var(--cx) var(--cy), transparent 68%, #000 100%), linear-gradient(transparent, #000 22px, #000 calc(100% - 22px), transparent);
-  mask-composite: intersect; }
-.orbit .ring { position: absolute; left: var(--cx); top: var(--cy); transform: rotate(var(--node)) scaleY(var(--sy)); }
-.orbit .ring::before { content: ""; position: absolute; left: calc(-1 * var(--r)); top: calc(-1 * var(--r)); width: calc(2 * var(--r)); height: calc(2 * var(--r)); border: 1.5px solid var(--line); border-radius: 50%; }
-.orbit .r1 { --r: 580px; --sy: .38; --node: -5deg; }
-.orbit .r2 { --r: 540px; --sy: .42; --node: 7deg; }
-.orbit .spin { animation: orbit-turn var(--period) linear infinite; will-change: transform; }
-.orbit .seat { position: absolute; transform: rotate(var(--a)) translateX(var(--r)); }
-.orbit .upright { transform: rotate(calc(-1 * var(--a))); animation: orbit-upright var(--period) linear infinite; }
-.orbit .flat { transform: scaleY(calc(1 / var(--sy))) rotate(calc(-1 * var(--node))); }
-.orbit .depth { animation: orbit-depth var(--period) linear infinite; }
-.orbit .rev .spin, .orbit .rev .upright, .orbit .rev .depth { animation-direction: reverse; }
-.orbit .mark { display: block; width: 28px; height: 28px; margin: -14px 0 0 -14px; fill: var(--mark); opacity: .55; animation: orbit-blink 6s ease-in-out infinite; }
-@keyframes orbit-turn { to { transform: rotate(360deg); } }
-@keyframes orbit-upright { from { transform: rotate(calc(-1 * var(--a))); } to { transform: rotate(calc(-1 * var(--a) - 360deg)); } }
-/* A quarter turn past a seat's start is the ring's near side (screen bottom), three quarters its far side. */
-@keyframes orbit-depth {
-  0%, 50%, 100% { transform: scale(1); opacity: .8; }
-  25% { transform: scale(1.22); opacity: 1; }
-  75% { transform: scale(.78); opacity: .42; }
-}
-/* A blink, as the crew's lights flicker: a short lift, a dip, and back. */
-@keyframes orbit-blink {
-  0%, 88%, 100% { opacity: .55; }
-  91% { opacity: 1; }
-  94% { opacity: .08; }
-  97% { opacity: .85; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .orbit .spin, .orbit .upright, .orbit .depth, .orbit .mark { animation: none; }
-}
+.hero { text-align: center; padding: 48px 0 8px; display: flex; flex-direction: column; align-items: center; }
 .eyebrow { font-size: 10.5px; font-weight: 600; letter-spacing: .06em; color: var(--fg-2); background: var(--surface-2); border: 1px solid var(--line); border-radius: 999px; padding: 3px 11px; }
 .hero h1 { margin-top: var(--s4); font-size: 46px; line-height: 1.06; font-weight: 800; letter-spacing: -.03em; }
 .hero p { margin-top: 14px; max-width: 640px; font-size: 16px; line-height: 1.45; color: var(--muted); }
@@ -376,7 +336,6 @@ footer.site { margin-top: 44px; border-top: 1px solid var(--line); background: v
 footer hr { border: 0; border-top: 1px solid var(--line); margin: 16px 0; }
 .links { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 10px; font-size: var(--t-sm); }
 .links span { color: var(--faint); }
-
 .fine { margin-top: 14px; font-size: var(--t-2xs); color: var(--muted); line-height: 1.5; }
 
 /* Freeze dialog */
@@ -389,8 +348,6 @@ dialog .row { display: flex; justify-content: flex-end; gap: var(--s2); margin-t
 
 /* Narrower screens */
 @media (max-width: 1120px) {
-  .orbit .r1 { --r: 500px; --sy: .43; }
-  .orbit .r2 { --r: 465px; --sy: .47; }
   .bar { flex-wrap: wrap; row-gap: var(--s2); }
   .nav { order: 3; flex-basis: 100%; justify-content: flex-start; overflow-x: auto; padding-bottom: 2px; }
   .tools { margin-left: auto; }
@@ -421,16 +378,9 @@ dialog .row { display: flex; justify-content: flex-end; gap: var(--s2); margin-t
   .brand .name { font-size: 18px; }
   .tools { gap: var(--s3); width: 100%; justify-content: space-between; flex-wrap: wrap; }
   .cta { flex-direction: row; align-items: center; }
+  .hero { padding-top: 36px; }
   .hero h1 { font-size: 32px; }
   .hero h1 br { display: none; }
-  /* On a phone the text fills the width, so the rings circle in a band above it. */
-  .hero { padding: 96px 0 16px; }
-  .orbit { inset: 0 calc(-1 * var(--s4)) auto; height: 96px; --cy: 46px;
-    -webkit-mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent);
-    mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent); }
-  .orbit .r1 { --r: 152px; --sy: .17; --node: -4deg; }
-  .orbit .r2 { --r: 112px; --sy: .24; --node: 6deg; }
-  .orbit .mark { width: 20px; height: 20px; margin: -10px 0 0 -10px; }
   .hero p { font-size: 15.5px; }
   .eyebrow { font-size: 9.5px; }
   .flowfig.wide { display: none; }
@@ -450,4 +400,3 @@ dialog .row { display: flex; justify-content: flex-end; gap: var(--s2); margin-t
   .strip .sep { display: none; }
   .strip > span { flex-basis: 100%; }
 }
-.fine.marks-credit { margin-top: 6px; }
