@@ -4,6 +4,7 @@ import { createInterface } from "node:readline";
 
 import { createProvider, deploymentName, describeConnection, loadDeployment, loadEnv, pendingPath, providerEnvFile, readPendingQueue, resolveNetwork } from "../node.js";
 import { fleetIdentity, requirePublicPreprod } from "./live-boundary.js";
+import { chainReads } from "./live-round.js";
 import { createOwnerSigner, readUnreconciled, UNRECONCILED_FILE } from "./owner-signer.js";
 
 // Starts the live demo's owner signer (see owner-signer.ts) on 127.0.0.1.
@@ -23,6 +24,7 @@ await requirePublicPreprod(env, "The owner signer");
 const provider = createProvider(env.provider);
 await resolveNetwork(env, provider);
 const connection = describeConnection(env);
+const reads = chainReads(provider);
 const record = deploymentName(env);
 const port = Number(process.env.OWNER_SIGNER_PORT ?? "4403");
 const origins = (process.env.OWNER_SIGNER_ORIGINS ?? "").split(",").map((o) => o.trim()).filter(Boolean);
@@ -54,14 +56,18 @@ const server = createOwnerSigner({
       renameSync(`${UNRECONCILED_FILE}.tmp`, UNRECONCILED_FILE);
     },
   },
-  decline: (id) => {
+  decline: (id, how) => {
     const d = loadDeployment(record);
     if (!d) return false;
     const path = pendingPath(d, id);
     if (!existsSync(path)) return false;
     rmSync(path);
-    console.log(`declined ${id}`);
+    console.log(how === "cleared" ? `cleared ${id}: its co-sign was already on chain` : `declined ${id}`);
     return true;
+  },
+  onChain: async (txHash) => {
+    const shown = await reads.tx(txHash);
+    return shown === null ? "absent" : shown.valid ? "landed" : "failed";
   },
   run: (argv, line) =>
     new Promise((resolve, reject) => {

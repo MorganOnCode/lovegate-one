@@ -31,8 +31,10 @@ async function start(
     stuck?: boolean;
     /** The step a signer that ran before this one kept on disk. */
     kept?: Unreconciled;
-    /** The disk the kept step lives on refuses every write. */
-    readOnly?: boolean;
+    /** The disk the kept step lives on refuses every write, or every write after the first. */
+    readOnly?: boolean | "after-first";
+    /** The kept step's file is there but cannot be read. */
+    unreadable?: boolean;
     /** With hold: the command prints its lines, then runs on until released. */
     stopsAfterLines?: boolean;
   } = {},
@@ -40,6 +42,11 @@ async function start(
   const runs: string[][] = [];
   const queue = new Set(opts.queued ?? []);
   const declined: string[] = [];
+  // What each removal was logged as: declined, or cleared after an on-chain co-sign.
+  const removals: string[] = [];
+  // What the chain shows of each transaction; anything else is absent.
+  const chain = new Map<string, "landed" | "failed">();
+  let writes = 0;
   // The deployment record's transactions, and the signer's kept step.
   const recorded = new Set<string>();
   let kept: Unreconciled | null = opts.kept ?? null;
@@ -54,8 +61,9 @@ async function start(
     vaults: opts.vaults ?? (() => VAULTS),
     depositVault: "agent-3",
     waiting: (vault) => (opts.waitingFor ?? []).includes(vault),
-    decline: (id) => {
+    decline: (id, how) => {
       declined.push(id);
+      removals.push(`${how} ${id}`);
       // A queue folder the signer cannot write in.
       if (opts.stuck) throw new Error("EACCES: permission denied");
       return queue.delete(id);
@@ -63,12 +71,17 @@ async function start(
     queued: (id) => queue.has(id),
     recorded: (h) => recorded.has(h),
     unreconciled: {
-      get: () => kept,
+      get: () => {
+        if (opts.unreadable) throw new SyntaxError("Unexpected end of JSON input");
+        return kept;
+      },
       set: (u) => {
-        if (opts.readOnly) throw new Error("EROFS: read-only file system");
+        writes++;
+        if (opts.readOnly === true || (opts.readOnly === "after-first" && writes > 1)) throw new Error("EROFS: read-only file system");
         kept = u;
       },
     },
+    onChain: async (h) => chain.get(h) ?? "absent",
     run: async (argv, line) => {
       runs.push(argv);
       if (!opts.stopsAfterLines) await gate;
@@ -105,7 +118,7 @@ async function start(
   };
   const info = async () => (await (await fetch(`${base}/owner/info`)).json()) as { unreconciled: Unreconciled | null };
   const recordGone = (gone: boolean) => void (fleet = gone ? null : "preprod:7ebfe491#1");
-  return { runs, declined, post, act, settled, release, base, queue, recorded, info, recordGone };
+  return { runs, declined, removals, chain, post, act, settled, release, base, queue, recorded, info, recordGone, kept: () => kept };
 }
 
 describe("the owner signer", () => {
@@ -192,7 +205,7 @@ describe("the owner signer", () => {
   it("refuses what relies on the queue while a confirmed co-sign stays in it, and lets it go once it is gone", async () => {
     const s = await start({ queued: [ID], stuck: true, lines: [`  stage: confirmed ${ID}`, "Error: EACCES: permission denied"], code: 1 });
     await s.settled((await (await s.post(`/owner/cosign/${ID}`)).json()).id);
-    const open = { fleet: "preprod:7ebfe491#1", kind: "cosign", vault: null, hash: ID };
+    const open = { fleet: "preprod:7ebfe491#1", kind: "cosign", vault: null, hash: ID, confirmed: true };
     expect((await s.info()).unreconciled).toEqual(open);
     expect((await s.post(`/owner/cosign/${ID}`)).status).toBe(409);
     expect((await s.post("/owner/deposit", { name: "agent-3" })).status).toBe(409);
@@ -202,18 +215,71 @@ describe("the owner signer", () => {
     expect((await s.info()).unreconciled).toBeNull();
   });
 
-  it("leaves a co-sign request queued when its refill was never confirmed", async () => {
+  // A co-sign sent but not seen on chain may still land until its request
+  // expires: the request stays queued, cannot be declined, and nothing that
+  // relies on the queue runs. The agent removes it once it expires by the
+  // chain's time, when it can no longer land.
+  it("leaves a co-sign request queued and holds the queue while its sent refill is not seen on chain", async () => {
     const s = await start({ queued: [ID], lines: [`  stage: signed ${ID}`, `  stage: sent ${ID}`, "Error: timed out waiting for the transaction"], code: 1 });
     const { id } = await (await s.post(`/owner/cosign/${ID}`)).json();
     await s.settled(id);
     expect(s.declined).toEqual([]);
+    expect((await s.info()).unreconciled).toEqual({ fleet: "preprod:7ebfe491#1", kind: "cosign", vault: null, hash: ID, confirmed: false });
+    expect((await s.post(`/owner/decline/${ID}`)).status).toBe(409);
+    expect((await s.post("/owner/deposit", { name: "agent-3" })).status).toBe(409);
+    s.queue.delete(ID);
     expect((await s.info()).unreconciled).toBeNull();
+    expect(s.runs.length).toBe(1);
+  });
+
+  it("lets a command that stopped before it signed go, since it sent nothing", async () => {
+    const s = await start({ queued: [ID], lines: ["  stage: built", "Error: the vault's output is gone"], code: 1 });
+    await s.settled((await (await s.post(`/owner/cosign/${ID}`)).json()).id);
+    expect((await s.info()).unreconciled).toBeNull();
+    expect(s.queue.has(ID)).toBe(true);
+  });
+
+  // A signer stopped while its step was out leaves only the kept file: a
+  // fresh one reads the chain, never signs again, and holds until it can tell.
+  it("settles a step a stopped signer sent from the chain and the files, without signing again", async () => {
+    const pending = { fleet: "preprod:7ebfe491#1", kind: "limits" as const, vault: "agent-3", hash: HASH, confirmed: false };
+    const s = await start({ kept: pending });
+    expect((await s.info()).unreconciled).toEqual(pending);
+    expect((await s.post("/owner/deposit", { name: "agent-3" })).status).toBe(409);
+    s.chain.set(HASH, "landed");
+    expect((await s.info()).unreconciled).toEqual({ ...pending, confirmed: true });
+    expect(s.kept()).toEqual({ ...pending, confirmed: true });
+    s.recorded.add(HASH);
+    expect((await s.info()).unreconciled).toBeNull();
+    expect(s.runs).toEqual([]);
+  });
+
+  it("lets a step a stopped signer sent go once the chain shows its scripts failed", async () => {
+    const s = await start({ kept: { fleet: "preprod:7ebfe491#1", kind: "limits", vault: "agent-3", hash: HASH, confirmed: false } });
+    s.chain.set(HASH, "failed");
+    expect((await s.info()).unreconciled).toBeNull();
+  });
+
+  it("holds a step a stopped signer kept before it knew the transaction, since nothing tells whether it was sent", async () => {
+    const s = await start({ kept: { fleet: "preprod:7ebfe491#1", kind: "limits", vault: "agent-3", hash: null, confirmed: false } });
+    expect((await s.post("/owner/limits", { name: "agent-3", budget: "30", cosign: "8" })).status).toBe(409);
+    expect(s.runs).toEqual([]);
+  });
+
+  it("holds every action that relies on the queue or the record while its kept step cannot be read", async () => {
+    const s = await start({ queued: [ID], unreadable: true });
+    expect((await s.info()).unreconciled).toMatchObject({ kind: "unreadable" });
+    expect((await s.post("/owner/deposit", { name: "agent-3" })).status).toBe(409);
+    expect((await s.post(`/owner/cosign/${ID}`)).status).toBe(409);
+    expect((await s.post(`/owner/decline/${ID}`)).status).toBe(503);
+    expect((await s.post("/owner/freeze")).status).toBe(202);
+    expect(s.runs).toEqual([["freeze"]]);
   });
 
   it("holds the record's old limits as unknown after a confirmed change the record missed, until the record lists it", async () => {
     const s = await start({ lines: [`  stage: confirmed ${HASH}`, "Error: EACCES: permission denied, open 'deployments/preprod.json'"], code: 1 });
     await s.settled((await (await s.post("/owner/limits", { name: "agent-3", budget: "30", cosign: "8" })).json()).id);
-    expect((await s.info()).unreconciled).toEqual({ fleet: "preprod:7ebfe491#1", kind: "limits", vault: "agent-3", hash: HASH });
+    expect((await s.info()).unreconciled).toEqual({ fleet: "preprod:7ebfe491#1", kind: "limits", vault: "agent-3", hash: HASH, confirmed: true });
     expect((await s.post("/owner/limits", { name: "agent-3", budget: "20", cosign: "8" })).status).toBe(409);
     expect((await s.post("/owner/deposit", { name: "agent-3" })).status).toBe(409);
     s.recorded.add(HASH);
@@ -224,25 +290,32 @@ describe("the owner signer", () => {
   it("keeps a confirmed change as soon as the command reports it, before its bookkeeping ends", async () => {
     const s = await start({ hold: true, stopsAfterLines: true, lines: [`  stage: confirmed ${HASH}`] });
     await s.post("/owner/limits", { name: "agent-3", budget: "30", cosign: "8" });
-    expect((await s.info()).unreconciled).toEqual({ fleet: "preprod:7ebfe491#1", kind: "limits", vault: "agent-3", hash: HASH });
+    expect((await s.info()).unreconciled).toEqual({ fleet: "preprod:7ebfe491#1", kind: "limits", vault: "agent-3", hash: HASH, confirmed: true });
   });
 
   it("keeps a confirmed step a signer before it kept, until the files agree", async () => {
-    const s = await start({ kept: { fleet: "preprod:7ebfe491#1", kind: "limits", vault: "agent-3", hash: HASH } });
+    const s = await start({ kept: { fleet: "preprod:7ebfe491#1", kind: "limits", vault: "agent-3", hash: HASH, confirmed: true } });
     expect((await s.post("/owner/deposit", { name: "agent-3" })).status).toBe(409);
     s.recorded.add(HASH);
     expect((await s.info()).unreconciled).toBeNull();
   });
 
-  it("keeps its guard when the disk refuses to keep the step", async () => {
-    const s = await start({ readOnly: true, lines: [`  stage: confirmed ${HASH}`, "Error: EROFS: read-only file system, open 'deployments/preprod.json'"], code: 1 });
+  it("sends nothing when the disk refuses to keep the step first", async () => {
+    const s = await start({ readOnly: true });
+    const res = await s.post("/owner/limits", { name: "agent-3", budget: "30", cosign: "8" });
+    expect([res.status, (await res.json()).error]).toEqual([503, "the server could not keep a record of this step before sending it; nothing was sent"]);
+    expect(s.runs).toEqual([]);
+  });
+
+  it("keeps its guard when the disk refuses to keep the step once it is sent", async () => {
+    const s = await start({ readOnly: "after-first", lines: [`  stage: confirmed ${HASH}`, "Error: EROFS: read-only file system, open 'deployments/preprod.json'"], code: 1 });
     await s.settled((await (await s.post("/owner/limits", { name: "agent-3", budget: "30", cosign: "8" })).json()).id);
-    expect((await s.info()).unreconciled).toEqual({ fleet: "preprod:7ebfe491#1", kind: "limits", vault: "agent-3", hash: HASH });
+    expect((await s.info()).unreconciled).toEqual({ fleet: "preprod:7ebfe491#1", kind: "limits", vault: "agent-3", hash: HASH, confirmed: true });
     expect((await s.post("/owner/deposit", { name: "agent-3" })).status).toBe(409);
   });
 
   it("keeps its guard while the deployment record is absent", async () => {
-    const s = await start({ kept: { fleet: "preprod:7ebfe491#1", kind: "limits", vault: "agent-3", hash: HASH } });
+    const s = await start({ kept: { fleet: "preprod:7ebfe491#1", kind: "limits", vault: "agent-3", hash: HASH, confirmed: true } });
     s.recordGone(true);
     expect((await s.info()).unreconciled).toMatchObject({ hash: HASH });
     s.recordGone(false);
@@ -250,9 +323,10 @@ describe("the owner signer", () => {
   });
 
   it("says a request already co-signed on chain was cleared, not declined", async () => {
-    const s = await start({ queued: [ID], kept: { fleet: "preprod:7ebfe491#1", kind: "cosign", vault: null, hash: ID } });
+    const s = await start({ queued: [ID], kept: { fleet: "preprod:7ebfe491#1", kind: "cosign", vault: null, hash: ID, confirmed: true } });
     const res = await s.post(`/owner/decline/${ID}`);
     expect([res.status, await res.json()]).toEqual([200, { cleared: ID, note: "it was already co-signed on chain; only its queue file was removed" }]);
+    expect(s.removals).toEqual([`cleared ${ID}`]);
     expect((await s.info()).unreconciled).toBeNull();
   });
 
