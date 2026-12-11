@@ -394,7 +394,7 @@ export async function waitForTx(
   );
 }
 
-/** Most later transactions one readiness check reads, to bound its requests. */
+/** Most later transactions one readiness check reads, to bound its requests: past them it answers no. */
 const MAX_FOLLOWED = 10;
 
 /** A transaction's spent inputs and its outputs, as `txHash#index`, each output with its address. */
