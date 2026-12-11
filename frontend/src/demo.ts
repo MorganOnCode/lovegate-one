@@ -626,7 +626,7 @@ async function readSigner(d: DeploymentRecord): Promise<void> {
       kept?.kind === "unreadable"
         ? "This server cannot read its record of an earlier owner step, so funding, approving and limits changes wait until it can."
         : kept && !kept.confirmed
-          ? `An earlier ${kept.kind === "limits" ? "limits change" : "approval"} was sent and the chain has not settled it yet, so funding, approving and limits changes wait until it does.`
+          ? `An earlier ${kept.kind === "limits" ? "limits change" : "approval"} may have been sent and the chain has not settled it yet, so funding, approving and limits changes wait until it does.`
           : "";
   }
   S.signerWhy = S.signer

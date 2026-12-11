@@ -46,6 +46,7 @@ const CHIPS: Record<DemoState["status"], [string, string]> = {
   wait: ["wait", "Waiting for you"],
   held: ["held", "Limit held"],
   frozen: ["frozen", "Frozen"],
+  low: ["wait", "Waiting for refill"],
 };
 
 type Value = string | number | boolean | Hash | { label: string; cls: string } | (() => void);
@@ -87,8 +88,8 @@ function values(): Record<string, Value> {
     doFreeze: () => replay.doFreeze(),
     cancelFreeze: () => replay.cancelFreeze(),
     unfreeze: () => replay.unfreeze(),
-    s2chipCls: s.frozen ? "frozen" : s.refused ? "held" : s.waiting ? "" : "live",
-    s2chip: s.frozen ? "Frozen" : s.refused ? "Limit held" : s.waiting ? "Paused" : "Running",
+    s2chipCls: s.frozen ? "frozen" : s.refused ? "held" : s.waiting ? "" : s.status === "low" ? "wait" : "live",
+    s2chip: s.frozen ? "Frozen" : s.refused ? "Limit held" : s.waiting ? "Paused" : s.status === "low" ? "Waiting for refill" : "Running",
     s3chipCls: s.waiting ? "wait" : signing ? "live" : "",
     s3chip: s.waiting ? "Waiting on you" : signing ? "Signing" : "Nothing waiting",
     waiting: s.waiting,

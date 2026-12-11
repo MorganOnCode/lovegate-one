@@ -7,7 +7,7 @@ import { AGENT3, FREEZE_SECONDS, PAYMENT, REFILL, REFILL_LEAVES, TXS, type Hash 
 
 /** Where a coin sits in the money-flow row: one class per stop in landing.css. */
 export type Stop = "p1" | "p2" | "p3" | "p4" | "p5" | "pt" | "pg";
-type Status = "live" | "refill" | "wait" | "held" | "frozen";
+type Status = "live" | "refill" | "wait" | "held" | "frozen" | "low";
 type Scene = "rest" | "pay" | "ask" | "held";
 type Jump = "" | "pay" | "ask" | "held" | "freeze";
 
@@ -149,7 +149,7 @@ export class Replay {
       this.set({
         ...ACTIVE,
         scene: "pay",
-        status: "live",
+        status: "low",
         lit: 2,
         doing: "waiting for a refill: its wallet is near the reserve it keeps for fees",
         note: `Not paying: this call would take agent-3’s wallet (${f2(s.wallet)} test ADA) under the ${PAYMENT.walletReserve} ADA it keeps for network fees, so it waits for a refill. Nothing moved.`,

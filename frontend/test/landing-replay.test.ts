@@ -88,12 +88,13 @@ describe("landing replay", () => {
     expect(replay.state.vault).toBeCloseTo(317.59, 5);
   });
 
-  it("shows no earlier payment's receipt beside a payment the fee reserve stops", () => {
+  it("shows a payment the fee reserve stops as waiting for a refill, with no earlier receipt", () => {
     replay.playPay(false);
     run(5_000);
     replay.playPay(false);
     expect(replay.state.hashes).toEqual([]);
     expect(replay.state.stage).toBe(-1);
+    expect(replay.state.status).toBe("low");
     expect(replay.state.wallet).toBeCloseTo(5.050275, 5);
   });
 });
