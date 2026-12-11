@@ -141,6 +141,8 @@ export function liveStatus(lines: string[], now: number): LiveStatus {
     let x: RegExpExecArray | null;
 
     if ((x = new RegExp(`^live agent for (\\S+) on \\S+: a round every ${NUM} s`).exec(text))) {
+      // Figures read for another vault's loop are not this loop's.
+      if (s.vault !== x[1]) s.figures = null;
       s.vault = x[1]!;
       s.roundSeconds = Number(x[2]);
       s.state = "between";

@@ -21,6 +21,15 @@ const start = [
 ];
 
 describe("the live agent's status, read from its log", () => {
+  // The console's figures must be the followed vault's own: a loop started
+  // for another vault does not inherit the last loop's balances.
+  it("drops the last loop's figures when a loop starts for another vault, and keeps them for the same one", () => {
+    const other = ["2026-12-11T10:15:00Z live agent for agent-1 on preprod: a round every 30 s, a co-sign request every 6 rounds"];
+    expect(liveStatus([...start, ...other], T("2026-12-11T10:15:01Z")).figures).toBeNull();
+    const same = ["2026-12-11T10:15:00Z live agent for agent-3 on preprod: a round every 30 s, a co-sign request every 6 rounds"];
+    expect(liveStatus([...start, ...same], T("2026-12-11T10:15:01Z")).figures?.vault).toBe(267.59);
+  });
+
   it("follows one payment through Built, Signed, Sent and On chain", () => {
     const lines = [...start, "2026-12-11T10:14:00Z building a 1.00 ADA payment for a call"];
     const now = T("2026-12-11T10:14:01Z");
