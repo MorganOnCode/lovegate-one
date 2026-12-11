@@ -817,6 +817,7 @@ async function followJob(job: PageJob): Promise<void> {
     lockUnknown(`"${done.action}"`, true, () => void followJob(done), failure);
     return;
   }
+  resumeRecovery();
   draw();
   void refreshAfterOwner();
 }
@@ -836,6 +837,37 @@ function settled(kind: string, path: string | undefined): void {
     S.frozen = kind === "freeze";
     S.fleetSettledAt = Date.now();
   }
+}
+
+// Presses kept from before this page loaded, followed one at a time and
+// never resent. The head stays first until its outcome is known; owner
+// actions come back only once every one is settled.
+let recovering: Pressed[] = [];
+let draining = false;
+
+async function drainRecovered(): Promise<void> {
+  draining = true;
+  try {
+    while (recovering.length) {
+      const p = recovering[0]!;
+      S.unresolved = `the "${p.kind}" press from before this page loaded`;
+      $("#notice").textContent = `Finding what happened to ${S.unresolved}; owner actions are off until then.`;
+      $("#notice").hidden = false;
+      await recoverRequest(p);
+      // Unknown: its Check again, or the operator's own check of the chain, resumes the rest.
+      if (S.unresolved) return;
+      recovering.shift();
+    }
+  } finally {
+    draining = false;
+  }
+}
+
+/** The head press settled outside the loop: follow the ones after it. */
+function resumeRecovery(): void {
+  if (draining || !recovering.length) return;
+  recovering.shift();
+  void drainRecovered();
 }
 
 async function recoverRequest(p: Pressed): Promise<void> {
@@ -878,6 +910,7 @@ function lockUnknown(what: string, missing: boolean, retry: () => void, failure 
       forget();
       S.unresolved = null;
       box.hidden = true;
+      resumeRecovery();
       draw();
       void refreshAfterOwner();
     });
@@ -2128,19 +2161,8 @@ async function start(): Promise<void> {
   theme();
   wire();
   drawWalletCheck();
-  if (pressed.length) {
-    $("#notice").textContent = `Finding what happened to ${S.unresolved}; owner actions are off until then.`;
-    $("#notice").hidden = false;
-    // One at a time, never resent; an outcome left unknown stops here and
-    // keeps the rest for the next load.
-    void (async () => {
-      for (const p of pressed) {
-        S.unresolved = `the "${p.kind}" press from before this page loaded`;
-        await recoverRequest(p);
-        if (S.unresolved) return;
-      }
-    })();
-  }
+  recovering = pressed;
+  void drainRecovered();
   // An unreadable record leaves the page up with its reason, and is read
   // again until it answers; the feeds below start either way.
   await readDeployment().catch(() => {});
