@@ -133,6 +133,8 @@ const S = {
   queueFiles: null as Set<string> | null,
   /** Re-reading the record, fleet and queue after another page's owner job ended. */
   remoteRefresh: false,
+  /** When the latest observed end or replacement of another page's job was seen; reads must begin after it. */
+  remoteSince: 0,
   /** When the last successful deployment read, fleet read and queue read began or ended. */
   deploymentAt: 0,
   fleetAt: 0,
@@ -364,7 +366,10 @@ async function readSigner(d: DeploymentRecord): Promise<void> {
   } catch {
     info = null;
   }
-  S.signer = Boolean(info?.fleet && info.fleet === fleetIdentity(d) && info.connection?.startsWith(`${network} via `));
+  // Checked against the fleet shown now: a read begun for an earlier record
+  // never enables signing for a newer one.
+  const shown = S.d;
+  S.signer = Boolean(shown && fleetIdentity(shown) === fleetIdentity(d) && info?.fleet && info.fleet === fleetIdentity(shown) && info.connection?.startsWith(`${network} via `));
   S.depositVault = S.signer ? (info?.depositVault ?? null) : null;
   // Only the signer's own verified answer ends a job: an outage or a mismatched
   // answer keeps the last one known, so an outage never reads as its result.
@@ -372,7 +377,10 @@ async function readSigner(d: DeploymentRecord): Promise<void> {
     const wasRunning = S.signerRunning;
     S.signerRunning = typeof info?.running === "string" ? info.running : null;
     // Idle is not the result: what that job changed is read before any control opens.
-    if (wasRunning && S.signerRunning !== wasRunning && !S.job) void afterRemoteJob();
+    if (wasRunning && S.signerRunning !== wasRunning && !S.job) {
+      S.remoteSince = Date.now();
+      void afterRemoteJob();
+    }
   }
   // The signer's word on a confirmed step its files missed holds for every
   // page and survives a reload; without the signer, the last word stands.
@@ -775,6 +783,7 @@ async function readLive(fresh = false): Promise<void> {
   }
 }
 async function readLiveOnce(): Promise<void> {
+  const asked = Date.now();
   const [live, pending] = await Promise.all([
     fetch("/api/live-agent/status").then((r) => (r.ok ? (r.json() as Promise<LiveStatus>) : null)).catch(() => null),
     fetch("/api/pending").then((r) => (r.ok ? (r.json() as Promise<{ file: string; request?: PendingCosign }[]>) : null)).catch(() => null),
@@ -786,7 +795,7 @@ async function readLiveOnce(): Promise<void> {
   S.pendingError = pending === null;
   if (pending) {
     S.queueFiles = new Set(pending.map((item) => item.file));
-    S.queueAt = Date.now();
+    S.queueAt = asked;
     S.pending = pending.flatMap((item) => {
       // The same per-row check the CLI applies; a malformed row is not offered for signing.
       const row = item.request === undefined ? undefined : queueRow(item.file, JSON.stringify(item.request));
@@ -799,13 +808,7 @@ async function readLiveOnce(): Promise<void> {
   draw();
 }
 
-/** The chain's own figures: fleet, each vault, the fee, and the hero's wallet. */
-async function readChain(): Promise<void> {
-  const d = S.d;
-  if (!d) return;
-  await readSignerShared(d);
-  pickHero();
-  draw();
+async function readFleet(d: DeploymentRecord): Promise<void> {
   try {
     const asked = Date.now();
     const fleet = await new Fleet(input, fleetOf(d)).read();
@@ -814,18 +817,30 @@ async function readChain(): Promise<void> {
   } catch {
     // Left as last read: the stop panel says so through the agent's own log too.
   }
-  for (const v of d.vaults) {
-    try {
-      const vault = new Vault(input, v, contextOf(d));
-      const asked = Date.now();
-      const state = await vault.read();
-      const now = Date.now();
-      S.vaults.set(v.name, state ? { open: true, balance: toAda(state.balance), used: toAda(v.maxSpend - budgetLeft(v, state.state, now)), at: now, asked } : { open: false, balance: 0, used: 0, at: now, asked });
-      if (state && v.name === S.hero?.name) S.wallet = { ada: toAda((await floatHoldings(vault)).lovelace), at: Date.now() };
-    } catch {
-      // One unreadable vault keeps its last reading.
-    }
+}
+
+async function readVault(d: DeploymentRecord, v: VaultDeployment): Promise<void> {
+  try {
+    const vault = new Vault(input, v, contextOf(d));
+    const asked = Date.now();
+    const state = await vault.read();
+    const now = Date.now();
+    S.vaults.set(v.name, state ? { open: true, balance: toAda(state.balance), used: toAda(v.maxSpend - budgetLeft(v, state.state, now)), at: now, asked } : { open: false, balance: 0, used: 0, at: now, asked });
+    if (state && v.name === S.hero?.name) S.wallet = { ada: toAda((await floatHoldings(vault)).lovelace), at: Date.now() };
+  } catch {
+    // One unreadable vault keeps its last reading.
   }
+}
+
+/** The chain's own figures: fleet, each vault, the fee, and the hero's wallet. */
+async function readChain(): Promise<void> {
+  const d = S.d;
+  if (!d) return;
+  await readSignerShared(d);
+  pickHero();
+  draw();
+  await readFleet(d);
+  for (const v of d.vaults) await readVault(d, v);
   try {
     const fee = await new ProtocolFee(input, d.protocol).read();
     S.feeFloor = toAda(fee.current.floor);
@@ -857,12 +872,6 @@ function refreshChain(): void {
     });
 }
 
-/** Waits for a chain refresh started now, and any it queues, to end. */
-async function chainSettled(): Promise<void> {
-  refreshChain();
-  while (chainRun) await chainRun;
-}
-
 /** After another page's owner job: the queue, record, fleet and vaults, read before controls open. */
 async function afterRemoteJob(): Promise<void> {
   if (S.remoteRefresh) return;
@@ -870,13 +879,19 @@ async function afterRemoteJob(): Promise<void> {
   draw();
   try {
     // Controls reopen only on a queue, record, fleet and hero vault read that
-    // all began after the job ended; a failed one is read again.
-    const since = Date.now();
+    // each began after the latest job end seen, which a later end moves on;
+    // only a read still missing is made again.
     for (;;) {
-      await readLive(true);
-      await chainSettled();
+      const since = S.remoteSince;
+      if (S.queueAt < since) await readLive(true);
+      if (S.deploymentAt < since) await readDeployment().catch(() => {});
+      const d = S.d;
+      if (d && S.fleetAt < since) await readFleet(d);
+      if (d && S.hero && (S.vaults.get(S.hero.name)?.asked ?? 0) < since) await readVault(d, S.hero);
       const hero = S.hero ? S.vaults.get(S.hero.name) : undefined;
-      if (S.queueAt >= since && S.deploymentAt >= since && S.fleetAt >= since && (!S.hero || (hero?.asked ?? 0) >= since)) break;
+      const now = S.remoteSince;
+      if (S.queueAt >= now && S.deploymentAt >= now && S.fleetAt >= now && (!S.hero || (hero?.asked ?? 0) >= now)) break;
+      draw();
       await new Promise((r) => setTimeout(r, 5_000));
     }
   } finally {
