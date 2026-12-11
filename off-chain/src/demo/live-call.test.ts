@@ -326,6 +326,35 @@ describe("whether a held refill is seen", () => {
       expect(answers.at(-1)).toBe(true);
     });
 
+    it("keeps no place in a block that a replacement holding the same transactions at other indexes took over", async () => {
+      // Six transactions at the vault's address in the block after the
+      // refill's, the last a limits change that spent its output; the check
+      // reads four, then the block is replaced, before the check reads the
+      // block's hash, by one holding the same six at lower indexes.
+      const funding = "7ebfe491358b8f55175de60b78dd6b7972722623fac658b4ace3dde850610a8b";
+      const spender = "5c1f0c3b5e6a7d8e9f00112233445566778899aabbccddeeff0011223344556c";
+      const deposits = Array.from({ length: 5 }, (_, i) => `b${(i + 1).toString(16).padStart(63, "0")}`);
+      const inBlock = (first: number) => [...deposits, spender].map((d, i) => row(d, 4_118_231, first + i));
+      const c = chain(
+        found,
+        { ...floatListsIt, [vault.address]: [spender] },
+        { [vault.address]: [row(H, 4_118_230), ...inBlock(10)] },
+        {
+          [H]: refill,
+          [spender]: { ...limitsChange, hash: spender },
+          ...Object.fromEntries(deposits.map((d, i) => [d, { hash: d, inputs: [input(owner, funding, i + 2)], outputs: [out(vault.address, 0)] }])),
+        },
+      );
+      c.before = (url) => {
+        if (url !== `txs/${deposits[0]}`) return;
+        c.before = () => {};
+        Object.assign(c.world, { history: { [vault.address]: [row(H, 4_118_230), ...inBlock(0)] }, blocks: { [4_118_231]: (4_118_231).toString(16).padStart(64, "c") } });
+      };
+      const answers: (boolean | null)[] = [];
+      while (answers.at(-1) !== true && answers.length < 6) answers.push(await seen(c));
+      expect(answers.at(-1)).toBe(true);
+    });
+
     it("keeps its progress when the read of where it stopped fails", async () => {
       // Review finding retain-frontier-on-transient-read: 30 deposits came
       // between the refill and the limits change that spent its output, and

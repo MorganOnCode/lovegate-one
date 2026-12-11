@@ -268,7 +268,7 @@ export async function addressReflects(provider: ChainProvider, address: string, 
     // are kept back for that.
     const from = s.frontier.height;
     const fromIndex = s.next;
-    const pages: { txHash: string; height: number }[][] = [];
+    const pages: { txHash: string; height: number; index?: number }[][] = [];
     /** A row of the frontier block was read or skipped: the next check starts after it. */
     const passed = (r: { height: number; index?: number }) => {
       if (r.index !== undefined && r.height === s.frontier.height) s.next = r.index + 1;
@@ -319,13 +319,15 @@ export async function addressReflects(provider: ChainProvider, address: string, 
     }
     const block = await blockOf(provider, moved);
     if (block === "absent" || block.height !== s.frontier.height) return false;
-    const upTo = (rows: { txHash: string; height: number }[][]) =>
+    // Each row's block and index too: the index where the next check
+    // starts must be one in the block whose hash was just read.
+    const upTo = (rows: { txHash: string; height: number; index?: number }[][]) =>
       rows
         .flat()
         .filter((r) => r.height <= block.height)
-        .map((r) => r.txHash)
+        .map((r) => `${r.txHash}@${r.height}:${r.index ?? ""}`)
         .join();
-    const again: { txHash: string; height: number }[][] = [];
+    const again: { txHash: string; height: number; index?: number }[][] = [];
     for (let page = 1; page <= pages.length; page++) again.push((await historyPage(provider, address, from, page, fromIndex)).rows);
     if (upTo(again) !== upTo(pages)) return false;
     const start = await blockOf(provider, anchor.txHash);
