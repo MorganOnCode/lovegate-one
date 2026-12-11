@@ -275,7 +275,7 @@ describe("two tabs pressing at the same moment", () => {
 });
 
 describe("a browser with site storage off", () => {
-  it("draws the console and sends no owner action", async () => {
+  it("resumes no earlier press, sends no owner action and gives the control back", async () => {
     const p = page(refused, () => json(202, { id: JOB, state: "running" }));
     expect(p.owner.resume()).toBeNull();
     let released = false;
