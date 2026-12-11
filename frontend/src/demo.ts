@@ -1126,8 +1126,8 @@ function draw(): void {
       ? `Nothing waits on you: your approval of ${name}'s ${fmtShort(amt)} ADA refill ${approvalStage(approving)}, and the chain has not settled it yet.`
       : S.ownerUnreadable
         ? `Nothing to press yet: ${name} asks for a ${fmtShort(amt)} ADA refill, but this server cannot read its record of an earlier owner step, so approving and declining wait until it can.`
-        : staleLimits()
-      ? `Waiting on you: ${name} asks for a ${fmtShort(amt)} ADA refill, ${fmt(out)} ADA with its fee. You can decline it in step 3; approving waits until this server records the new limits.`
+        : ownerHeld()
+      ? `Waiting on you: ${name} asks for a ${fmtShort(amt)} ADA refill, ${fmt(out)} ADA with its fee. You can decline it in step 3; approving waits. ${ownerHeld()}`
       : `Waiting on you: ${name} asks for a ${fmtShort(amt)} ADA refill. With its fee, ${fmt(out)} ADA would leave the vault, over your ${fmtShort(cosign)} ADA approval limit. Approve or decline it in step 3.`;
   }
 
@@ -1245,6 +1245,7 @@ function draw(): void {
       if (stale && !reqOff) {
         ok.disabled = true;
         ok.title = stale;
+        return [ok, no, h("p", { class: "muted", style: "font-size:var(--t-xs);width:100%" }, stale), receiptEl("s3")];
       }
       return [ok, no, receiptEl("s3")];
     });
