@@ -9,8 +9,7 @@ import { absentOrUnknown, journalLine, keepsReserve, reconcileQueue, RefillHold,
 // The live demo's float drained while the owner left 9 ADA refill requests
 // unanswered: each expired, the agent kept paying 1 ADA calls, and at
 // 1.55 ADA the float could no longer pay a refill's own fee (about 3.3 ADA
-// with change), so no refill could be built again. Floats below are the live
-// log's.
+// with change), so no refill could be built again. Floats below are the live log's.
 const ADA = 1_000_000n;
 const ada = (text: string) => BigInt(Math.round(Number(text) * 1e6));
 const round = (float: string, over: Partial<Parameters<typeof roundStep>[0]> = {}) =>
@@ -172,10 +171,7 @@ describe("the refill asked for near the reserve", () => {
 });
 
 describe("a refill sent but not seen landing", () => {
-  // No second refill for the same need while the first may still land
-  // (review findings retain-unresolved-refill-across-rounds,
-  // reconcile-refill-before-reading-spend-state, use-refill-ledger-validity,
-  // check-absence-after-expiry and persist-hold-before-dispatch).
+  // No second refill for the same need while the first may still land.
   const H = "72f95fe34336b7bcecb53daad2515266aa44c6c258abec795e84008f2621a0ab";
   // A preprod slot near this demo's runs, and the signed validity end of a
   // refill built then: SPEND_TTL_MS (10 minutes) of one-second slots later.
@@ -276,8 +272,7 @@ describe("a refill sent but not seen landing", () => {
 });
 
 describe("what the service journal gets for an error", () => {
-  // Review findings keep-dispatch-read-errors-out-of-journal and
-  // allowlist-journal-categories: a provider's words never reach the journal.
+  // A provider's words never reach the journal.
   const marker = "DIAGMARKER";
   it("keeps the stage, known code and status and drops everything else", () => {
     const meshError = JSON.stringify({ data: { message: marker }, headers: { "x-trace": marker }, status: 503 });
@@ -292,8 +287,7 @@ describe("what the service journal gets for an error", () => {
 });
 
 describe("the co-sign queue each round", () => {
-  // Review findings wait-for-owner-refill-indexes and
-  // require-valid-tip-before-queue-expiry: an expired request still holds its
+  // An expired request still holds its
   // inputs until the chain settles it.
   const mine = "72f95fe34336b7bcecb53daad2515266aa44c6c258abec795e84008f2621a0ab";
   const theirs = "9c1f0c3b5e6a7d8e9f00112233445566778899aabbccddeeff00112233445566";

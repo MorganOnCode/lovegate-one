@@ -2,10 +2,10 @@ import { KoiosProvider } from "@meshsdk/core";
 import { addressReflects } from "agentic-defi-off-chain";
 import { describe, expect, it } from "vitest";
 
-// Review finding use-koios-api-across-package-boundary: the console makes its
-// Koios provider from its own Mesh install, and the linked off-chain package
-// must read it with Koios's calls (tx_info, address_txs), not Blockfrost's
-// paths, to see a refill whose vault output an owner's limits change spent.
+// The console makes its Koios provider from its own Mesh install, and the
+// linked off-chain package must read it with Koios's calls (tx_info,
+// address_txs), not Blockfrost's paths, to see a refill whose vault output an
+// owner's limits change spent.
 
 const H = "72f95fe34336b7bcecb53daad2515266aa44c6c258abec795e84008f2621a0ab";
 const LIMITS = "9c1f0c3b5e6a7d8e9f00112233445566778899aabbccddeeff00112233445566";

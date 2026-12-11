@@ -11,9 +11,7 @@ import { type ChainProvider, newMnemonic, walletFromMnemonic } from "../node.js"
 import { CALL_VALIDITY_SLOTS, sendCallPayment } from "./live-call.js";
 import { ADA, finishCall, liveRound, RefillHold, type RoundStatus, serveCall, validityEnd } from "./live-round.js";
 
-// Review findings exercise-production-payment-hold,
-// complete-recovered-call-with-original-payment, observe-hold-at-dispatch and
-// retain-payment-through-seller-handoff: a call payment goes out through the
+// A call payment goes out through the
 // live agent's own payment step, held on disk before its bytes reach the
 // submitter. One whose answer is lost is held through a restart, keeps the
 // agent from spending or handing its float to another task, and once the
@@ -172,7 +170,7 @@ describe("a call payment whose submit was answered", () => {
 });
 
 describe("a held refill a round finds landed", () => {
-  // Review finding release-settled-refill-before-next-action: a landed
+  // A landed
   // refill is settled when the round sees it; only a paid call waits for its
   // receipt. The refill here is the one that paid the float its one output.
   it("is no longer held on disk when the round acknowledges a pause", async () => {

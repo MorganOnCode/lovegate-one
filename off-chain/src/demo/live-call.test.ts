@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { refillSeen, txLookup } from "./live-call.js";
 
-// Review finding reconcile-refill-before-reading-spend-state: a held refill is
+// A held refill is
 // released as landed only once the next decision's reads can see it.
 describe("whether a held refill is seen", () => {
   const H = "72f95fe34336b7bcecb53daad2515266aa44c6c258abec795e84008f2621a0ab";
@@ -93,8 +93,7 @@ describe("whether a held refill is seen", () => {
   });
 
   describe("once an output it made at the vault was spent", () => {
-    // Review findings recognize-indexed-then-spent-refill and
-    // distinguish-spent-output-from-lagging-index: an owner's limits change
+    // An owner's limits change
     // can spend the vault's continuation before the agent looks, and the
     // history index can name the refill while the outputs view still lists
     // what it spent. The refill H spent the vault's earlier continuation
@@ -158,7 +157,7 @@ describe("whether a held refill is seen", () => {
     });
   
     it("goes on where its last check stopped, past its read bound and the history's first page", async () => {
-      // Review finding advance-bounded-refill-search: 104 deposits someone
+      // 104 deposits someone
       // sent to the vault's address came between the refill and the limits
       // change that spent its output, more than one check reads and more
       // than Blockfrost's first page of the address's history holds.
@@ -187,7 +186,7 @@ describe("whether a held refill is seen", () => {
     });
 
     it("goes on inside a block holding more of the address's transactions than three pages", async () => {
-      // Review finding advance-within-dense-frontier-block: 350 deposits to
+      // 350 deposits to
       // the vault's address in the block after the refill's, then the limits
       // change that spent its output; each check reads one page at most.
       const deposits = Array.from({ length: 350 }, (_, i) => `c${(i + 1).toString(16).padStart(63, "0")}`);
@@ -209,7 +208,7 @@ describe("whether a held refill is seen", () => {
     });
 
     it("starts over from the refill when a rollback replaced a block it had read", async () => {
-      // Review finding invalidate-rolled-back-history: a first check reads
+      // A first check reads
       // past deposits in blocks a rollback then replaces; on the new chain an
       // owner's limits change two blocks after the refill spent its output,
       // a block the first check had already gone past.
@@ -235,7 +234,7 @@ describe("whether a held refill is seen", () => {
     });
 
     it("starts over when the block it stopped at was replaced by one at the same height holding the same deposit", async () => {
-      // Review finding validate-refill-frontier-identity: a rollback to the
+      // A rollback to the
       // refill's block, after which the deposit the last check stopped at is
       // included again at the same height and time, and an owner's limits
       // change that spent the refill's output lands in the block after the
@@ -262,7 +261,7 @@ describe("whether a held refill is seen", () => {
       expect(answers.at(-1)).toBe(true);
     });
     it("keeps no progress read across a rollback that came before its new frontier block was read", async () => {
-      // Review finding validate-refill-frontier-identity: the check reads the
+      // The check reads the
       // history, then the chain rolls back to the refill's block, an owner's
       // limits change lands right after it, and the deposit the check
       // stopped at is included again at the same height, before the check
@@ -293,8 +292,7 @@ describe("whether a held refill is seen", () => {
     });
 
     it("starts over when a rollback after it checked where it stopped put a spender before that block", async () => {
-      // Review finding validate-refill-frontier-identity (at 87906b1): the
-      // second check confirms the block it stopped at, then the chain rolls
+      // The second check confirms the block it stopped at, then the chain rolls
       // back to the block after the refill's; on the new chain an owner's
       // limits change sits two blocks after the refill, before where the
       // check starts, and the deposits from there on come again at the same
@@ -356,7 +354,7 @@ describe("whether a held refill is seen", () => {
     });
 
     it("keeps its progress when the read of where it stopped fails", async () => {
-      // Review finding retain-frontier-on-transient-read: 30 deposits came
+      // 30 deposits came
       // between the refill and the limits change that spent its output, and
       // every other check's read of the block it stopped at times out.
       const deposits = Array.from({ length: 30 }, (_, i) => `f${(i + 1).toString(16).padStart(63, "0")}`);
@@ -403,7 +401,7 @@ describe("whether a held refill is seen", () => {
 });
 
 describe("one transaction's own lookup on Koios", () => {
-  // Review finding retire-unanswered-koios-requests: Koios answers tx_info
+  // Koios answers tx_info
   // for an unknown hash with an empty list, which is a plain "none".
   const H = "72f95fe34336b7bcecb53daad2515266aa44c6c258abec795e84008f2621a0ab";
   const koios = (answer: () => Promise<unknown>) =>
@@ -422,8 +420,7 @@ describe("one transaction's own lookup on Koios", () => {
 });
 
 describe("a held refill read through Koios", () => {
-  // Review findings recognize-koios-same-block-spender and
-  // check-koios-continuation-and-same-block-order: Koios lists an address's
+  // Koios lists an address's
   // transactions with no order within a block, so a transaction that spent
   // the refill's output there is proof once its inputs show it, wherever
   // Koios lists it, and so is one that spent that one's in turn.
@@ -497,8 +494,7 @@ describe("a held refill read through Koios", () => {
   });
 
   it("goes on across checks to a spender past 20 deposits, on an address whose newest 1,000 transactions came after it", async () => {
-    // Review findings page-koios-address-history and
-    // check-koios-continuation-and-same-block-order: 20 deposits to the
+    // 20 deposits to the
     // vault's address between the refill and the limits change that spent
     // its output, more than one check reads, and 1,200 after it; Koios's
     // first answer, newest first, would hold neither the refill nor its spender.

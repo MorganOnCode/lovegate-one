@@ -37,9 +37,9 @@ describe("queueRow", () => {
 });
 
 describe("retiring a co-signed request", () => {
-  // Review finding verify-cli-refill-identity: the CLI's co-sign, which the
-  // hosted signer runs, removes a queue entry only once the chain shows the
-  // request's own transaction, whatever hash the submitter answered.
+  // The CLI's co-sign, which the hosted signer runs, removes a queue entry
+  // only once the chain shows the request's own transaction, whatever hash
+  // the submitter answered.
   const OTHER = "cd".repeat(32);
 
   it("waits for the request's own transaction when the submitter answers another, and keeps the entry while it is not shown", async () => {
@@ -65,7 +65,7 @@ describe("retiring a co-signed request", () => {
 });
 
 describe("a co-sign refused before signing", () => {
-  // Review finding classify-pre-sign-refusal-at-source: the CLI says so by
+  // The CLI says so by
   // its exit code, which the owner signer reads instead of the output's words.
   it("carries the CLI's exit code for an id that names no request", () => {
     let refused: unknown;

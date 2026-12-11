@@ -92,7 +92,7 @@ describe("the live demo's network gate", () => {
   });
 
   // A malformed answer's fields are the provider's own text, which must not
-  // reach a journal.
+  // reach a journal or the top-up's output.
   it("names a malformed genesis field without repeating it", async () => {
     const malformed = { network_magic: "1 DIAGMARKER-7f3a", system_start: { note: "DIAGMARKER-7f3a" } };
     const refusal = requirePublicPreprod(connect(demeter), "The signer", answering(malformed));

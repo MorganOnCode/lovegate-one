@@ -447,7 +447,7 @@ describe("the owner signer", () => {
   });
 
   it("runs nothing for a press made for another fleet than the one it acts on", async () => {
-    // Review finding bind-owner-press-to-displayed-fleet: a page still
+    // A page still
     // showing the fleet a redeploy replaced, or one that names none.
     const s = await start();
     const other = "preprod:4d1e2c3b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f00f#0";
@@ -458,7 +458,7 @@ describe("the owner signer", () => {
   });
 
   it("runs only the first of two presses made on the same reading of it", async () => {
-    // Review finding serialize-cross-tab-owner-claims: two tabs, or two
+    // Two tabs, or two
     // browsers, each read the signer, then press before either sees the
     // other's press; the second, and a press naming no reading, run nothing.
     const s = await start();
@@ -526,7 +526,7 @@ describe("the owner signer", () => {
       "failed: it stopped, and a transaction may already be submitted: refresh and check the fleet, the queue and the vault on chain before acting again",
     ]);
     // A freeze whose proposal confirmed signed something, whatever text
-    // followed: the page keeps owner actions off (review finding keep-confirmed-owner-step-locked).
+    // followed: the page keeps owner actions off.
     expect(stoppedBeforeSigning(job.log)).toBe(false);
   });
 
@@ -535,12 +535,12 @@ describe("the owner signer", () => {
     const { id } = await (await s.post(`/owner/cosign/${ID}`)).json();
     const job = await s.settled(id);
     expect(job.log).toEqual(["failed: refused before signing: the request does not match its transaction or has expired"]);
-    // The page reads this as nothing sent (review finding distinguish-job-exit-from-chain-outcome).
+    // The page reads this as nothing sent.
     expect(stoppedBeforeSigning(job.log)).toBe(true);
   });
 
   it("does not call a co-sign a refusal before signing for refusal words in output that ended otherwise", async () => {
-    // Review finding classify-pre-sign-refusal-at-source: the command's
+    // The command's
     // output can hold a provider's error text after a submit; only the
     // CLI's exit code for a refusal names one.
     const s = await start({ lines: ["Error: the provider answered: Refusing to co-sign: is not a pending co-sign id"], code: 1 });
@@ -553,7 +553,7 @@ describe("the owner signer", () => {
   });
 
   it("names no co-sign refusal for another command, though it exits with a co-sign refusal's code", async () => {
-    // Review finding keep-confirmed-owner-step-locked: only a co-sign can
+    // Only a co-sign can
     // refuse a request before signing.
     const s = await start({ lines: [], code: PRE_SIGN_EXIT.mismatch });
     const job = await s.settled((await (await s.post("/owner/freeze")).json()).id);
@@ -562,7 +562,7 @@ describe("the owner signer", () => {
   });
 
   it("names no refusal before signing for a co-sign that confirmed a step, whatever its exit code", async () => {
-    // Review finding keep-confirmed-owner-step-locked: a confirmed step was signed.
+    // A confirmed step was signed.
     const s = await start({ lines: [`owner co-signed refill: ${HASH}`], code: PRE_SIGN_EXIT.notARequest });
     const job = await s.settled((await (await s.post(`/owner/cosign/${ID}`)).json()).id);
     expect(job.log).toEqual([
@@ -573,7 +573,7 @@ describe("the owner signer", () => {
   });
 
   it("runs its command for the fleet it checked, and says nothing was sent when the record names another as it starts", async () => {
-    // Review finding bind-owner-press-through-cli: the command's own reads of
+    // The command's own reads of
     // the record refuse another fleet (FLEET_CHANGED_EXIT) before it signs.
     const s = await start({ lines: [], code: FLEET_CHANGED_EXIT });
     const job = await s.settled((await (await s.post("/owner/unfreeze")).json()).id);
@@ -590,7 +590,7 @@ describe("the owner signer", () => {
       `fleet frozen (propose): ${HASH}`,
       "failed: it stopped, and a transaction may already be submitted: refresh and check the fleet, the queue and the vault on chain before acting again",
     ]);
-    // The page keeps owner actions off for this one (review finding distinguish-job-exit-from-chain-outcome).
+    // The page keeps owner actions off for this one.
     expect(stoppedBeforeSigning(job.log)).toBe(false);
   });
 

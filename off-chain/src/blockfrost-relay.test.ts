@@ -127,7 +127,7 @@ describe("the console's Blockfrost relay", () => {
   }, 15_000);
 
   it("sends a page's refused read upstream no more times through the page's client than the relay alone does", async () => {
-    // Review finding avoid-multiplying-relay-retries: the relay and the
+    // The relay and the
     // page's client each sent a refused read again, so one read under a
     // sustained 429 reached the provider as many as 49 times.
     const api = await upstream((a, n, res) => {

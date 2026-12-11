@@ -3,16 +3,12 @@ import { describe, expect, it } from "vitest";
 import { ownerActions } from "../src/owner-actions";
 
 // The hosted console's owner actions (src/owner-actions.ts). While an owner
-// action's outcome is unknown, no second one is sent: across a reload
-// (review finding recover-owner-request-after-page-reload), after a job that
-// stopped for a reason other than a refusal before signing
-// (distinguish-job-exit-from-chain-outcome), and at the moment of sending,
-// after whatever check came before it (guard-owner-dispatch-after-async-verification);
-// one tab never replaces or removes another's saved press
-// (preserve-outstanding-owner-request-across-tabs); a browser whose site
-// storage is off sends nothing (keep-console-readable-without-storage); and
-// a job that confirmed a step stays locked whatever its last line says
-// (keep-confirmed-owner-step-locked).
+// action's outcome is unknown, no second one is sent: across a reload, after
+// a job that stopped for a reason other than a refusal before signing, and at
+// the moment of sending, after whatever check came before it; one tab never
+// replaces or removes another's saved press; a browser whose site storage is
+// off sends nothing; and a job that confirmed a step stays locked whatever its
+// last line says.
 
 const JOB = "9b1d4c07e2a85f36";
 const COSIGN = "c6eddfe0f627fb9961995024a206112d898ac536171acc6e79ea9485d27ab1f9";
@@ -158,7 +154,6 @@ describe("an owner job that ends failed", () => {
   });
 
   it("reads the server's record of the press again when the operator checks again, and sends nothing", async () => {
-    // Review finding make-recovery-recheck-read-status.
     const p = await cosignEndingWith(
       "failed: it stopped, and a transaction may already be submitted: refresh and check the fleet, the queue and the vault on chain before acting again",
     );
@@ -214,14 +209,14 @@ describe("an owner action checked before it is sent", () => {
   });
 
   it("sends nothing from a control drawn for another fleet than the signer now acts on, and names its fleet when it sends", async () => {
-    // Review finding bind-owner-press-to-displayed-fleet: a refresh read a
+    // A refresh read a
     // signer acting on a redeployed fleet before the old controls were replaced.
     const signer = { ready: true, fleet: FLEET };
     const p = page(siteStorage(), () => json(202, { id: JOB, action: "freeze the fleet", state: "done", log: [] }), signer);
     signer.fleet = "preprod:4d1e2c3b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f00f#0";
     await p.owner.run("/freeze", undefined, () => {}, FLEET);
     expect(p.calls).toEqual([]);
-    // Review finding explain-stale-fleet-refusal: the page says why, and the control stays off.
+    // The page says why, and the control stays off.
     expect(p.said.at(-1)).toBe("Not sent: this control was drawn for another fleet than the server's signer acts on now. Refresh the page and check the fleet before pressing again.");
     await p.owner.run("/freeze", undefined, () => {}, signer.fleet);
     expect(posts(p.calls).map((c) => c.fleet)).toEqual([signer.fleet]);
@@ -248,7 +243,7 @@ describe("two tabs of the hosted console", () => {
 
 describe("two tabs pressing at the same moment", () => {
   it("send one owner action when both press on the same reading of the signer, before either press reaches the other tab", async () => {
-    // Review finding serialize-cross-tab-owner-claims: neither tab's site
+    // Neither tab's site
     // storage shows the other's press when it presses. The signer runs a
     // press only when it names the latest job (owner-signer.ts): of two made
     // on the same reading, the first runs and the second is refused.

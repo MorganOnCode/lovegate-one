@@ -1,11 +1,11 @@
 // The live demo agent's float on a Yaci devnet at the lowest balance a paid
 // call may leave it (its 4 ADA fee reserve). On preprod the agent kept paying
-// while its co-sign requests expired unanswered, until the float could not
-// pay a refill's own fee and no refill could be built again. Here a request is queued from that float
-// and left to expire; a later round's replacement must still build, wait for
-// the owner (8 ADA plus the protocol fee is above the 8 ADA co-sign amount),
-// and land once the owner co-signs; the next call is then paid
-// through the agent's own payment step. A float of 2 ADA cannot build that
+// while its co-sign requests expired unanswered, until the float could not pay
+// a refill's own fee and no refill could be built again. Here a request is
+// queued from that float and left to expire; a later round's replacement must
+// still build, wait for the owner (8 ADA plus the protocol fee is above the 8
+// ADA co-sign amount), and land once the owner co-signs; the next call is then
+// paid through the agent's own payment step. A float of 2 ADA cannot build that
 // replacement at all. A refill whose submit answer is lost is held, and no
 // second refill is sent for it. Runs only when a devnet is up.
 
@@ -146,8 +146,7 @@ const lovelaceAt = async (provider: YaciProvider, address: string) =>
       // The next call, through the live agent's own payment step: built from
       // one read of the float, signed by the agent's wallet once the reserve
       // holds, and sent through the payment hold, which holds it from the
-      // moment its bytes leave until its own lookup finds it (review finding
-      // exercise-production-payment-hold).
+      // moment its bytes leave until its own lookup finds it.
       const sellerBefore = await lovelaceAt(provider, seller.address);
       const payments = new RefillHold(() => chainSlot(provider));
       const call = await sendCallPayment(payments, { network, provider }, agent.wallet, seller.address, LIVE_ADA, await chainSlot(provider));
@@ -184,7 +183,7 @@ const lovelaceAt = async (provider: YaciProvider, address: string) =>
   it(
     "holds a refill whose submit answer is lost and sends no second one",
     async () => {
-      // Review finding retain-unresolved-refill-across-rounds: the node takes
+      // The node takes
       // the refill, then the connection drops before the answer arrives.
       const { provider, input, ctx, agent, deployment, vault } = await liveVault("10");
       let submits = 0;

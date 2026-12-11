@@ -9,7 +9,7 @@ import { afterAll, describe, expect, it } from "vitest";
 // The console server's queue route (vite.config.ts, localFiles). A queued
 // co-sign request tells the agent its refill still waits, so the hosted
 // demo's server, whose owner signer removes an entry once the refill is
-// readable, removes none itself (review finding retain-browser-cosign-until-ready).
+// readable, removes none itself.
 
 const data = mkdtempSync(join(tmpdir(), "console-data-"));
 process.env.CONSOLE_DATA_ROOT = data;

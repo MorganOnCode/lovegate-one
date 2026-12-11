@@ -8,9 +8,9 @@ import { afterAll, describe, expect, it } from "vitest";
 import { koiosProxyHooks } from "../vite.config";
 
 // The hosted demo's /koios relay (vite.config.ts, koiosProxyHooks) passes
-// Koios's body to the page inertly, without Koios's headers. Review finding
-// decode-hosted-koios-response: a browser asks for compressed answers, and
-// compressed bytes without their Content-Encoding are unreadable to the page.
+// Koios's body to the page inertly, without Koios's headers. A browser asks
+// for compressed answers, and compressed bytes without their Content-Encoding
+// are unreadable to the page.
 
 // What Koios answers to a tip read on preprod, compressed whenever the request accepts gzip.
 const TIP = [{ hash: "3".repeat(64), epoch_no: 155, abs_slot: 112_240_000, epoch_slot: 6_400, block_height: 4_118_230, block_time: 1_796_990_000 }];

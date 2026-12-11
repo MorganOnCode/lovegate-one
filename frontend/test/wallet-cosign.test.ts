@@ -5,11 +5,8 @@ import { settleWalletCosign, signAndSubmitPartial } from "../src/wallet";
 // A refill the owner co-signed with the browser wallet: its queue entry tells
 // the agent the refill still waits, so it goes only once the chain shows the
 // request's own transaction at the float and the vault, and a removal that
-// fails is told apart from the refill (review findings
-// retain-browser-cosign-until-ready, verify-wallet-refill-identity and
-// report-wallet-cleanup-separately), and a submit whose answer was lost is
-// settled by the request's hash, never by a second signature
-// (distinguish-wallet-dispatch-from-answer).
+// fails is told apart from the refill, and a submit whose answer was lost is
+// settled by the request's hash, never by a second signature.
 
 const HASH = "c6eddfe0f627fb9961995024a206112d898ac536171acc6e79ea9485d27ab1f9";
 const OTHER = "5750c87e0f627fb9961995024a206112d898ac536171acc6e79ea9485d27ab1f";
@@ -96,7 +93,7 @@ describe("a co-sign submit whose answer was lost", () => {
     const c = cleanup(ok);
     await settleWalletCosign(HASH, undefined, () => Promise.reject(new Error(`tx ${HASH} was not confirmed in time`)), c.remove, c.say);
     expect(c.removed).toEqual([]);
-    // Review finding retain-wallet-unknown-after-timeout: still unknown, never "Submitted".
+    // Still unknown, never "Submitted".
     expect(c.says.at(-1)).toBe(
       "The submit of c6eddfe0…7ab1f9 got no answer and the float and the vault do not show it yet, so whether it went is unknown and it stays in the queue. Do not co-sign it again; the agent retires it once the chain settles it.",
     );

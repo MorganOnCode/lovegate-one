@@ -43,7 +43,7 @@ describe("waiting for a refill", () => {
 });
 
 describe("waiting for a refill whose vault output an owner's limits change spent", () => {
-  // Review finding distinguish-spent-output-from-lagging-index: the owner's
+  // The owner's
   // co-sign keeps its queue entry until the vault's outputs view is past the
   // refill. The history index can name the refill while that view still
   // lists the vault output the refill spent (`BEFORE`).
@@ -104,11 +104,10 @@ describe("waiting for a refill whose vault output an owner's limits change spent
 });
 
 describe("waiting for a transaction at an address", () => {
-  // Review findings distinguish-spent-output-from-lagging-index (waitForTx
-  // is not weakened for its other callers) and align-funding-history-read-cost
-  // (the float top-up discloses what each poll reads): only the address
-  // listing the transaction's own output ends the wait, and each poll reads
-  // the transaction's outputs and then the address's outputs, nothing else.
+  // waitForTx's other callers rely on it, and the float top-up discloses what
+  // each poll reads: only the address listing the transaction's own output
+  // ends the wait, and each poll reads the transaction's outputs and then the
+  // address's outputs, nothing else.
   it("keeps waiting while only the address's history names it, with two reads a poll", async () => {
     vi.useFakeTimers();
     const reads: string[] = [];
