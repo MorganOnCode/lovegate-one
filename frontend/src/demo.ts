@@ -115,7 +115,7 @@ const S = {
   /** The owner signer answers and acts on this page's deployment. */
   signer: false,
   signerWhy: "",
-  job: null as (Job & { place: OwnerPlace; kind: string }) | null,
+  job: null as (Job & { place: OwnerPlace; kind: string; path?: string }) | null,
   /** An owner action whose outcome the page could not read: owner controls stay off. */
   unresolved: null as string | null,
   /** Hashes already drawn, so each payment or refill moves a coin once. */
@@ -130,6 +130,10 @@ const S = {
   depositVault: null as string | null,
   /** The last finished action at each control, kept until the next press there. */
   receipts: {} as Partial<Record<OwnerPlace, Receipt>>,
+  /** Requests the owner co-signed: a queue read begun before that is not offered again. */
+  consumed: new Set<string>(),
+  /** When a confirmed freeze or unfreeze set `frozen`: a fleet read begun earlier does not undo it. */
+  fleetSettledAt: 0,
   /** The request a decline is under way for: its controls stay off until it answers. */
   declining: null as string | null,
   /** Requests declined from this page, for the activity list: a decline leaves no record on chain. */
@@ -330,7 +334,7 @@ const randomId = () => [...crypto.getRandomValues(new Uint8Array(8))].map((b) =>
 // The press being followed, kept in this browser before it is sent: a reload
 // finds it again by its request id instead of losing an action whose outcome
 // is not known yet.
-type Pressed = { requestId: string; kind: string; place: OwnerPlace };
+type Pressed = { requestId: string; kind: string; place: OwnerPlace; path: string };
 const PRESSED = "devex-demo-owner-press";
 /** False when this browser cannot keep the press: it is then not sent. */
 function remember(p: Pressed | null): boolean {
@@ -368,14 +372,14 @@ const DONE_TEXT: Record<string, string> = {
 async function runOwner(place: OwnerPlace, kind: string, path: string, body?: unknown): Promise<void> {
   if (S.job || ownerOff()) return;
   const requestId = randomId();
-  if (!remember({ requestId, kind, place })) {
+  if (!remember({ requestId, kind, place, path })) {
     // Without it a reload could not find this press again, and an unknown
     // outcome could be pressed a second time.
     S.receipts[place] = { ok: false, text: "Not started: this browser cannot store a record of the press (site storage is off), so it is not sent", at: Date.now() };
     draw();
     return;
   }
-  S.job = { place, kind, state: "starting", log: [] };
+  S.job = { place, kind, path, state: "starting", log: [] };
   S.receipts[place] = undefined;
   draw();
   let res: Response;
@@ -388,7 +392,7 @@ async function runOwner(place: OwnerPlace, kind: string, path: string, body?: un
     });
     job = await res.json();
   } catch {
-    return recoverRequest({ requestId, kind, place });
+    return recoverRequest({ requestId, kind, place, path });
   }
   if (res.status >= 400 && res.status < 500 && job.error) {
     // Refused before anything ran: nothing to reconcile.
@@ -398,11 +402,12 @@ async function runOwner(place: OwnerPlace, kind: string, path: string, body?: un
     draw();
     return;
   }
-  if (!res.ok || !job.id) return recoverRequest({ requestId, kind, place });
-  await followJob({ ...job, place, kind });
+  if (!res.ok || !job.id) return recoverRequest({ requestId, kind, place, path });
+  await followJob({ ...job, place, kind, path });
 }
 
-async function followJob(job: Job & { place: OwnerPlace; kind: string }): Promise<void> {
+type PageJob = Job & { place: OwnerPlace; kind: string; path?: string };
+async function followJob(job: PageJob): Promise<void> {
   let done = job;
   S.job = done;
   draw();
@@ -412,7 +417,7 @@ async function followJob(job: Job & { place: OwnerPlace; kind: string }): Promis
       const res = await fetch(`/api/owner/jobs/${job.id}`);
       if (res.status === 404) return lockUnknown(`"${job.action}"`, true, () => void followJob(job));
       if (!res.ok) throw new Error(`status ${res.status}`);
-      done = { ...(await res.json()), place: job.place, kind: job.kind };
+      done = { ...(await res.json()), place: job.place, kind: job.kind, path: job.path };
       S.job = done;
       draw();
     } catch {
@@ -428,6 +433,7 @@ async function followJob(job: Job & { place: OwnerPlace; kind: string }): Promis
   if (done.state === "done") {
     remember(null);
     S.unresolved = null;
+    settled(job.kind, job.path);
     S.receipts[job.place] = { ok: true, text: DONE_TEXT[job.kind] ?? "Done", hashes, at: Date.now() };
     ownerLanded(done, hashes);
   } else if (failure.startsWith("refused before signing")) {
@@ -445,12 +451,29 @@ async function followJob(job: Job & { place: OwnerPlace; kind: string }): Promis
   void refreshAfterOwner();
 }
 
+/**
+ * What a confirmed owner action has changed, applied before its controls are
+ * drawn again: a co-signed request is no longer waiting, and an applied
+ * freeze or unfreeze is the fleet's state. The next reads confirm it.
+ */
+function settled(kind: string, path: string | undefined): void {
+  const cosigned = /^\/cosign\/([0-9a-f]{64})$/.exec(path ?? "")?.[1];
+  if (kind === "approve" && cosigned) {
+    S.consumed.add(cosigned);
+    S.pending = S.pending.filter((p) => p.file !== cosigned);
+  }
+  if (kind === "freeze" || kind === "unfreeze") {
+    S.frozen = kind === "freeze";
+    S.fleetSettledAt = Date.now();
+  }
+}
+
 async function recoverRequest(p: Pressed): Promise<void> {
   try {
     const res = await fetch(`/api/owner/requests/${p.requestId}`);
     if (res.status === 404) return lockUnknown(`the "${p.kind}" press`, true, () => void recoverRequest(p));
     if (!res.ok) throw new Error(`status ${res.status}`);
-    return await followJob({ ...(await res.json()), place: p.place, kind: p.kind });
+    return await followJob({ ...(await res.json()), place: p.place, kind: p.kind, path: p.path });
   } catch {
     lockUnknown(`the "${p.kind}" press`, false, () => void recoverRequest(p));
   }
@@ -495,18 +518,32 @@ function lockUnknown(what: string, missing: boolean, retry: () => void, failure 
 }
 
 /**
- * The transactions a job's receipt names, in order: each confirmed step by
- * what it was (a freeze's proposal and change), else the last one sent.
+ * Every transaction a job's receipt names, in the order first seen, with the
+ * last thing known of it: confirmed (by what it was: a freeze's proposal or
+ * change), or only signed, or sent and not confirmed. A partial job names the
+ * step left unsettled, so the operator checks that transaction on chain.
  */
 function txHashes(log: string[]): { label: string; hash: string }[] {
-  const steps = log.flatMap((l) => {
-    const m = /^(.*): ([0-9a-f]{64})$/.exec(l);
-    if (!m) return [];
-    return [{ label: /\(propose\)/.test(m[1]!) ? "Proposal" : /\(apply\)/.test(m[1]!) ? "Change" : "", hash: m[2]! }];
+  const txs = new Map<string, { status: "signed" | "sent" | "confirmed"; what: string }>();
+  let proposed = false;
+  for (const l of log) {
+    const stage = /^stage: (signed|sent) ([0-9a-f]{64})$/.exec(l);
+    if (stage) {
+      const was = txs.get(stage[2]!);
+      if (was?.status !== "confirmed") txs.set(stage[2]!, { status: stage[1] as "signed" | "sent", what: was?.what ?? (proposed ? "Change" : "") });
+      continue;
+    }
+    const step = /^(.*): ([0-9a-f]{64})$/.exec(l);
+    if (!step) continue;
+    const what = /\(propose\)/.test(step[1]!) ? "Proposal" : /\(apply\)/.test(step[1]!) ? "Change" : "";
+    txs.set(step[2]!, { status: "confirmed", what });
+    if (what === "Proposal") proposed = true;
+  }
+  return [...txs].map(([hash, t]) => {
+    const state = t.status === "confirmed" ? "" : t.status === "signed" ? "signed, not sent" : "sent, not confirmed";
+    const label = [t.what, state].filter(Boolean).join(", ");
+    return { label: label.charAt(0).toUpperCase() + label.slice(1), hash };
   });
-  if (steps.length) return steps;
-  const sent = [...log].reverse().map((l) => /^stage: (?:signed|sent) ([0-9a-f]{64})$/.exec(l)?.[1]).find(Boolean);
-  return sent ? [{ label: "Sent, not confirmed", hash: sent }] : [];
 }
 
 /** A finished owner action's money, drawn moving once. */
@@ -530,8 +567,15 @@ function txStage(lines: string[]): number {
   return last?.startsWith("stage: sent") ? 3 : last?.startsWith("stage: signed") ? 2 : last?.startsWith("stage: built") ? 1 : 0;
 }
 
-/** The job's track: a freeze's proposal, wait and change, or one transaction's stages; `target` stages are done. */
-function jobTrack(job: Job & { kind: string }): { labels: string[]; key: string; target: number; sub: string } {
+type Track = { labels: string[]; key: string; target: number };
+
+/**
+ * The job's tracks: one transaction's Built, Signed, Sent and On chain; or a
+ * freeze's Proposed, Waiting to apply and Applied, with the stages of the
+ * transaction under way (the proposal, then the change) on a track of its own.
+ * `target` is how many steps are done.
+ */
+function jobTrack(job: Job & { kind: string }): { main: Track; tx?: Track & { name: string }; sub: string } {
   const log = job.log ?? [];
   if (job.kind === "freeze" || job.kind === "unfreeze") {
     const proposed = log.some((l) => /\(propose\)/.test(l));
@@ -540,20 +584,26 @@ function jobTrack(job: Job & { kind: string }): { labels: string[]; key: string;
     // After the wait, stage lines belong to the change itself.
     const changing = w >= 0 && log.slice(w + 1).some((l) => l.startsWith("stage: "));
     const target = applied ? 3 : changing ? 2 : proposed ? 1 : 0;
-    // The last stage a receipt line shows reached, never the one after it.
-    const n = txStage(changing ? log.slice(w + 1) : log);
-    const tx = n === 0 ? "building" : TX_STAGES[n - 1]!.toLowerCase();
     const until = w >= 0 ? /waiting until (\S+) to apply/.exec(log[w]!)?.[1] : undefined;
-    const sub = target === 0 ? `Proposal: ${tx}` : target === 1 ? (until ? `Applies after ${hhmm(Date.parse(until))} UTC` : "Proposal on chain") : target === 2 ? `Change: ${tx}` : "";
-    return { labels: ["Proposed", "Waiting to apply", "Applied"], key: `job-${job.id ?? "new"}-${job.kind}`, target, sub };
+    const main = { labels: ["Proposed", "Waiting to apply", "Applied"], key: `job-${job.id ?? "new"}-${job.kind}`, target };
+    const onChange = changing || applied;
+    const tx = {
+      name: onChange ? "Change" : "Proposal",
+      labels: TX_STAGES,
+      key: `job-${job.id ?? "new"}-${onChange ? "change" : "proposal"}`,
+      target: (onChange ? applied : proposed) ? 4 : txStage(onChange ? log.slice(w + 1) : log),
+    };
+    const sub = target === 1 && until ? `Applies after ${hhmm(Date.parse(until))} UTC` : "";
+    return { main, tx, sub };
   }
-  return { labels: TX_STAGES, key: `job-${job.id ?? "new"}`, target: job.state === "done" ? 4 : txStage(log), sub: "" };
+  return { main: { labels: TX_STAGES, key: `job-${job.id ?? "new"}`, target: job.state === "done" ? 4 : txStage(log) }, sub: "" };
 }
 
-/** Resolves once a finished job's track has stepped to the last stage it reached. */
+/** Resolves once a finished job's tracks have stepped to the last stage each reached. */
 async function trackSettled(job: Job & { kind: string }): Promise<void> {
   const t = jobTrack(job);
-  for (let i = 0; i < 12 && (shownStage.get(t.key)?.i ?? 0) < t.target; i++) {
+  const behind = () => [t.main, ...(t.tx ? [t.tx] : [])].some((x) => (shownStage.get(x.key)?.i ?? 0) < x.target);
+  for (let i = 0; i < 16 && behind(); i++) {
     draw();
     await new Promise((r) => setTimeout(r, STEP_MS));
   }
@@ -562,9 +612,6 @@ async function trackSettled(job: Job & { kind: string }): Promise<void> {
   await new Promise((r) => setTimeout(r, STEP_MS * 2));
 }
 
-// Stages are drawn one at a time in order, from the first, so a stage
-// reached between two polls, or before the page first saw the transaction, is
-// still passed through.
 // A step is taken by time, not by redraw: several redraws close together
 // must not skip a stage.
 const STEP_MS = 450;
@@ -599,34 +646,43 @@ function pickHero(): void {
   S.hero = S.d?.vaults.find((v) => v.name === name) ?? null;
 }
 
-let liveReading = false;
-async function readLive(): Promise<void> {
-  if (liveReading) return;
-  liveReading = true;
+let liveRun: Promise<void> | null = null;
+/**
+ * The live status and the queue. One read runs at a time; a poll while one
+ * runs shares it, and `fresh` waits for it and reads again, so a caller that
+ * needs the queue as it stands after its own action never gets an older one.
+ */
+async function readLive(fresh = false): Promise<void> {
+  if (liveRun && !fresh) return liveRun;
+  while (liveRun) await liveRun.catch(() => {});
+  liveRun = readLiveOnce();
   try {
-    const [live, pending] = await Promise.all([
-      fetch("/api/live-agent/status").then((r) => (r.ok ? (r.json() as Promise<LiveStatus>) : null)).catch(() => null),
-      fetch("/api/pending").then((r) => (r.ok ? (r.json() as Promise<{ file: string; request?: PendingCosign }[]>) : null)).catch(() => null),
-    ]);
-    const before = S.live;
-    // A failed read keeps the last good reading, and the page says it is old.
-    S.liveError = live === null;
-    if (live) S.live = live;
-    S.pendingError = pending === null;
-    if (pending) {
-      S.pending = pending.flatMap((item) => {
-        // The same per-row check the CLI applies; a malformed row is not offered for signing.
-        const row = item.request === undefined ? undefined : queueRow(item.file, JSON.stringify(item.request));
-        return row?.request && item.file === row.request.id ? [{ file: item.file, request: row.request }] : [];
-      });
-    }
-    if (S.d && S.hero?.name !== (S.live?.vault ?? S.depositVault)) pickHero();
-    if (live) animateLive(before, live);
-    if (live?.events.some((e) => e.kind === "refill" && e.hash && !S.seenHistory.has(e.hash))) scheduleHistory();
-    draw();
+    await liveRun;
   } finally {
-    liveReading = false;
+    liveRun = null;
   }
+}
+async function readLiveOnce(): Promise<void> {
+  const [live, pending] = await Promise.all([
+    fetch("/api/live-agent/status").then((r) => (r.ok ? (r.json() as Promise<LiveStatus>) : null)).catch(() => null),
+    fetch("/api/pending").then((r) => (r.ok ? (r.json() as Promise<{ file: string; request?: PendingCosign }[]>) : null)).catch(() => null),
+  ]);
+  const before = S.live;
+  // A failed read keeps the last good reading, and the page says it is old.
+  S.liveError = live === null;
+  if (live) S.live = live;
+  S.pendingError = pending === null;
+  if (pending) {
+    S.pending = pending.flatMap((item) => {
+      // The same per-row check the CLI applies; a malformed row is not offered for signing.
+      const row = item.request === undefined ? undefined : queueRow(item.file, JSON.stringify(item.request));
+      return row?.request && item.file === row.request.id && !S.consumed.has(item.file) ? [{ file: item.file, request: row.request }] : [];
+    });
+  }
+  if (S.d && S.hero?.name !== (S.live?.vault ?? S.depositVault)) pickHero();
+  if (live) animateLive(before, live);
+  if (live?.events.some((e) => e.kind === "refill" && e.hash && !S.seenHistory.has(e.hash))) scheduleHistory();
+  draw();
 }
 
 /** The chain's own figures: fleet, each vault, the fee, and the hero's wallet. */
@@ -637,7 +693,9 @@ async function readChain(): Promise<void> {
   pickHero();
   draw();
   try {
-    S.frozen = (await new Fleet(input, fleetOf(d)).read()).frozen;
+    const asked = Date.now();
+    const fleet = await new Fleet(input, fleetOf(d)).read();
+    if (asked >= S.fleetSettledAt) S.frozen = fleet.frozen;
   } catch {
     // Left as last read: the stop panel says so through the agent's own log too.
   }
@@ -685,7 +743,7 @@ function refreshChain(): void {
 
 /** After an owner action: the record, the queue and the chain as they now stand. */
 async function refreshAfterOwner(): Promise<void> {
-  await readLive();
+  await readLive(true);
   refreshChain();
 }
 
@@ -894,8 +952,14 @@ function redraw(el: HTMLElement, key: string | null, build: () => (Node | string
 
 function jobBox(text: string, j: Job & { kind: string }): HTMLElement {
   const t = jobTrack(j);
-  const i = smooth(t.key, t.target);
-  return h("div", { style: "width:100%" }, h("div", { class: "jobline" }, text), trackEl(t.labels, i, i < t.labels.length), ...(t.sub ? [h("div", { class: "mono muted", style: "margin-top:4px" }, t.sub)] : []));
+  const i = smooth(t.main.key, t.main.target);
+  const parts: (Node | string)[] = [h("div", { class: "jobline" }, text), trackEl(t.main.labels, i, i < t.main.labels.length)];
+  if (t.sub) parts.push(h("div", { class: "mono muted", style: "margin-top:4px" }, t.sub));
+  if (t.tx) {
+    const k = smooth(t.tx.key, t.tx.target);
+    parts.push(h("div", { class: "mono muted", style: "margin-top:8px" }, `${t.tx.name} transaction`), trackEl(t.tx.labels, k, k < t.tx.labels.length));
+  }
+  return h("div", { style: "width:100%" }, ...parts);
 }
 
 function draw(): void {
@@ -1286,9 +1350,21 @@ function drawMore(d: DeploymentRecord, v: VaultDeployment, feesText: string, wai
     h("b", {}, S.feeFloor === null ? "reading…" : `${S.feeRate}%, at least ${fmt(S.feeFloor)} ADA`),
   );
   const off = ownerOff();
-  const key = `${v.name}:${v.maxSpend}:${v.cosignAbove}:${S.history?.spends.length ?? -1}:${off}:${waiting}:${S.job?.place ?? ""}:${S.job?.state ?? ""}:${(S.job?.log ?? []).length}:${S.receipts.limits?.at ?? 0}`;
-  if (key === moreDrawn) return;
-  moreDrawn = key;
+  // The form is rebuilt only when what it offers changes, so typed values
+  // survive the redraws; its job track and receipt are drawn every time below.
+  const key = `${v.name}:${v.maxSpend}:${v.cosignAbove}:${S.history?.spends.length ?? -1}:${off}:${waiting}:${Boolean(S.job)}`;
+  if (key !== moreDrawn) {
+    moreDrawn = key;
+    drawLimitsForm(v, off, waiting);
+    drawTrail(v);
+  }
+  const lj = $("#limits-job");
+  if (S.job?.place === "limits") redraw(lj, null, () => [jobBox("Changing the limits…", S.job!)]);
+  else redraw(lj, `r:${S.receipts.limits?.at ?? ""}`, () => [receiptEl("limits")]);
+  void d;
+}
+
+function drawLimitsForm(v: VaultDeployment, off: string, waiting: boolean): void {
   // Limits
   $("#m-limits-h").textContent = `Change ${v.name}'s limits`;
   const field = (label: string, name: string, value: bigint) =>
@@ -1303,7 +1379,7 @@ function drawMore(d: DeploymentRecord, v: VaultDeployment, feesText: string, wai
     field(`Budget per ${per(v.interval)}`, "budget", v.maxSpend),
     field("Approval above", "cosign", v.cosignAbove),
     h("p", { style: "margin-top:8px" }, submit),
-    S.job?.place === "limits" ? jobBox("Changing the limits…", S.job) : receiptEl("limits"),
+    h("div", { id: "limits-job" }),
   ) as HTMLFormElement;
   form.addEventListener("submit", (e) => {
     e.preventDefault();
@@ -1311,7 +1387,9 @@ function drawMore(d: DeploymentRecord, v: VaultDeployment, feesText: string, wai
     void runOwner("limits", "limits", "/limits", { name: v.name, budget: String(data.get("budget")), cosign: String(data.get("cosign")) });
   });
   $("#m-limits").replaceChildren(form);
-  // Trail
+}
+
+function drawTrail(v: VaultDeployment): void {
   if (S.history) {
     const history = S.history;
     const b = h("button", { class: "btn", type: "button" }, "Download the trail (CSV)") as HTMLButtonElement;
@@ -1327,7 +1405,6 @@ function drawMore(d: DeploymentRecord, v: VaultDeployment, feesText: string, wai
       history.complete ? "" : h("p", {}, `Not checked as complete: ${history.gaps.join("; ")}.`),
     );
   }
-  void d;
 }
 
 /** The vesting drips, read only when their panel opens: no reads for a folded panel. */
@@ -1458,9 +1535,9 @@ async function decline(id: string): Promise<void> {
   } catch {
     answered = null;
   }
-  // The queue as it now stands, read before the controls come back.
+  // The queue as it stands after the answer, read before the controls come back.
+  await readLive(true);
   S.declining = null;
-  await readLive();
   const still = S.pendingError ? null : S.pending.some((p) => p.file === id);
   if (answered?.ok) {
     S.receipts.s3 = { ok: true, text: "Declined: nothing was signed or sent", at: Date.now() };

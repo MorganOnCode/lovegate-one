@@ -17,3 +17,16 @@ export function roundStep(s: { frozen: boolean; waiting: boolean; round: number;
   if ((s.round - 2) % s.cosignEvery === 0) return "ask-cosign";
   return "buy";
 }
+
+/**
+ * The refill a round asks for when the float is near its reserve: back up to
+ * the float's target, and never less than a call plus the reserve, so it is
+ * positive whatever the owner's co-sign threshold (zero included). Whether
+ * it needs the owner is the vault's own quote: the refill plus its fee
+ * against that threshold.
+ */
+export function reserveRefill(float: bigint, target: bigint, price: bigint): bigint {
+  const toTarget = target - float;
+  const least = price + FLOAT_FEE_RESERVE;
+  return toTarget > least ? toTarget : least;
+}

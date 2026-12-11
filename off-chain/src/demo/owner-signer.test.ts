@@ -238,6 +238,29 @@ describe("the owner signer", () => {
     expect(s.runs).toEqual([["deposit", "agent-3", "50"]]);
   });
 
+  // The match is on the exact operation, made before the queue and vault
+  // checks: a refill that started waiting after the first delivery does not
+  // turn the same press into "not started", and two co-sign requests whose
+  // shortened labels agree are still told apart by their full hashes.
+  it("matches a press delivered again on its exact operation, before the checks that may have changed", async () => {
+    const waitingFor: string[] = [];
+    const s = await start({ waitingFor });
+    const started = await (await s.post("/owner/deposit", { name: "agent-3" }, ORIGIN, "00112233aabbccdd")).json();
+    await s.settled(started.id);
+    waitingFor.push("agent-3");
+    const again = await s.post("/owner/deposit", { name: "agent-3" }, ORIGIN, "00112233aabbccdd");
+    expect([again.status, (await again.json()).id]).toEqual([200, started.id]);
+
+    const first = await (await s.post(`/owner/cosign/${ID}`, undefined, ORIGIN, "aabbccdd00112233")).json();
+    await s.settled(first.id);
+    const sameLabel = `${ID.slice(0, 8)}${"0".repeat(56)}`;
+    expect((await s.post(`/owner/cosign/${sameLabel}`, undefined, ORIGIN, "aabbccdd00112233")).status).toBe(409);
+    expect(s.runs).toEqual([
+      ["deposit", "agent-3", "50"],
+      ["cosign", ID],
+    ]);
+  });
+
   it("answers other actions when the deployment record cannot be read", async () => {
     const s = await start({
       vaults: () => {

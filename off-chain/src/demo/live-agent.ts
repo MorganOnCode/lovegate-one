@@ -21,7 +21,7 @@ import {
 import { chainTime, Vault } from "../vault.js";
 import { unknownSubmitHash } from "../providers.js";
 import { requirePublicPreprod } from "./live-boundary.js";
-import { ADA, roundStep } from "./live-round.js";
+import { ADA, reserveRefill, roundStep } from "./live-round.js";
 
 // The live demo's agent: the demo agent (agent.ts) on a loop that does not
 // end, so a console shows a vault at work. Each round it does one thing:
@@ -66,6 +66,8 @@ const record = deploymentName(env);
 const wallet = await walletFromMnemonic(provider, env.networkId, mnemonic);
 // The price this demo agrees to pay per call; an invoice for any other amount is not paid.
 const CALL_PRICE = ADA;
+// The float the agent keeps topped up to between rounds.
+const FLOAT_TARGET = 8n * ADA;
 const ada = (q: bigint) => `${(Number(q) / 1e6).toFixed(2)} ADA`;
 const log = (text: string) => console.log(`${new Date().toISOString().slice(0, 19)}Z ${text}`);
 
@@ -108,7 +110,7 @@ function client() {
   const v = d?.vaults.find((x) => x.name === name);
   if (!d || !v) throw new Error(`No vault ${name} in deployments/${record}.json`);
   if (v.budget.policyId !== "") throw new Error(`${name} budgets a token; the live agent pays ADA`);
-  return { d, agent: new AgentClient(new Vault({ provider, network }, v, contextOf(d)), wallet, { floatTarget: 8n * ADA, onCosign: queueWriter(d) }) };
+  return { d, agent: new AgentClient(new Vault({ provider, network }, v, contextOf(d)), wallet, { floatTarget: FLOAT_TARGET, onCosign: queueWriter(d) }) };
 }
 
 /** This vault's request still waiting for the owner, after removing its expired ones. */
@@ -185,12 +187,13 @@ async function askForCosign(agent: AgentClient): Promise<void> {
 }
 
 /**
- * Refill the float up to the co-sign amount, the most the agent may move
- * without the owner, so it keeps its fee reserve whether or not the owner
- * answers the scheduled request.
+ * Refill the float when it nears its fee reserve, back up to its target. The
+ * vault's quote decides whether the owner must co-sign: the refill plus its
+ * protocol fee above the co-sign threshold needs the owner, and anything at
+ * or below it goes through on the agent's key alone.
  */
 async function refillReserve(agent: AgentClient, float: bigint): Promise<void> {
-  const amount = agent.vault.deployment.cosignAbove;
+  const amount = reserveRefill(float, FLOAT_TARGET, CALL_PRICE);
   const r = await agent.requestRefill(amount);
   if (r.status === "needs-cosign") return log(`the float (${ada(float)}) is near its fee reserve; its ${ada(amount)} refill needs the owner: ${r.pending.id}`);
   await waitForRefill(provider, r.txHash, agent.vault);

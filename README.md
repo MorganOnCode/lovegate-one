@@ -348,7 +348,9 @@ relayed for this network:
   chain before acting again. The page names each press with a request id it
   keeps in the browser before sending; the same id sent again gets the job it
   already started, and a reloaded page finds that job by its id instead of
-  pressing again.
+  pressing again. The signer keeps its latest 20 jobs in memory only: after
+  a restart, or once a job leaves those 20, its id is unknown and the page
+  asks the operator to check the chain.
 - The console relays `/api/owner` to it when started with
   `OWNER_SIGNER_PORT` set, only under the dev server (never `vite preview`),
   and only when its `--host` is loopback or `OWNER_CONSOLE_HOST`, which must
@@ -365,8 +367,30 @@ relayed for this network:
   while the fleet is frozen (the freeze blocks vault withdrawals; the float is
   the agent's own wallet) and while one of its refills waits for the owner.
   It keeps 4 ADA in its float for the next refill's own fee: below that plus
-  a call's price it refills up to the co-sign amount instead of paying, so an
-  unanswered request that expires never leaves it unable to build a refill.
+  a call's price it refills the float back to its 8 ADA target instead of
+  paying, so an unanswered request that expires never leaves it unable to
+  build a refill. That refill goes through on the agent's key when the
+  refill plus its protocol fee is within the co-sign amount, and otherwise
+  waits for the owner like any other.
+- In this mode the console shows the demo page (`frontend/src/demo.ts`)
+  instead of the operator console: three numbered steps (fund the vault,
+  watch the agent spend, approve a bigger refill), the live agent's money
+  moving between vault, wallet and seller, each payment's stages (built,
+  signed, sent, on chain), a status for every agent, and freeze as a
+  secondary emergency stop. It reads the live agent's log as parsed state at
+  `/api/live-agent/status` every 5 seconds, and the chain every 90 seconds.
+  It shows no wallet button; More holds a check of whether a browser wallet
+  would connect. To serve it under an HTTPS name in front of the dev server
+  (for example with `tailscale serve`), set `CONSOLE_PUBLIC_HOST` to that name
+  and add its origin to `OWNER_SIGNER_ORIGINS`. The
+  [demo walkthrough](docs/demo-walkthrough.md#the-hosted-demo-console) says
+  what each step shows. `OWNER_DEPOSIT_VAULT` names the one vault "Add 50
+  test ADA" funds, the live agent's; unset, the signer adds to none. A
+  deposit or limits change waits while a refill request for that vault is
+  waiting, since it would void the request. The console's queue deletion
+  serves only the local wallet console; the hosted page declines through
+  the signer.
+- The live agent acts every `LIVE_ROUND_S` seconds (default 30).
 - To stop the mode, stop the signer and the live agent and start the console
   without `OWNER_SIGNER_PORT`.
 

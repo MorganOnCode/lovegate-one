@@ -155,6 +155,12 @@ export function ownerCommand(
   return { error: "not an owner action", status: 404 };
 }
 
+/** An owner operation exactly: its path and its body with keys in order. */
+function operationOf(path: string, body: unknown): string {
+  const canonical = body !== null && typeof body === "object" && !Array.isArray(body) ? Object.fromEntries(Object.entries(body).sort(([a], [b]) => (a < b ? -1 : 1))) : body;
+  return `${path} ${JSON.stringify(canonical ?? null)}`;
+}
+
 async function readJson(req: IncomingMessage): Promise<unknown> {
   let text = "";
   for await (const chunk of req) {
@@ -166,6 +172,8 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
 
 export function createOwnerSigner(opts: OwnerSignerOptions): Server {
   const jobs = new Map<string, Job>();
+  // Each retained job's exact operation, for matching a press delivered again.
+  const ops = new Map<string, string>();
   let running: Job | undefined;
 
   return createServer(async (req, res: ServerResponse) => {
@@ -212,15 +220,21 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
         if (running) return json(409, { error: `busy: ${running.action}`, job: running.id });
         return opts.decline(decline[1]!) ? json(200, { declined: decline[1] }) : json(404, { error: "no such request is waiting" });
       }
-      const cmd = ownerCommand(req.method ?? "", path, body, opts.vaults, opts.depositVault, opts.waiting);
-      if ("error" in cmd) return json(cmd.status, { error: cmd.error });
       // A press delivered again (a retried POST, a replayed request) gets the
-      // job it already started, never a second signature.
+      // job it already started, never a second signature. It is matched on
+      // the exact operation (path, with a co-sign's full request hash, and
+      // body) before the checks of the queue and vaults, whose answers may
+      // have changed since the first delivery. The match lasts as long as
+      // the job is retained: the latest KEEP_JOBS jobs, until the signer
+      // restarts; after that the id is unknown, as GET /owner/requests says.
       const requestId = String(req.headers["x-owner-request"] ?? "");
+      const op = operationOf(path, body);
       const earlier = requestId ? [...jobs.values()].find((j) => j.request === requestId) : undefined;
       if (earlier) {
-        return earlier.action === cmd.action ? json(200, earlier) : json(409, { error: "this request id already started another action", job: earlier.id });
+        return ops.get(earlier.id) === op ? json(200, earlier) : json(409, { error: "this request id already started another action", job: earlier.id });
       }
+      const cmd = ownerCommand(req.method ?? "", path, body, opts.vaults, opts.depositVault, opts.waiting);
+      if ("error" in cmd) return json(cmd.status, { error: cmd.error });
       if (running) return json(409, { error: `busy: ${running.action}`, job: running.id });
 
       const job: Job = {
@@ -232,8 +246,14 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
         startedAt: Date.now(),
       };
       jobs.set(job.id, job);
+      ops.set(job.id, op);
       // A long-running demo keeps only the latest jobs.
-      for (const id of jobs.keys()) if (jobs.size > KEEP_JOBS && id !== job.id) jobs.delete(id);
+      for (const id of jobs.keys()) {
+        if (jobs.size > KEEP_JOBS && id !== job.id) {
+          jobs.delete(id);
+          ops.delete(id);
+        }
+      }
       running = job;
       const raw: string[] = [];
       const line = (text: string) => {
