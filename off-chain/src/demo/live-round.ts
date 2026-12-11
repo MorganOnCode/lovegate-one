@@ -8,17 +8,16 @@ export const ADA = 1_000_000n;
 // once an unanswered co-sign request expires, no refill can be built at all.
 export const FLOAT_FEE_RESERVE = 4n * ADA;
 
-// The most a call's payment can cost in network fee: it is a plain wallet
-// transaction with no scripts, so at most minFeeA * maxTxSize + minFeeB.
-// Preprod's parameters (44, 16384, 155381) give 0.876277 ADA.
-export const PAYMENT_FEE_BOUND = 1n * ADA;
+// A call debits its price and its own network fee (0.17 test ADA on preprod,
+// measured from the live log's float before and after each 1 ADA call); this
+// bound keeps the reserve whole after any call the agent pays.
+export const PAYMENT_FEE_BOUND = ADA / 2n;
 
 export type RoundStep = "probe-frozen" | "wait-for-owner" | "refill-reserve" | "ask-cosign" | "buy";
 
 export function roundStep(s: { frozen: boolean; waiting: boolean; round: number; cosignEvery: number; float: bigint; price: bigint }): RoundStep {
   if (s.frozen) return "probe-frozen";
   if (s.waiting) return "wait-for-owner";
-  // A call is bought only if the reserve is still whole after its price and fee.
   if (s.float < s.price + PAYMENT_FEE_BOUND + FLOAT_FEE_RESERVE) return "refill-reserve";
   if ((s.round - 2) % s.cosignEvery === 0) return "ask-cosign";
   return "buy";

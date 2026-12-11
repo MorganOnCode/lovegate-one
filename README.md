@@ -366,36 +366,15 @@ relayed for this network:
   then a refill above the co-sign amount for the owner. It pauses purchases
   while the fleet is frozen (the freeze blocks vault withdrawals; the float is
   the agent's own wallet) and while one of its refills waits for the owner.
-  It keeps 4 ADA in its float for the next refill's own fee. It buys a call
-  only from 6 ADA or more: the 1 ADA price, up to 1 ADA of the call's network
-  fee (preprod's limit for a transaction without scripts is about 0.88 ADA),
-  and the 4 ADA reserve. Below that it refills instead of paying, back to its
-  8 ADA target and never by less than 6 ADA, so an unanswered request that
-  expires never leaves it unable to build a refill. That refill goes through
-  on the agent's key when the refill plus its protocol fee is within the
-  co-sign amount, and otherwise waits for the owner like any other.
-- In this mode the console shows the demo page (`frontend/src/demo.ts`)
-  instead of the operator console: three numbered steps (fund the vault,
-  watch the agent spend, approve a bigger refill), the live agent's money
-  moving between vault, wallet and seller, each payment's stages (built,
-  signed, sent, on chain), a status for every agent, and freeze as a
-  secondary emergency stop. It reads the live agent's log as parsed state at
-  `/api/live-agent/status` every 5 seconds, and the chain every 90 seconds.
-  It shows no wallet button; More holds a check of whether a browser wallet
-  would connect. To serve it under an HTTPS name in front of the dev server
-  (for example with `tailscale serve`), set `CONSOLE_PUBLIC_HOST` to that name
-  and add its origin to `OWNER_SIGNER_ORIGINS`. The console's server
-  forbids other pages to frame any of its answers, its API, relays and the
-  proxied signer included (`X-Frame-Options: DENY` and `frame-ancestors
-  'none'`), so no page can steer a click onto an owner action. The
-  [demo walkthrough](docs/demo-walkthrough.md#the-hosted-demo-console) says
-  what each step shows. `OWNER_DEPOSIT_VAULT` names the one vault "Add 50
-  test ADA" funds, the live agent's; unset, the signer adds to none. A
-  deposit or limits change waits while a refill request for that vault is
-  waiting, since it would void the request. The console's queue deletion
-  serves only the local wallet console; the hosted page declines through
-  the signer.
-- The live agent acts every `LIVE_ROUND_S` seconds (default 30).
+  It keeps 4 ADA in its float for the next refill's own fee: below that plus
+  a call's price and its network fee (bounded at 0.5 ADA) it asks for a refill
+  of the co-sign amount instead of paying. With the protocol fee that refill
+  is above the co-sign amount, so it waits for the owner too; an unanswered
+  request that expires never leaves the float unable to build its replacement.
+- `src/demo/fund-float.ts` tops up a float from the owner's test wallet once,
+  for a float that can no longer pay a refill's fee: on public preprod only,
+  under the units' connection pin, to the float its vault's record names, with
+  the transaction's hash written to a receipt file before it is sent.
 - To stop the mode, stop the signer and the live agent and start the console
   without `OWNER_SIGNER_PORT`.
 

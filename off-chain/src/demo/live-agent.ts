@@ -32,6 +32,8 @@ import { ADA, landRefill, reserveRefill, roundStep } from "./live-round.js";
 // - while one of its refills waits for the owner, it spends nothing, so the
 //   float and vault inputs that refill spends are still there to co-sign;
 //   an expired request of its own is removed from the queue;
+// - when the float could not pay a call and keep a refill's fee in reserve,
+//   it asks for a refill, which waits for the owner's co-sign;
 // - in round 2 and every few rounds after, it asks for a refill just above
 //   the co-sign amount, which waits in the queue for the owner;
 // - otherwise it buys one call from the demo seller, paying from its float
@@ -187,17 +189,18 @@ async function askForCosign(agent: AgentClient): Promise<void> {
 }
 
 /**
- * Refill the float when it nears its fee reserve, back up to its target. The
- * vault's quote decides whether the owner must co-sign: the refill plus its
- * protocol fee above the co-sign threshold needs the owner, and anything at
- * or below it goes through on the agent's key alone.
+ * Ask for a refill of the co-sign amount. With the ADA vault's protocol fee
+ * its outflow is above that amount, so it waits for the owner like the
+ * scheduled request: the float keeps its fee reserve to build it, and a
+ * request that expires unanswered is replaced in a later round.
  */
 async function refillReserve(agent: AgentClient, float: bigint): Promise<void> {
   const amount = reserveRefill(float, FLOAT_TARGET, CALL_PRICE);
   log(`building a refill of ${ada(amount)} from the vault: the float (${ada(float)}) is near its fee reserve`);
   const r = await agent.requestRefill(amount);
-  if (r.status === "needs-cosign") return log(`the float (${ada(float)}) is near its fee reserve; its ${ada(amount)} refill needs the owner: ${r.pending.id}`);
-  await landRefill(log, (h) => waitForRefill(provider, h, agent.vault), r, ada);
+  if (r.status === "needs-cosign") return log(`the float (${ada(float)}) is near its fee reserve: asked the owner to co-sign a refill of ${ada(amount)}: ${r.pending.id}`);
+  await waitForRefill(provider, r.txHash, agent.vault);
+  log(`the float (${ada(float)}) was near its fee reserve: refilled ${ada(amount)} without a co-sign: ${r.txHash}`);
 }
 
 /** While frozen: build, never submit, a 1 ADA withdrawal and say whether the vault refuses it. */

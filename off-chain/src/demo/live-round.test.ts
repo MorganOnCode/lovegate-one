@@ -23,14 +23,15 @@ describe("a live demo round", () => {
 
   it("still pays calls while the float keeps its reserve", () => {
     expect(round("12.07")).toBe("buy");
-    expect(round("6.00")).toBe("buy");
+    // 5.50 less the call and the most its network fee may be leaves 4.00 ADA.
+    expect(round("5.50")).toBe("buy");
   });
 
-  // The README promises 4 ADA left after a call: a 1 ADA call from 5 ADA
-  // would leave less once its network fee is paid.
-  it("refills instead of buying when the call and its fee would cut into the reserve", () => {
+  it("counts a call's network fee: 5.00 ADA less 1 ADA and 0.17 ADA would leave 3.83, under the reserve", () => {
+    // Round 1 of the first live run: 5.00 ADA paid a call and left 3.83 ADA
+    // (review finding cover-expired-refill-fee-reserve, second round).
     expect(round("5.00")).toBe("refill-reserve");
-    expect(round("5.99")).toBe("refill-reserve");
+    expect(round("5.49")).toBe("refill-reserve");
   });
 
   it("keeps the owner's turn first: a waiting request or a freeze spends nothing, whatever the float", () => {
