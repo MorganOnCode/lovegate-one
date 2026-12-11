@@ -71,6 +71,7 @@ form.limits input { width: 7em; font: inherit; padding: 6px 8px; border: 1px sol
 .banner { margin-top: var(--s5); display: flex; gap: var(--s3); align-items: center; padding: var(--s3) var(--s4); border: 1px solid var(--warn-line); background: var(--warn-soft); border-radius: var(--r2); }
 .banner[hidden] { display: none; }
 #hero .doing[hidden], #hero .flow[hidden], #hero .meter[hidden], #hero .facts[hidden] { display: none; }
+#hero-av:empty { display: none; }
 .banner .ico { flex: none; width: 24px; height: 24px; border-radius: 50%; background: var(--warn); color: var(--surface); display: grid; place-items: center; font-weight: 700; font-size: 14px; }
 .banner p { flex: 1; font-size: var(--t-md); }
 .banner .count { font-weight: 600; white-space: nowrap; color: var(--warn); }
