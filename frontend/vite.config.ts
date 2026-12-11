@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { mergeEnvSources, providerEnvFile, readEnvFile, viteEnvSources } from "agentic-defi-off-chain/provider-env";
@@ -12,6 +12,10 @@ import { nodePolyfills } from "vite-plugin-node-polyfills";
 // holds a key or sits between the agents and the chain.
 
 const root = resolve(__dirname, "..");
+// Where the deployment record, the co-sign queue and the live agent's log
+// are read. The hosted live demo points it at a separate signing tree, so the
+// files holding keys sit outside every folder this server can serve.
+const dataRoot = process.env.CONSOLE_DATA_ROOT ? resolve(process.env.CONSOLE_DATA_ROOT) : root;
 
 // The one network the page shows, the deployment record it reads and the
 // Koios relay it talks to; each Koios address is fixed per network.
@@ -31,7 +35,7 @@ const KOIOS_REQUEST_HEADERS = new Set(["accept", "accept-encoding", "content-len
 
 function localFiles(network: Network): Plugin {
   // The CLI queues refills per deployment; ids are transaction hashes only.
-  const pendingDir = resolve(root, "off-chain", "pending", network);
+  const pendingDir = resolve(dataRoot, "off-chain", "pending", network);
   const pendingId = /^[0-9a-f]{64}$/;
   return {
     name: "agent-console-local-files",
@@ -43,7 +47,7 @@ function localFiles(network: Network): Plugin {
           res.end(JSON.stringify(body));
         };
         if (req.url === "/api/deployment") {
-          const path = resolve(root, "deployments", `${network}.json`);
+          const path = resolve(dataRoot, "deployments", `${network}.json`);
           if (!existsSync(path)) return json(404, { error: `no deployments/${network}.json` });
           res.setHeader("content-type", "application/json");
           return res.end(readFileSync(path));
@@ -67,9 +71,20 @@ function localFiles(network: Network): Plugin {
         if (req.url === "/api/live-agent" && req.method === "GET") {
           // The live demo agent's own log (live-agent.ts): rounds, payments,
           // refills and refusals, never a key. Absent outside the live demo.
-          const path = resolve(root, "off-chain", "live-agent.log");
+          const path = resolve(dataRoot, "off-chain", "live-agent.log");
           if (!existsSync(path)) return json(404, { error: "no live agent here" });
-          return json(200, readFileSync(path, "utf-8").trimEnd().split("\n").slice(-40));
+          // Only the file's last 16 KiB: the log grows for as long as the demo runs.
+          const size = statSync(path).size;
+          const tail = Buffer.alloc(Math.min(size, 16_384));
+          const fd = openSync(path, "r");
+          try {
+            readSync(fd, tail, 0, tail.length, size - tail.length);
+          } finally {
+            closeSync(fd);
+          }
+          const lines = tail.toString("utf-8").trimEnd().split("\n");
+          // A cut-off first line is dropped.
+          return json(200, (size > tail.length ? lines.slice(1) : lines).slice(-40));
         }
         const done = /^\/api\/pending\/([0-9a-f]{64})$/.exec(req.url ?? "");
         if (done && req.method === "DELETE") {
@@ -78,6 +93,26 @@ function localFiles(network: Network): Plugin {
         }
         next();
       });
+    },
+  };
+}
+
+/**
+ * The owner signer relay acts as the owner for whoever reaches this server, so
+ * it is installed only on a listener that is loopback or the one private
+ * interface named in OWNER_CONSOLE_HOST (the Tailscale address): a wildcard,
+ * a LAN address or any other --host stops the server instead.
+ */
+function ownerRelayGuard(): Plugin {
+  return {
+    name: "agent-console-owner-relay-guard",
+    configResolved(config) {
+      if (!process.env.OWNER_SIGNER_PORT) return;
+      const host = config.server.host;
+      const allowed = ["127.0.0.1", "::1", "localhost", (process.env.OWNER_CONSOLE_HOST ?? "").trim()].filter(Boolean);
+      if (typeof host !== "string" || !allowed.includes(host)) {
+        throw new Error(`The owner signer relay serves loopback or OWNER_CONSOLE_HOST only, not host ${String(host)}`);
+      }
     },
   };
 }
@@ -108,10 +143,13 @@ export default defineConfig(({ command, mode }) => {
         // off-chain/node_modules where the plugin is not installed and the build
         // fails. src/globals.ts sets the globals instead.
         globals: { Buffer: false, global: false, process: false },
-      }), localFiles(network)],
+      }), localFiles(network), ownerRelayGuard()],
     server: {
       port: Number(process.env.FRONTEND_PORT ?? 5173),
       host: "127.0.0.1",
+      // Vite already refuses .env files; the CLI's agent key file and its
+      // temporary copies are refused too, wherever they sit.
+      fs: { deny: [".env", ".env.*", "*.{crt,pem}", "**/.git/**", "**/.agent-keys.json*"] },
       // Koios answers without an Access-Control-Allow-Origin header, so a page
       // cannot read it directly; the dev server relays it under /koios.
       proxy: {

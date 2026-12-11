@@ -10,8 +10,7 @@ import {
   dripSummary,
   blockfrostAt,
   blockfrostUrlServes,
-  DEFAULT_PER_SECOND,
-  pacedBlockfrost,
+  fleetIdentity,
   demeterUrl,
   type DeploymentRecord,
   failureText,
@@ -128,45 +127,86 @@ const say = (text: string) => (status.textContent = text);
 /**
  * The live demo's owner signer, when the dev server relays one (vite.config.ts,
  * OWNER_SIGNER_PORT): the server runs the owner's CLI command with its test
- * owner key, so owner actions work without a browser wallet. A connected
- * wallet still signs for itself.
+ * owner key. It is used only when it acts on the fleet this page shows, and
+ * then it handles the four owner actions (co-sign, freeze, unfreeze, limits)
+ * even when a browser wallet is connected; a wallet still moves a drip.
  */
-let ownerSigner: { connection: string } | null = null;
+let ownerSigner: { connection: string; fleet: string } | null = null;
+let signerMismatch = "";
 let ownerJobRunning = false;
 
-async function readOwnerSigner(): Promise<void> {
+async function readOwnerSigner(d: DeploymentRecord): Promise<void> {
+  ownerSigner = null;
+  signerMismatch = "";
+  let info: { connection?: string; fleet?: string | null } | null = null;
   try {
     const res = await fetch("/api/owner/info");
-    ownerSigner = res.ok ? await res.json() : null;
+    info = res.ok && (res.headers.get("content-type") ?? "").includes("json") ? await res.json() : null;
   } catch {
-    ownerSigner = null;
+    info = null;
+  }
+  if (!info) return;
+  if (info.fleet && info.fleet === fleetIdentity(d) && info.connection?.startsWith(`${network} via `)) {
+    ownerSigner = { connection: info.connection, fleet: info.fleet };
+  } else {
+    signerMismatch = "This server's owner signer acts on another deployment or network than this page shows, so its owner actions are off.";
   }
 }
 
-/** Run one owner action on the server and show its progress until it ends. */
-async function runOwner(path: string, body?: unknown): Promise<void> {
+type OwnerJob = { id?: string; action?: string; state?: string; log?: string[]; error?: string };
+
+/** Poll a started job until it ends; an unreadable status leaves it to be checked again, never resent. */
+async function followJob(job: OwnerJob): Promise<void> {
   ownerJobRunning = true;
   try {
-    const res = await fetch(`/api/owner${path}`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-    let job = (await res.json()) as { id?: string; action?: string; state?: string; log?: string[]; error?: string };
-    if (!res.ok || !job.id) return void say(`Not started: ${job.error ?? res.status}`);
-    say(`Server signing: ${job.action}…`);
     while (job.state === "running") {
+      say(`Server signing: ${job.action}… ${job.log?.at(-1) ?? ""}`);
       await new Promise((r) => setTimeout(r, 3000));
-      job = await (await fetch(`/api/owner/jobs/${job.id}`)).json();
-      const last = job.log?.filter((l) => l.trim() && !/^\.*$/.test(l.trim())).at(-1);
-      say(`Server signing: ${job.action}… ${last ?? ""}`);
+      try {
+        const res = await fetch(`/api/owner/jobs/${job.id}`);
+        if (!res.ok) throw new Error(`status ${res.status}`);
+        job = await res.json();
+      } catch (err) {
+        const again = h("button", { type: "button" }, "Check its status again");
+        again.addEventListener("click", () => void followJob(job));
+        status.replaceChildren(`The status of "${job.action}" (job ${job.id}) could not be read (${(err as Error).message}); it may still finish. Do not start it again. `, again);
+        return;
+      }
     }
-    const lines = (job.log ?? []).filter((l) => l.trim()).slice(-3).join(" ");
+    const lines = (job.log ?? []).slice(-3).join("; ");
     say(job.state === "done" ? `Done: ${job.action}. ${lines}` : `Failed: ${job.action}. ${lines}`);
   } finally {
     ownerJobRunning = false;
   }
-  await render();
+  await render().catch((err) => say(`Refresh failed: ${(err as Error).message}`));
+}
+
+/**
+ * Start one owner action on the server and follow it. `release` gives the
+ * pressed control back when the server definitely did not start it.
+ */
+async function runOwner(path: string, body: unknown, release: () => void): Promise<void> {
+  let res: Response;
+  let job: OwnerJob;
+  try {
+    res = await fetch(`/api/owner${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    job = await res.json();
+  } catch (err) {
+    // No answer: the request may or may not have reached the signer.
+    say(`No answer from the server (${(err as Error).message}). Refresh before trying again: a started action shows in the fleet, queue or card.`);
+    release();
+    return;
+  }
+  if (!res.ok || !job.id) {
+    say(`Not started: ${job.error ?? res.status}`);
+    release();
+    return;
+  }
+  await followJob(job);
 }
 
 /**
@@ -273,8 +313,9 @@ function limitsForm(v: VaultDeployment): HTMLElement {
   form.addEventListener("submit", (e) => {
     e.preventDefault();
     const data = new FormData(form);
-    form.querySelector("button")!.setAttribute("disabled", "");
-    void runOwner("/limits", { name: v.name, budget: String(data.get("budget")), cosign: String(data.get("cosign")) });
+    const button = form.querySelector("button")!;
+    button.setAttribute("disabled", "");
+    void runOwner("/limits", { name: v.name, budget: String(data.get("budget")), cosign: String(data.get("cosign")) }, () => button.removeAttribute("disabled"));
   });
   return form;
 }
@@ -408,9 +449,9 @@ async function fleetPanel(d: DeploymentRecord): Promise<HTMLElement> {
   const f = await fleet.read();
   const button = h("button", { type: "button", class: f.frozen ? "" : "danger" }, f.frozen ? "Unfreeze the fleet" : "Freeze every agent");
   button.addEventListener("click", async () => {
-    if (!wallet && ownerSigner) {
+    if (ownerSigner) {
       button.setAttribute("disabled", "");
-      return runOwner(f.frozen ? "/unfreeze" : "/freeze");
+      return runOwner(f.frozen ? "/unfreeze" : "/freeze", undefined, () => button.removeAttribute("disabled"));
     }
     if (!wallet) return say("Connect the owner's wallet first.");
     button.setAttribute("disabled", "");
@@ -436,7 +477,7 @@ async function fleetPanel(d: DeploymentRecord): Promise<HTMLElement> {
     "section",
     { class: `card fleet ${f.frozen ? "frozen" : ""}` },
     h("h2", {}, "Fleet"),
-    h("p", { class: "big" }, f.frozen ? "Frozen: no agent can spend" : `Running: ${f.members.length} agent key(s)`),
+    h("p", { class: "big" }, f.frozen ? "Frozen: no agent can withdraw from its vault" : `Running: ${f.members.length} agent key(s)`),
     f.pending ? h("p", {}, `Change pending from ${when(f.pending.applyAfter)}.`) : "",
     button,
   );
@@ -487,10 +528,11 @@ function pendingRow(d: DeploymentRecord, file: string, p: PendingCosign, now: nu
       if (file !== p.id || p.id !== p.txHash) problems.push("the request's file does not name its transaction");
       if (problems.length > 0) return say(`Not signed: ${problems.join("; ")}`);
       // The server's CLI checks the request again before it signs (cosignAndSubmit).
-      if (!wallet) {
+      if (ownerSigner) {
         button.setAttribute("disabled", "");
-        return await runOwner(`/cosign/${file}`);
+        return await runOwner(`/cosign/${file}`, undefined, () => button.removeAttribute("disabled"));
       }
+      if (!wallet) return say("Connect the owner's wallet first.");
       const hash = await signAndSubmitPartial(wallet, p.partialTx, (tx) => provider.submitTx(tx));
       await fetch(`/api/pending/${file}`, { method: "DELETE" });
       say(`Submitted ${short(hash)}.`);
@@ -513,20 +555,21 @@ function pendingRow(d: DeploymentRecord, file: string, p: PendingCosign, now: nu
 
 function walletBar(): HTMLElement {
   const bar = h("div", { class: "wallet" });
-  if (!wallet && ownerSigner) {
+  if (ownerSigner) {
     bar.append(
       h("strong", {}, "Demo: "),
-      "owner actions (co-sign, freeze, unfreeze, limits) are signed on this server with its preprod test owner key.",
+      "owner actions (co-sign, freeze, unfreeze, limits) are signed on this server with its preprod test owner key. A connected wallet is used only to move a drip.",
     );
-    return bar;
+  } else if (signerMismatch) {
+    bar.append(h("span", { class: "bad" }, signerMismatch));
   }
   if (wallet) {
-    bar.append(`Owner wallet: ${wallet.name}`);
+    bar.append(`Wallet: ${wallet.name}`);
     return bar;
   }
   const names = installedWallets();
   if (names.length === 0) {
-    bar.append("No browser wallet found: owner actions (freeze, co-sign) need a CIP-30 wallet; the CLI does the same.");
+    if (!ownerSigner) bar.append("No browser wallet found: owner actions (freeze, co-sign) need a CIP-30 wallet; the CLI does the same.");
     return bar;
   }
   for (const name of names) {
@@ -540,7 +583,15 @@ function walletBar(): HTMLElement {
   return bar;
 }
 
+/** A panel that could not be read, in place of the panel, so the others still show. */
+function failedPanel(title: string, err: unknown): HTMLElement {
+  return h("section", { class: "card" }, h("h2", {}, title), h("p", { class: "bad" }, `Could not be read: ${(err as Error).message}`));
+}
+
+let renders = 0;
+
 async function render(): Promise<void> {
+  const generation = ++renders;
   const app = document.getElementById("app")!;
   const res = await fetch("/api/deployment");
   if (!res.ok) {
@@ -548,30 +599,35 @@ async function render(): Promise<void> {
     return;
   }
   const d = parseDeployment(await res.text());
-  await readOwnerSigner();
+  await readOwnerSigner(d);
   const now = await chainTime(provider);
+  // Each panel is read on its own: one that fails shows its error, and the
+  // fleet's freeze control stays usable whatever else cannot be read.
   const historyByVault = new Map(
     await Promise.all(
-      d.vaults.map(async (v) => [v.name, await vaultHistory(new Vault(input, v, contextOf(d)), d.protocol.treasury)] as const),
+      d.vaults.map(async (v) => {
+        const history = await vaultHistory(new Vault(input, v, contextOf(d)), d.protocol.treasury).catch(
+          (err): VaultHistory => ({ spends: [], complete: false, gaps: [`its history could not be read (${(err as Error).message})`] }),
+        );
+        return [v.name, history] as const;
+      }),
     ),
   );
   // One read of the public vesting address per refresh, shared by every
   // card's drip panel and awaited by none of the panels above.
   const vesting = vestingUtxos(input, network === "mainnet" ? 1 : 0);
   vesting.catch(() => {});
-  // A panel whose chain read fails shows that on its own card: no other
-  // panel's failure may take the freeze control off the page.
-  const orError = (title: string, panel: Promise<HTMLElement>) =>
-    panel.catch((err: unknown) =>
-      h("section", { class: "card" }, h("h2", {}, title), h("p", { class: "bad" }, `Could not be read: ${err instanceof Error ? err.message : String(err)}`)),
-    );
   const [live, fleet, fees, pending, ...agents] = await Promise.all([
-    orError("Live agent", livePanel()),
-    orError("Fleet", fleetPanel(d)),
-    orError("Protocol fees earned", feesPanel(d, historyByVault)),
-    orError("Waiting for your co-sign", pendingPanel(d, now)),
-    ...d.vaults.map((v) => orError(v.name, agentCard(d, v, now, historyByVault.get(v.name)!, vesting))),
+    livePanel().catch((err) => failedPanel("Live agent", err)),
+    fleetPanel(d).catch((err) => failedPanel("Fleet", err)),
+    feesPanel(d, historyByVault).catch((err) => failedPanel("Protocol fees earned", err)),
+    pendingPanel(d, now).catch((err) => failedPanel("Waiting for your co-sign", err)),
+    ...d.vaults.map((v) => agentCard(d, v, now, historyByVault.get(v.name)!, vesting).catch((err) => failedPanel(v.name, err))),
   ]);
+  // A newer render, a running owner action or a field being edited wins over
+  // this reading: it is dropped rather than replacing what the operator uses.
+  if (generation !== renders) return;
+  if (refreshing && (ownerJobRunning || editing())) return;
   app.replaceChildren(
     h(
       "header",
@@ -589,6 +645,9 @@ async function render(): Promise<void> {
   );
 }
 
+const editing = () => document.activeElement instanceof HTMLInputElement;
+let refreshing = false;
+
 render().catch((err) => {
   document.getElementById("app")!.textContent = `Could not load: ${(err as Error).message}`;
 });
@@ -596,6 +655,9 @@ render().catch((err) => {
 // The live demo changes on its own: read it again each minute, unless an
 // owner action is running or the operator is typing in a form.
 setInterval(() => {
-  if (!ownerSigner || ownerJobRunning || document.activeElement instanceof HTMLInputElement) return;
-  render().catch((err) => say(`Refresh failed: ${(err as Error).message}`));
+  if (!ownerSigner || ownerJobRunning || editing() || refreshing) return;
+  refreshing = true;
+  render()
+    .catch((err) => say(`Refresh failed: ${(err as Error).message}`))
+    .finally(() => (refreshing = false));
 }, 60_000);
