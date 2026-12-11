@@ -1,3 +1,7 @@
+import { rmSync } from "node:fs";
+
+import { ScriptEvaluationError } from "@meshsdk/core";
+
 import { AgentClient } from "../agent.js";
 import { contextOf } from "../deployment.js";
 import {
@@ -5,6 +9,7 @@ import {
   deploymentName,
   loadDeployment,
   loadEnv,
+  pendingPath,
   queueWriter,
   readPendingQueue,
   resolveNetwork,
@@ -13,14 +18,26 @@ import {
   walletFromMnemonic,
 } from "../node.js";
 import { chainTime, Vault } from "../vault.js";
+import { requirePublicPreprod } from "./live-boundary.js";
 
 // The live demo's agent: the demo agent (agent.ts) on a loop that does not
-// end, so a console shows a vault at work. Every round it buys one call from
-// the demo seller, paying from its float and refilling the float from the
-// vault when it runs low. In round 2 and every few rounds after, when none of its requests is
-// waiting, it asks for a refill just above the co-sign amount, which waits in
-// the queue for the owner. A refusal (a frozen fleet, a spent budget) is
-// logged and the loop goes on; the vault's rules, not this loop, decide.
+// end, so a console shows a vault at work. Each round it does one thing:
+// - while the fleet is frozen, it buys nothing and checks, without
+//   submitting, that the vault refuses a withdrawal. The freeze binds the
+//   vault; the float is the agent's own wallet, so the demo pauses its
+//   purchases rather than spending what it already holds;
+// - while one of its refills waits for the owner, it spends nothing, so the
+//   float and vault inputs that refill spends are still there to co-sign;
+//   an expired request of its own is removed from the queue;
+// - in round 2 and every few rounds after, it asks for a refill just above
+//   the co-sign amount, which waits in the queue for the owner;
+// - otherwise it buys one call from the demo seller, paying from its float
+//   and refilling the float from the vault when it runs low.
+// A refusal is logged and the loop goes on; the vault's rules decide.
+//
+// Its standard output is the console's Live agent panel, so it prints only
+// lines it composed: counts, amounts, transaction hashes and a fixed word
+// for a failure. An error's own text goes to standard error.
 //
 //   AGENT_MNEMONIC     this agent's key, and no other (see the live-agent recipe)
 //   SELLER_ADDRESS     the only address it pays
@@ -31,6 +48,7 @@ const [name, sellerUrl = "http://localhost:4402/quote"] = process.argv.slice(2);
 if (!name) throw new Error("usage: live-agent <vault-name> [seller-url]");
 
 const env = loadEnv(["../.env"]);
+requirePublicPreprod(env, "The live agent");
 const mnemonic = (process.env.AGENT_MNEMONIC ?? "").trim();
 delete process.env.AGENT_MNEMONIC;
 if (!mnemonic) throw new Error(`AGENT_MNEMONIC is not set: start it with just live-agent ${name}`);
@@ -47,6 +65,16 @@ const ADA = 1_000_000n;
 const ada = (q: bigint) => `${(Number(q) / 1e6).toFixed(2)} ADA`;
 const log = (text: string) => console.log(`${new Date().toISOString().slice(0, 19)}Z ${text}`);
 
+/** A failure in fixed words for the panel; its own text goes to standard error. */
+function failure(err: unknown): string {
+  console.error(err);
+  const e = err as Error & { code?: string };
+  if (ScriptEvaluationError.is(err) || e.code === "EVALUATION_FAILED") return "refused by the vault's on-chain rules";
+  if (/budget left/.test(e.message ?? "")) return "refused: over the budget left this period";
+  if (/closed or not created/.test(e.message ?? "")) return "the vault is closed";
+  return "failed (not a rule refusal); the details are in the service journal";
+}
+
 /**
  * The client for this round. The record is read again each round: a limits
  * change gives the vault a new rule, and a client built on the old one would
@@ -60,30 +88,52 @@ function client() {
   return { d, agent: new AgentClient(new Vault({ provider, network }, v, contextOf(d)), wallet, { floatTarget: 8n * ADA, onCosign: queueWriter(d) }) };
 }
 
+/** This vault's request still waiting for the owner, after removing its expired ones. */
+function waitingRequest(d: ReturnType<typeof client>["d"], now: number): string | undefined {
+  let waiting: string | undefined;
+  for (const row of readPendingQueue(d)) {
+    const p = row.request;
+    if (p?.vault !== name) continue;
+    if (p.validUntil > now) waiting ??= p.id;
+    else {
+      rmSync(pendingPath(d, row.id), { force: true });
+      log(`removed my expired co-sign request ${row.id}`);
+    }
+  }
+  return waiting;
+}
+
 async function buyOne(agent: AgentClient): Promise<void> {
   const ask = await fetch(sellerUrl);
   if (ask.status !== 402) return log(`seller answered ${ask.status}; no purchase this round`);
   const invoice = (await ask.json()) as { price: string; unit?: string; payTo: string; network?: string };
   if (invoice.payTo !== seller || (invoice.unit ?? "lovelace") !== "lovelace" || invoice.network !== env.network) {
-    return log(`the seller's invoice names another address, asset or network; not paying`);
+    return log("the seller's invoice names another address, asset or network; not paying");
   }
   const payment = await agent.pay(seller, BigInt(invoice.price), (h) => waitForRefill(provider, h, agent.vault));
   if (payment.status === "needs-cosign") return log(`the float's refill needs the owner: queued ${payment.pending.id}`);
   if (payment.refill?.status === "submitted") log(`refilled the float from the vault: ${payment.refill.txHash}`);
   await waitForTx(provider, payment.txHash);
   const answer = await fetch(sellerUrl, { headers: { "x-payment-tx": payment.txHash } });
-  log(`paid ${ada(BigInt(invoice.price))} for a call: ${payment.txHash}; seller ${answer.status}`);
+  log(`paid ${ada(BigInt(invoice.price))} for a call: ${payment.txHash}; seller receipt ${answer.status === 200 ? "served" : `refused (${answer.status})`}`);
 }
 
-async function askForCosign(d: ReturnType<typeof client>["d"], agent: AgentClient): Promise<void> {
-  const now = await chainTime(provider);
-  const waiting = readPendingQueue(d).some((r) => r.request?.vault === name && r.request.validUntil > now);
-  if (waiting) return log("a co-sign request is already waiting; not asking again");
+async function askForCosign(agent: AgentClient): Promise<void> {
   const amount = agent.vault.deployment.cosignAbove + ADA;
   const r = await agent.requestRefill(amount);
   if (r.status === "needs-cosign") return log(`asked the owner to co-sign a refill of ${ada(amount)}: ${r.pending.id}`);
   await waitForRefill(provider, r.txHash, agent.vault);
   log(`refill of ${ada(amount)} went through without a co-sign: ${r.txHash}`);
+}
+
+/** While frozen: build, never submit, a 1 ADA withdrawal and say whether the vault refuses it. */
+async function probeFrozenVault(agent: AgentClient): Promise<void> {
+  try {
+    await agent.vault.spend(wallet, ADA);
+    log("fleet frozen, yet the vault would accept a 1 ADA withdrawal (not submitted)");
+  } catch (err) {
+    log(`fleet frozen: a 1 ADA withdrawal from the vault is ${failure(err)}; purchases paused`);
+  }
 }
 
 log(`live agent for ${name} on ${env.network}: a round every ${roundMs / 1000} s, a co-sign request every ${cosignEvery} rounds`);
@@ -92,11 +142,14 @@ for (let round = 1; ; round++) {
     const { d, agent } = client();
     const s = await agent.status();
     log(`round ${round}: budget left ${ada(s.budgetLeft)}, float ${ada(s.float)}, in the vault ${ada(s.vaultBalance)}${s.frozen ? ", fleet FROZEN" : ""}`);
-    if ((round - 2) % cosignEvery === 0) await askForCosign(d, agent);
+    const waiting = waitingRequest(d, await chainTime(provider));
+    if (s.frozen) await probeFrozenVault(agent);
+    else if (waiting) log(`waiting for the owner to co-sign ${waiting}; spending nothing until then`);
+    else if ((round - 2) % cosignEvery === 0) await askForCosign(agent);
     else await buyOne(agent);
   } catch (err) {
     // The rules refusing a spend is part of the demo, not the end of it.
-    log(`refused or failed: ${(err as Error).message.split("\n")[0]}`);
+    log(failure(err));
   }
   await new Promise((r) => setTimeout(r, roundMs));
 }
