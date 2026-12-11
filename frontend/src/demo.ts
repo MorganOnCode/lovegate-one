@@ -112,7 +112,7 @@ const S = {
   wallet: null as { ada: number; at: number; asked: number; name: string; key: string } | null,
   feeFloor: null as number | null,
   feeRate: null as number | null,
-  history: null as VaultHistory | null,
+  history: null as { key: string; read: VaultHistory } | null,
   /** The owner signer answers and acts on this page's deployment. */
   signer: false,
   signerWhy: "",
@@ -759,9 +759,18 @@ function smooth(key: string, target: number): number {
 let seq = 0;
 const tick = () => ++seq;
 
-/** What makes a vault reading belong to a record: the vault exactly as that record has it. */
-function vaultKey(v: VaultDeployment): string {
-  return JSON.stringify(v, (_, x) => (typeof x === "bigint" ? x.toString() : x));
+/**
+ * What makes a vault reading belong to a record: the vault exactly as that
+ * record has it, with the fleet and protocol it runs under, since the same
+ * vault entry under another fleet or treasury reads differently.
+ */
+function vaultKey(d: DeploymentRecord, v: VaultDeployment): string {
+  return JSON.stringify([contextOf(d), v], (_, x) => (typeof x === "bigint" ? x.toString() : x));
+}
+
+/** The hero's spending history, only while it was read for the hero exactly as the shown record has it. */
+function heroHistory(): VaultHistory | null {
+  return S.history && S.d && S.hero && S.history.key === vaultKey(S.d, S.hero) ? S.history.read : null;
 }
 
 async function readDeployment(): Promise<void> {
@@ -780,11 +789,15 @@ async function readDeployment(): Promise<void> {
   }
   for (const [name, r] of S.vaults) {
     const v = d.vaults.find((x) => x.name === name);
-    if (!v || vaultKey(v) !== r.key) S.vaults.delete(name);
+    if (!v || vaultKey(d, v) !== r.key) S.vaults.delete(name);
   }
   if (S.wallet) {
     const wv = d.vaults.find((x) => x.name === S.wallet!.name);
-    if (!wv || vaultKey(wv) !== S.wallet.key) S.wallet = null;
+    if (!wv || vaultKey(d, wv) !== S.wallet.key) S.wallet = null;
+  }
+  if (S.history) {
+    const hv = d.vaults.find((x) => vaultKey(d, x) === S.history!.key);
+    if (!hv) S.history = null;
   }
   S.d = d;
   S.deploymentAt = asked;
@@ -873,10 +886,10 @@ async function readVault(d: DeploymentRecord, v: VaultDeployment): Promise<void>
     const state = await vault.read();
     const now = Date.now();
     // Only for the vault as the shown record has it, and never over a newer reading.
-    const key = vaultKey(v);
+    const key = vaultKey(d, v);
     const current = () => {
       const shown = S.d?.vaults.find((x) => x.name === v.name);
-      return shown !== undefined && vaultKey(shown) === key;
+      return shown !== undefined && vaultKey(S.d!, shown) === key;
     };
     if (!current() || asked < (S.vaults.get(v.name)?.asked ?? 0)) return;
     S.vaults.set(v.name, state ? { open: true, balance: toAda(state.balance), used: toAda(v.maxSpend - budgetLeft(v, state.state, now)), at: now, asked, key } : { open: false, balance: 0, used: 0, at: now, asked, key });
@@ -992,9 +1005,13 @@ async function readHistory(): Promise<void> {
   const d = S.d;
   const v = S.hero;
   if (!d || !v) return;
+  const key = vaultKey(d, v);
   try {
-    S.history = await vaultHistory(new Vault(input, v, contextOf(d)), d.protocol.treasury);
-    for (const sp of S.history.spends) S.seenHistory.add(sp.txHash);
+    const read = await vaultHistory(new Vault(input, v, contextOf(d)), d.protocol.treasury);
+    // Kept only for the hero it was read for, as the shown record still has it.
+    if (!S.d || !S.hero || vaultKey(S.d, S.hero) !== key) return;
+    S.history = { key, read };
+    for (const sp of read.spends) S.seenHistory.add(sp.txHash);
   } catch {
     // The bar keeps its last segments, or one segment of what the chain says is used.
   }
@@ -1083,6 +1100,8 @@ function tween(id: string, to: number | null): void {
   }
   const t0 = performance.now();
   const step = (t: number) => {
+    // A later value, or a cleared one, ends this count.
+    if (shown[id] !== to) return;
     const k = Math.min(1, (t - t0) / 900);
     el.textContent = fmt(from + (to - from) * (1 - Math.pow(1 - k, 3)));
     if (k < 1) requestAnimationFrame(step);
@@ -1286,7 +1305,7 @@ function draw(): void {
   const v = S.hero;
   if (!d) return;
   if (!v) {
-    $("#s2-state").textContent = S.live === null && !S.liveError ? "Reading the agent…" : "No live agent runs on this server";
+    drawNoHero(d);
     return;
   }
   const now = Date.now();
@@ -1510,14 +1529,15 @@ function draw(): void {
   $("#v-fee").replaceChildren(S.feeFloor === null ? "–" : `${S.feeRate}%, at least ${fmt(S.feeFloor)} `, h("small", {}, "ADA"));
 
   // Budget bar: one segment per spend from the vault since this budget count began, newest glowing as it lands.
-  const spends = (S.history?.spends ?? []).filter((sp) => sp.time !== undefined && sp.time >= since && sp.outflow !== undefined);
+  const hist = heroHistory();
+  const spends = (hist?.spends ?? []).filter((sp) => sp.time !== undefined && sp.time >= since && sp.outflow !== undefined);
   // Against superseded limits, used and left say nothing: the meter is empty.
   const segs = staleLimits() ? [] : spends.map((sp) => ({ v: toAda(sp.outflow!), key: sp.txHash }));
   const fromHistory = segs.reduce((a, s) => a + s.v, 0);
   // Spends the history has not read yet still count: the chain's own figure is the total.
   if (fig.used !== null && fig.used - fromHistory > 0.005) segs.push({ v: fig.used - fromHistory, key: `rest-${since}` });
   const fees = spends.reduce((a, sp) => a + toAda(sp.fee), 0);
-  const feesText = !S.history ? "" : `${S.history.complete ? "" : "at least "}${fmt(fees)} ADA`;
+  const feesText = !hist ? "" : `${hist.complete ? "" : "at least "}${fmt(fees)} ADA`;
   const bar = $("#bar");
   const keep = new Set(segs.map((s) => s.key));
   for (const el of [...bar.children] as HTMLElement[]) if (!keep.has(el.dataset.key ?? "")) el.remove();
@@ -1568,6 +1588,59 @@ function draw(): void {
   );
   drawFeed(d, live);
   drawMore(d, v, feesText, asksYou);
+}
+
+/**
+ * No vault to follow: everything drawn for an earlier hero is cleared, so no
+ * old balance, request or button stays on screen. The roster and the stop are
+ * drawn from the shown record and its own fleet readings only.
+ */
+function drawNoHero(d: DeploymentRecord): void {
+  const reading = S.live === null && !S.liveError;
+  const j = S.job;
+  $("#banner").hidden = true;
+  $("#s1-title").textContent = "Fund the agent's vault";
+  $("#s1-state").textContent = reading ? "Reading the agent…" : "No live agent's vault to fund";
+  if (j?.place === "s1") redraw($("#s1-act"), null, () => [jobBox("Adding 50 test ADA…", j)]);
+  else redraw($("#s1-act"), "nohero", () => []);
+  $("#s2-say").textContent = "";
+  $("#s2-state").textContent = reading ? "Reading the agent…" : S.liveError ? "Cannot read the agent's log right now" : "No live agent runs on this server";
+  $("#s2-sub").textContent = reading ? "" : "Nothing to press: no agent loop runs here right now.";
+  $("#s3-say").textContent = "";
+  $("#s3-body").replaceChildren(h("p", { class: "state" }, "Nothing to approve"));
+  if (j?.place === "s3") redraw($("#s3-act"), null, () => [jobBox("Signing on the server…", j)]);
+  else redraw($("#s3-act"), "nohero", () => []);
+  ["#step1", "#step2", "#step3"].forEach((sel) => $(sel).classList.remove("now", "waiting", "done"));
+  $("#step1 .num").textContent = "1";
+  $("#hero-av").textContent = "";
+  $("#hero-name").textContent = reading ? "Reading the agent…" : "No live agent";
+  pill($("#hero-pill"), "idle");
+  $("#now-what").textContent = reading ? "Reading its log…" : "Nothing: no agent loop runs on this server";
+  $("#now-track").replaceChildren();
+  $("#now-last").textContent = "";
+  $("#l-vault").textContent = "The vault";
+  $("#l-wallet").textContent = "Its wallet";
+  $("#gate").replaceChildren();
+  for (const id of ["#v-vault", "#v-wallet", "#b-left"]) {
+    delete shown[id];
+    tween(id, null);
+  }
+  $("#v-calls").textContent = "–";
+  $("#l-calls").textContent = "";
+  $("#v-fee").textContent = "–";
+  $("#v-fees").textContent = "";
+  $("#bar").replaceChildren();
+  for (const id of ["#b-of", "#b-used", "#b-reset", "#f-cosign", "#f-expiry", "#f-loss", "#p-paid"]) $(id).textContent = id.startsWith("#f-") || id === "#p-paid" ? "–" : "";
+  $("#ticks").replaceChildren();
+  drawRoster(d, "idle", null);
+  drawStop("");
+  drawFeed(d, null);
+  $("#m-fees").replaceChildren();
+  $("#m-limits-h").textContent = "Change the agent's limits";
+  moreDrawn = "";
+  $("#m-limits").textContent = "No live agent's limits to change.";
+  trailDrawn = null;
+  $("#m-trail").textContent = "No live agent's spending to download.";
 }
 
 const initials = (name: string) => (/(\d+)$/.exec(name) ? `A${/(\d+)$/.exec(name)![1]}` : name.slice(0, 2).toUpperCase());
@@ -1778,8 +1851,8 @@ function drawMore(d: DeploymentRecord, v: VaultDeployment, feesText: string, wai
     : held || `Budget ${fmtShort(toAda(v.maxSpend))} ADA a ${per(v.interval)}, approval above ${fmtShort(toAda(v.cosignAbove))} ADA. A change is signed on the server and starts a fresh budget count.`;
   $("#limits-wait").hidden = !waiting;
   // The trail follows each new history reading on its own, never the form's draft.
-  if (S.history !== trailDrawn) {
-    trailDrawn = S.history;
+  if (heroHistory() !== trailDrawn) {
+    trailDrawn = heroHistory();
     drawTrail(v);
   }
   const lj = $("#limits-job");
@@ -1814,8 +1887,9 @@ function drawLimitsForm(v: VaultDeployment): void {
 }
 
 function drawTrail(v: VaultDeployment): void {
-  if (S.history) {
-    const history = S.history;
+  const history = heroHistory();
+  if (!history) $("#m-trail").textContent = "Reading the vault's history…";
+  else {
     const b = h("button", { class: "btn", type: "button" }, "Download the trail (CSV)") as HTMLButtonElement;
     b.disabled = history.spends.length === 0;
     b.addEventListener("click", () => {
@@ -1962,9 +2036,15 @@ async function decline(id: string): Promise<void> {
     answered = null;
   }
   // The queue as it stands after the answer, read before the controls come back.
+  const since = tick();
   await readLive(true);
   S.declining = null;
-  const still = S.pendingError ? null : S.pending.some((p) => p.file === id);
+  // Presence is the queue's own file list from a read that began after the
+  // answer: a request can be listed while its row is unreadable, so the rows
+  // offered for signing do not say whether it is still there.
+  const fresh = S.queueAt > since && S.queueFiles !== null;
+  const listed = fresh ? S.queueFiles!.has(id) : null;
+  const still = !fresh ? "unread" : !listed ? "gone" : S.pending.some((p) => p.file === id) ? "waiting" : "unreadable";
   if (answered?.ok) {
     // Gone from the queue whatever the read after it said.
     S.consumed.add(id);
@@ -1977,14 +2057,15 @@ async function decline(id: string): Promise<void> {
     S.declined.push({ vault, at: Date.now(), cleared: answered.cleared });
   } else if (answered) {
     S.receipts.s3 = { ok: false, text: `Not declined: ${answered.error ?? `status ${answered.status}`}.`, at: Date.now() };
-  } else if (still === true) {
+  } else if (still === "waiting") {
     S.receipts.s3 = { ok: false, text: "Not declined: the server did not confirm a decline, and the request is still waiting.", at: Date.now() };
   } else {
-    S.receipts.s3 = {
-      ok: false,
-      text: `Unknown: the server did not confirm a decline, and the request ${still === false ? "no longer waits" : "could not be read again"}; it may have been declined`,
-      at: Date.now(),
-    };
+    const how = {
+      unreadable: "is still in the queue, but its record cannot be read; it may not have been declined",
+      gone: "is no longer in the queue; it may have been declined",
+      unread: "could not be read again; it may have been declined",
+    }[still];
+    S.receipts.s3 = { ok: false, text: `Unknown: the server did not confirm a decline, and the request ${how}`, at: Date.now() };
   }
   draw();
 }
