@@ -198,6 +198,8 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
   // Each retained job's exact operation, for matching a press delivered again.
   const ops = new Map<string, string>();
   let running: Job | undefined;
+  /** The job started last, which a page must have read to start another. */
+  let latest: Job | undefined;
 
   // The kept step, also held here and read first: every change goes through
   // here, so it is never older than the file, and when the file cannot be
@@ -287,7 +289,7 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
         } catch {
           fleet = null;
         }
-        return json(200, { connection: opts.connection, fleet, actions: ["cosign", "freeze", "unfreeze", "limits", "deposit", "decline"], depositVault: opts.depositVault, running: running?.id ?? null, unreconciled: kept });
+        return json(200, { connection: opts.connection, fleet, actions: ["cosign", "freeze", "unfreeze", "limits"], running: running?.id ?? null, latest: latest?.id ?? null });
       }
       const jobRead = /^\/owner\/jobs\/([0-9a-f]{16})$/.exec(path);
       if (req.method === "GET" && jobRead) {
@@ -387,6 +389,13 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
       if (fleet === null || req.headers["x-owner-fleet"] !== fleet) {
         return json(409, { error: "the page shows another fleet than the one this signer acts on; refresh the page before acting" });
       }
+      // The page names the latest job it read here ("none" before any). A
+      // press made before another it has not seen runs nothing: this
+      // process answers one request at a time, so of two presses made on the
+      // same reading, from two tabs or two browsers, only the first runs.
+      if (req.headers["x-owner-after"] !== (latest?.id ?? "none")) {
+        return json(409, { error: "another owner action started since this page last read the signer; refresh the page and check it before acting" });
+      }
       if (running) return json(409, { error: `busy: ${running.action}`, job: running.id });
 
       // A co-sign or limits change is kept on disk before its command runs:
@@ -434,6 +443,7 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
         }
       }
       running = job;
+      latest = job;
       const raw: string[] = [];
       let exit: number | undefined;
       const line = (text: string) => {

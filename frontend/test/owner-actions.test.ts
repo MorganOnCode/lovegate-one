@@ -34,48 +34,18 @@ function siteStorage() {
   };
 }
 
-/**
- * Two tabs' views of one browser's site storage: a tab's write reaches the
- * other tab's view only at `propagate`, as a browser passes it on a moment later.
- */
-function twoTabStorage() {
-  const views = [new Map<string, string>(), new Map<string, string>()];
-  const queued: (() => void)[] = [];
-  const view = (mine: 0 | 1) => {
-    const kept = views[mine]!;
-    const other = views[1 - mine]!;
-    return {
-      kept,
-      get length() {
-        return kept.size;
-      },
-      key: (i: number) => [...kept.keys()][i] ?? null,
-      getItem: (k: string) => kept.get(k) ?? null,
-      setItem: (k: string, v: string) => {
-        kept.set(k, v);
-        queued.push(() => other.set(k, v));
-      },
-      removeItem: (k: string) => {
-        kept.delete(k);
-        queued.push(() => other.delete(k));
-      },
-    };
-  };
-  return { tabs: [view(0), view(1)] as const, propagate: () => queued.splice(0).forEach((f) => f()) };
-}
-
 /** Site storage a browser refuses: every use throws, as localStorage does with storage off. */
 const refused = () => {
   throw new DOMException("The operation is insecure.", "SecurityError");
 };
 
-type Call = { method: string; url: string; requestId?: string; fleet?: string; storedAtSend?: string };
+type Call = { method: string; url: string; requestId?: string; fleet?: string; after?: string; storedAtSend?: string };
 
 /** One load of the page against a server answering `answer`; it records every request and what the page had saved when it went. */
 function page(
   storage: ReturnType<typeof siteStorage> | (() => never),
   answer: (c: Call) => Response | Promise<Response>,
-  signer = { ready: true, fleet: FLEET },
+  signer: { ready: boolean; fleet: string; latest?: string } = { ready: true, fleet: FLEET },
   wait: (ms: number) => Promise<void> = async () => {},
 ) {
   const calls: Call[] = [];
@@ -89,6 +59,7 @@ function page(
         url: String(input),
         requestId: (init?.headers as Record<string, string> | undefined)?.["x-owner-request"],
         fleet: (init?.headers as Record<string, string> | undefined)?.["x-owner-fleet"],
+        after: (init?.headers as Record<string, string> | undefined)?.["x-owner-after"],
         storedAtSend: typeof storage === "function" ? "" : [...storage.kept.keys()].join(),
       };
       calls.push(c);
@@ -96,6 +67,7 @@ function page(
     },
     storage: typeof storage === "function" ? storage : () => storage,
     signerReady: (fleet) => signer.ready && (fleet === undefined || fleet === signer.fleet),
+    signerLatest: () => signer.latest ?? null,
     offReason: () => "Owner actions are off.",
     wait,
     ui: {
@@ -249,6 +221,8 @@ describe("an owner action checked before it is sent", () => {
     signer.fleet = "preprod:4d1e2c3b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f00f#0";
     await p.owner.run("/freeze", undefined, () => {}, FLEET);
     expect(p.calls).toEqual([]);
+    // Review finding explain-stale-fleet-refusal: the page says why, and the control stays off.
+    expect(p.said.at(-1)).toBe("Not sent: this control was drawn for another fleet than the server's signer acts on now. Refresh the page and check the fleet before pressing again.");
     await p.owner.run("/freeze", undefined, () => {}, signer.fleet);
     expect(posts(p.calls).map((c) => c.fleet)).toEqual([signer.fleet]);
   });
@@ -273,21 +247,30 @@ describe("two tabs of the hosted console", () => {
 });
 
 describe("two tabs pressing at the same moment", () => {
-  it("send at most one owner action, though neither tab saw the other's press when it pressed", async () => {
-    // Review finding serialize-cross-tab-owner-claims: both tabs read no
-    // saved press, then both save their own before either save reaches the other tab.
-    const { tabs, propagate } = twoTabStorage();
-    let settle!: () => void;
-    const settled = new Promise<void>((r) => (settle = r));
-    const answer = (c: Call) => (c.method === "POST" ? json(202, { id: JOB, action: "an owner action", state: "done", log: [] }) : json(404, { error: "no such request" }));
-    const first = page(tabs[0], answer, undefined, () => settled);
-    const second = page(tabs[1], answer, undefined, () => settled);
-    const both = Promise.all([first.owner.run("/freeze", undefined, () => {}, FLEET), second.owner.run(`/cosign/${COSIGN}`, undefined, () => {}, FLEET)]);
-    propagate();
-    settle();
-    await both;
-    expect(posts([...first.calls, ...second.calls]).length).toBeLessThanOrEqual(1);
-    expect(first.calls.concat(second.calls).filter((c) => c.method !== "POST")).toEqual([]);
+  it("send one owner action when both press on the same reading of the signer, before either press reaches the other tab", async () => {
+    // Review finding serialize-cross-tab-owner-claims: neither tab's site
+    // storage shows the other's press when it presses. The signer runs a
+    // press only when it names the latest job (owner-signer.ts): of two made
+    // on the same reading, the first runs and the second is refused.
+    let latest = "none";
+    const accepted: Call[] = [];
+    const signer = (c: Call) => {
+      if (c.method !== "POST") return json(404, { error: "no such request" });
+      if (c.after !== latest) return json(409, { error: "another owner action started since this page last read the signer; refresh the page and check it before acting" });
+      latest = JOB;
+      accepted.push(c);
+      return json(202, { id: JOB, action: "an owner action", state: "running", log: [] });
+    };
+    const [one, two] = [siteStorage(), siteStorage()];
+    const first = page(one, signer);
+    const second = page(two, signer);
+    await Promise.all([first.owner.run("/freeze", undefined, () => {}, FLEET), second.owner.run(`/cosign/${COSIGN}`, undefined, () => {}, FLEET)]);
+    expect(accepted.map((c) => c.after)).toEqual(["none"]);
+    expect(posts(first.calls).concat(posts(second.calls))).toHaveLength(2);
+    expect(second.said.at(-1)).toBe("Not started: another owner action started since this page last read the signer; refresh the page and check it before acting");
+    // The refused press is forgotten; the one the signer took is kept until its outcome is known.
+    expect(two.kept.size).toBe(0);
+    expect(one.kept.size).toBe(1);
   });
 });
 

@@ -73,10 +73,14 @@ async function start(
     server.close();
   };
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const post = (path: string, body?: unknown, origin = ORIGIN, request?: string, fleet: string | null = FLEET) =>
-    fetch(`${base}${path}`, {
+  /** The latest job the signer names, as a page reads it before drawing its controls. */
+  const latest = async (): Promise<string> => (await (await fetch(`${base}/owner/info`)).json()).latest ?? "none";
+  /** A page's POST, made on a fresh reading of the signer unless `after` names the reading it was made on. */
+  const post = async (path: string, body?: unknown, origin = ORIGIN, request?: string, fleet: string | null = FLEET, after?: string) => {
+    const seen = after ?? (await latest());
+    return fetch(`${base}${path}`, {
       method: "POST",
-      headers: { origin, "content-type": "application/json", ...(request ? { "x-owner-request": request } : {}), ...(fleet ? { "x-owner-fleet": fleet } : {}) },
+      headers: { origin, "content-type": "application/json", "x-owner-after": seen, ...(request ? { "x-owner-request": request } : {}), ...(fleet ? { "x-owner-fleet": fleet } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   };
@@ -94,7 +98,7 @@ async function start(
     if (res.status === 202) await settled(job.id);
     return res.status;
   };
-  return { runs, fleets, post, act, settled, release, base };
+  return { runs, fleets, post, act, settled, release, base, latest };
 }
 
 describe("the owner signer", () => {
@@ -451,6 +455,21 @@ describe("the owner signer", () => {
     expect(answers.map((r) => r.status)).toEqual([409, 409]);
     expect((await answers[0]!.json()).error).toBe("the page shows another fleet than the one this signer acts on; refresh the page before acting");
     expect(s.runs).toEqual([]);
+  });
+
+  it("runs only the first of two presses made on the same reading of it", async () => {
+    // Review finding serialize-cross-tab-owner-claims: two tabs, or two
+    // browsers, each read the signer, then press before either sees the
+    // other's press; the second, and a press naming no reading, run nothing.
+    const s = await start();
+    const reading = await s.latest();
+    const first = await s.post("/owner/freeze", undefined, ORIGIN, undefined, FLEET, reading);
+    await s.settled((await first.json()).id);
+    const second = await s.post(`/owner/cosign/${ID}`, undefined, ORIGIN, undefined, FLEET, reading);
+    const unnamed = await s.post("/owner/unfreeze", undefined, ORIGIN, undefined, FLEET, "");
+    expect([first.status, second.status, unnamed.status]).toEqual([202, 409, 409]);
+    expect((await second.json()).error).toBe("another owner action started since this page last read the signer; refresh the page and check it before acting");
+    expect(s.runs).toEqual([["freeze"]]);
   });
 
   it("runs one action at a time", async () => {

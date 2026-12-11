@@ -380,7 +380,10 @@ relayed for this network:
   on another deployment than the page shows. Each press names the fleet its
   control was drawn for, and the signer runs nothing for a press naming
   another fleet than the one it acts on; the command it runs reads only that
-  fleet's deployment record, before it signs and when it logs.
+  fleet's deployment record, before it signs and when it logs. Each press
+  also names the latest action the page read from the signer, which runs it
+  only if no other press started since: of two presses made on the same
+  reading, from two tabs or two browsers, only the first runs.
 - Keep the files holding keys outside the console's tree: run the signer, the
   CLI and the agent from a separate copy and point the console at it with
   `CONSOLE_DATA_ROOT`, which it reads the deployment record, the co-sign

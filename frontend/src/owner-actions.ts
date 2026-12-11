@@ -28,13 +28,6 @@ type Store = Pick<Storage, "getItem" | "setItem" | "removeItem" | "key" | "lengt
  */
 const SAVED = "devex-owner-request:";
 
-/**
- * How long a press waits after saving its claim before it reads every tab's
- * claims again, in ms: a browser passes a tab's site storage writes on to its
- * other tabs a moment later, not at once.
- */
-const SETTLE_MS = 500;
-
 export function ownerActions(deps: {
   fetch: typeof fetch;
   /** The browser's site storage, read only when an owner action needs it: a browser that refuses it still shows the readings. */
@@ -42,6 +35,8 @@ export function ownerActions(deps: {
   ui: OwnerUi;
   /** Whether the server's signer answers and acts on the deployment this page shows, and, given one, on that fleet. */
   signerReady: (fleet?: string | null) => boolean;
+  /** The latest job the signer named when this page last read it, or null before any. */
+  signerLatest: () => string | null;
   /** Why owner actions are off, for a press while they are. */
   offReason: () => string;
   wait?: (ms: number) => Promise<void>;
@@ -188,7 +183,7 @@ export function ownerActions(deps: {
     try {
       res = await deps.fetch(`/api/owner${path}`, {
         method: "POST",
-        headers: { "content-type": "application/json", "x-owner-request": requestId, "x-owner-fleet": fleet },
+        headers: { "content-type": "application/json", "x-owner-request": requestId, "x-owner-fleet": fleet, "x-owner-after": deps.signerLatest() ?? "none" },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
       job = await res.json();
@@ -225,12 +220,18 @@ export function ownerActions(deps: {
      * that changed or a job still running sends nothing. The request's id is
      * saved before it is sent; a browser that cannot save it sends nothing.
      * `fleet` is the fleet the pressed control was drawn for: the signer must
-     * act on it now, here and again on the server before anything runs.
+     * act on it now, here and again on the server before anything runs. The
+     * press also names the latest job this page read from the signer, which
+     * runs it only if no other press started since: of two tabs pressing on
+     * the same reading, the signer runs one and refuses the other.
      * `release` gives the pressed control back when nothing was sent and
      * owner actions are still on.
      */
     async run(path: string, body: unknown, release: () => void, fleet: string | null): Promise<void> {
-      if (fleet === null || !deps.signerReady(fleet) || unresolved) return void ui.say(deps.offReason());
+      if (unresolved || !deps.signerReady()) return void ui.say(deps.offReason());
+      if (fleet === null || !deps.signerReady(fleet)) {
+        return void ui.say("Not sent: this control was drawn for another fleet than the server's signer acts on now. Refresh the page and check the fleet before pressing again.");
+      }
       if (running) {
         ui.say("Another owner action is still running; wait for it.");
         return release();
@@ -252,21 +253,6 @@ export function ownerActions(deps: {
       }
       running = true;
       try {
-        // Another tab may have pressed between the read above and the save:
-        // each press reads every claim again once the save has had time to
-        // reach the other tabs, and one that finds another withdraws. Two
-        // presses at once may both withdraw; neither sends a second action.
-        await wait(SETTLE_MS);
-        const now = outstanding();
-        if (now === "unreadable" || now.some((o) => o.requestId !== requestId)) {
-          forget(requestId);
-          ui.say("Not started: another tab of this console pressed an owner action at the same moment, so nothing was sent. Press again once that one has finished.");
-          return release();
-        }
-        if (!deps.signerReady(fleet) || unresolved) {
-          forget(requestId);
-          return void ui.say(deps.offReason());
-        }
         await send(path, body, release, requestId, action, fleet);
       } finally {
         running = false;

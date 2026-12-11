@@ -146,12 +146,12 @@ const say = (text: string) => (status.textContent = text);
 // Set by vite.config.ts: whether this dev server relays an owner signer.
 declare const __OWNER_RELAY__: boolean;
 const hosted = __OWNER_RELAY__;
-let ownerSigner: { connection: string; fleet: string } | null = null;
+let ownerSigner: { connection: string; fleet: string; latest: string | null } | null = null;
 let signerMismatch = "";
 
 async function readOwnerSigner(d: DeploymentRecord): Promise<void> {
   if (!hosted) return;
-  let info: { connection?: string; fleet?: string | null } | null = null;
+  let info: { connection?: string; fleet?: string | null; latest?: string | null } | null = null;
   try {
     const res = await fetch("/api/owner/info");
     info = res.ok && (res.headers.get("content-type") ?? "").includes("json") ? await res.json() : null;
@@ -160,7 +160,7 @@ async function readOwnerSigner(d: DeploymentRecord): Promise<void> {
   }
   // Assigned together, after the read, so no click sees a half-updated state.
   if (info?.fleet && info.fleet === fleetIdentity(d) && info.connection?.startsWith(`${network} via `)) {
-    ownerSigner = { connection: info.connection, fleet: info.fleet };
+    ownerSigner = { connection: info.connection, fleet: info.fleet, latest: typeof info.latest === "string" ? info.latest : null };
     signerMismatch = "";
   } else {
     ownerSigner = null;
@@ -211,6 +211,7 @@ const owner = ownerActions({
   fetch: (input, init) => fetch(input, init),
   storage: () => localStorage,
   signerReady: (fleet) => ownerSigner !== null && (fleet === undefined || ownerSigner.fleet === fleet),
+  signerLatest: () => ownerSigner?.latest ?? null,
   offReason: () => ownerOffReason(),
   ui: {
     say,
