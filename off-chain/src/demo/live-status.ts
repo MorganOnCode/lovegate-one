@@ -119,6 +119,12 @@ export function liveStatus(lines: string[], now: number): LiveStatus {
   };
   const event = (e: LiveEvent) => s.events.push(e);
   const did = (at: number, text: string, hash?: string) => (s.last = { at, text, hash });
+  // The seller's answer to a confirmed payment, told on that payment's event.
+  const receipt = (hash: string, answer: string, status: string | undefined) => {
+    const told = answer === "served" ? "The seller sent the data." : answer === "unavailable" ? "The seller's answer could not be read." : `The seller did not serve the data (HTTP ${status}).`;
+    const paid = s.events.find((e) => e.kind === "pay" && e.hash === hash);
+    if (paid && !paid.text.includes(" The seller")) paid.text += ` ${told}`;
+  };
 
   for (const raw of lines) {
     const m = LINE.exec(raw.trim());
@@ -140,9 +146,12 @@ export function liveStatus(lines: string[], now: number): LiveStatus {
       if (x[6]) s.vault = x[6];
       if (x[7]) s.roundSeconds = Number(x[7]);
       s.figures = { at, budgetLeft: Number(x[2]), wallet: Number(x[3]), vault: Number(x[4]), frozen: Boolean(x[5]) };
-      // A new round ends whatever the last one left in progress.
-      s.payment = null;
-      s.earlier = null;
+      // A new round ends whatever the last one left in progress; a track that
+      // reached the chain stays, so a poll after this line still shows it land.
+      if (!(s.payment && s.payment.stage >= 4)) {
+        s.payment = null;
+        s.earlier = null;
+      }
       s.waitingFor = null;
       s.state = x[5] ? "frozen" : "between";
       s.doing = x[5] ? "Paused: all agents are frozen" : "Starting its round";
@@ -176,7 +185,8 @@ export function liveStatus(lines: string[], now: number): LiveStatus {
       s.state = refillAlone ? "between" : "paying";
       s.doing = refillAlone ? "Resting until its next round" : `Paying the seller ${paying || 1} ADA for a call`;
       did(at, landed ? `refilled its wallet with ${landed.amount} ADA` : "refilled its wallet from the vault", x[1]);
-      event({
+      // A refill confirmed again after a restart (its journal kept) counts once.
+      if (!s.events.some((e) => e.kind === "refill" && e.hash === x![1])) event({
         at,
         kind: "refill",
         text: landed
@@ -200,23 +210,22 @@ export function liveStatus(lines: string[], now: number): LiveStatus {
       s.state = "paying";
       s.doing = `Paying the seller ${paying} ADA for a call`;
       reach(2, at, x[2]);
-    } else if ((x = new RegExp(`^payment (${HASH}) confirmed; seller receipt (served|unavailable|refused \\((\\d+)\\))$`).exec(text))) {
+    } else if ((x = new RegExp(`^payment (${HASH}) confirmed(?:; seller receipt (served|unavailable|refused \\((\\d+)\\)))?$`).exec(text))) {
+      // A payment confirmed again after a restart (its journal kept) counts once.
+      const hash = x[1]!;
       const amount = paying || 1;
-      s.payments.push({ at, hash: x[1]!, amount });
-      reach(4, at, x[1]);
+      reach(4, at, hash);
       s.state = "between";
       s.doing = "Resting until its next round";
-      did(at, `paid the seller ${amount} ADA for a call`, x[1]);
-      event({
-        at,
-        kind: "pay",
-        text: `Paid the seller ${amount} ADA for a call. ${
-          x[2] === "served" ? "The seller sent the data." : x[2] === "unavailable" ? "The seller's answer could not be read." : `The seller did not serve the data (HTTP ${x[3]}).`
-        }`,
-        hash: x[1],
-        amount,
-      });
       paying = 0;
+      if (!s.payments.some((p) => p.hash === hash)) {
+        s.payments.push({ at, hash, amount });
+        did(at, `paid the seller ${amount} ADA for a call`, hash);
+        event({ at, kind: "pay", text: `Paid the seller ${amount} ADA for a call.`, hash, amount });
+      }
+      if (x[2]) receipt(hash, x[2], x[3]);
+    } else if ((x = new RegExp(`^seller receipt for payment (${HASH}): (served|unavailable|refused \\((\\d+)\\))$`).exec(text))) {
+      receipt(x[1]!, x[2]!, x[3]);
     } else if ((x = new RegExp(`^payment (${HASH}) submitted; its confirmation (?:or seller receipt )?could not be checked$`).exec(text))) {
       s.payment = null;
       s.state = "between";
@@ -331,6 +340,12 @@ export function liveStatus(lines: string[], now: number): LiveStatus {
       s.doing = "Its last transaction's outcome is unknown";
       did(at, "sent a transaction whose outcome is unknown", x[1]);
       event({ at, kind: "info", text: "It sent a transaction the chain does not show yet; its outcome is unknown.", hash: x[1] });
+    } else if ((x = new RegExp(`^transaction (${HASH}) was sent, but its answer was lost; it will be checked on chain before anything else is spent$`).exec(text))) {
+      s.state = "confirming";
+      s.payment = null;
+      s.doing = `Checking the chain for its transaction ${short(x[1]!)}`;
+      did(at, "sent a transaction it has not heard back about", x[1]);
+      event({ at, kind: "info", text: `It sent transaction ${short(x[1]!)} but did not hear back; its outcome is not known yet, and it spends nothing until the chain settles it.`, hash: x[1] });
     } else if (text.startsWith("failed before any rule was checked")) {
       s.state = "error";
       s.payment = null;

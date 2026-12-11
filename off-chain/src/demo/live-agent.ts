@@ -32,6 +32,7 @@ import {
   reserveRefill,
   roundStep,
   chainReads,
+  quietFailure,
   signCallKeepingReserve,
   type Unsettled,
 } from "./live-round.js";
@@ -86,12 +87,18 @@ const JOURNAL = ".live-unsettled.json";
 let meaning: { kind: "payment" | "refill"; amount: bigint; treasury?: string } | null = null;
 /** The protocol's treasury, from this round's deployment record. */
 let treasury = "";
-journalSubmits(provider, JOURNAL, (outputs) =>
-  meaning && {
-    kind: meaning.kind,
-    amount: meaning.amount,
-    fee: outputs.filter((o) => o.address === meaning!.treasury).reduce((sum, o) => sum + BigInt(o.lovelace), 0n),
-  },
+/** The transaction this round handed to the provider, from the moment it was journaled. */
+let dispatched: string | null = null;
+journalSubmits(
+  provider,
+  JOURNAL,
+  (outputs) =>
+    meaning && {
+      kind: meaning.kind,
+      amount: meaning.amount,
+      fee: outputs.filter((o) => o.address === meaning!.treasury).reduce((sum, o) => sum + BigInt(o.lovelace), 0n),
+    },
+  (txHash) => (dispatched = txHash),
 );
 const network = await resolveNetwork(env, provider);
 const record = deploymentName(env);
@@ -113,9 +120,9 @@ function scriptFailures(err: unknown): ScriptFailure[] {
   return ScriptEvaluationError.is(err) ? err.failures : e.code === "EVALUATION_FAILED" ? (e.details?.failures ?? []) : [];
 }
 
-/** A failure in fixed words for the panel; its own text goes to standard error. */
+/** A failure in fixed words for the panel; its status or category goes to standard error. */
 function failure(err: unknown): string {
-  console.error(err);
+  console.error(`round failed: ${quietFailure(err)}`);
   const e = err as Error & { code?: string };
   if (scriptFailures(err).length > 0) return "refused by the vault's on-chain rules when checked before sending; nothing was sent";
   // A submit the provider answered 429 and the chain does not show yet (see
@@ -153,7 +160,9 @@ function client() {
 function waitingRequest(d: ReturnType<typeof client>["d"], now: number): string | undefined {
   let waiting: string | undefined;
   const kept = readUnreconciled(UNRECONCILED_FILE);
-  const cosigned = kept?.kind === "cosign" ? kept.hash : undefined;
+  // A co-sign only sent may still not land: its request waits, and is
+  // removed once it expires by the chain's time, when it no longer can.
+  const cosigned = kept?.kind === "cosign" && kept.confirmed ? kept.hash : undefined;
   for (const row of readPendingQueue(d)) {
     const p = row.request;
     if (p?.vault !== name || row.id === cosigned) continue;
@@ -197,17 +206,27 @@ async function buyOne(): Promise<void> {
   try {
     await waitForTx(provider, payment.txHash);
   } catch (err) {
-    console.error(err);
+    console.error(`checking payment ${payment.txHash}: ${quietFailure(err)}`);
     return log(`payment ${payment.txHash} submitted; its confirmation could not be checked`);
   }
-  markReported(JOURNAL, payment.txHash);
-  await redeem(payment.txHash);
+  await confirmed(payment.txHash);
 }
 
 /**
- * Ask the seller to serve the call a confirmed payment paid for, and log the
- * payment as confirmed with the seller's answer. It pays nothing: the
- * seller looks the payment up by its hash.
+ * Log a payment as confirmed, then ask for its seller receipt, then mark it
+ * reported: an interruption before the mark confirms it again after a
+ * restart (the status feed counts each hash once) and asks for the receipt
+ * again, so neither the payment nor its receipt is lost.
+ */
+async function confirmed(txHash: string): Promise<void> {
+  log(`payment ${txHash} confirmed`);
+  await redeem(txHash);
+  markReported(JOURNAL, txHash);
+}
+
+/**
+ * Ask the seller to serve the call a confirmed payment paid for, and log its
+ * answer. It pays nothing: the seller looks the payment up by its hash.
  */
 async function redeem(txHash: string): Promise<void> {
   let receipt: string;
@@ -215,10 +234,10 @@ async function redeem(txHash: string): Promise<void> {
     const answer = await fetch(sellerUrl, { headers: { "x-payment-tx": txHash } });
     receipt = answer.status === 200 ? "served" : `refused (${answer.status})`;
   } catch (err) {
-    console.error(err);
+    console.error(`asking the seller about payment ${txHash}: ${quietFailure(err)}`);
     receipt = "unavailable";
   }
-  log(`payment ${txHash} confirmed; seller receipt ${receipt}`);
+  log(`seller receipt for payment ${txHash}: ${receipt}`);
 }
 
 /**
@@ -270,7 +289,7 @@ const reads = chainReads(provider);
 
 /** Log what a transaction that landed after its round gave up on did, once, as its round would have. */
 async function lateLanded(u: Unsettled): Promise<void> {
-  if (u.kind === "payment") return redeem(u.txHash);
+  if (u.kind === "payment") return confirmed(u.txHash);
   log(`refilling the float with ${ada(BigInt(u.amount))} from the vault, fee ${ada(BigInt(u.fee))}: ${u.txHash}`);
   log(`refilled the float from the vault: ${u.txHash}`);
 }
@@ -290,12 +309,13 @@ log(`live agent for ${name} on ${env.network}: a round every ${roundMs / 1000} s
 for (let round = 1; ; round++) {
   try {
     meaning = null;
+    dispatched = null;
     const { d, agent } = client();
     treasury = d.protocol.treasury;
     // Before any balance is read: a transaction still unsettled would make
     // this round's balances and choices wrong.
     const watched = [agent.vault.deployment.float, agent.vault.address];
-    if (await holdForJournal(JOURNAL, reads, watched, Date.now(), log, lateLanded)) {
+    if (await holdForJournal(JOURNAL, reads, watched, log, lateLanded)) {
       await new Promise((r) => setTimeout(r, roundMs));
       continue;
     }
@@ -311,8 +331,13 @@ for (let round = 1; ; round++) {
     else if (step === "ask-cosign") await askForCosign(agent);
     else await buyOne();
   } catch (err) {
+    // A transaction already handed to the provider has an outcome the chain
+    // decides; only one that never reached it gets the before-sending words.
     // The rules refusing a spend is part of the demo, not the end of it.
-    log(failure(err));
+    if (dispatched) {
+      console.error(`after sending ${dispatched}: ${quietFailure(err)}`);
+      log(`transaction ${dispatched} was sent, but its answer was lost; it will be checked on chain before anything else is spent`);
+    } else log(failure(err));
   }
   await new Promise((r) => setTimeout(r, roundMs));
 }

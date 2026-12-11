@@ -137,18 +137,43 @@ describe("the live agent's status, read from its log", () => {
   });
 
   // A late confirmation is logged as its round would have logged it, so it
-  // counts as a paid call or a landed refill once.
-  it("counts a payment confirmed after its round gave up", () => {
+  // counts as a paid call or a landed refill once, even when a restart logs
+  // it again before its journal is removed.
+  it("counts a payment or a refill confirmed after its round gave up once, and keeps its track through the next round", () => {
     const lines = [
       ...start,
       `2026-12-11T10:14:04Z submitted a 1.00 ADA payment for a call: ${PAY}`,
       `2026-12-11T10:19:04Z payment ${PAY} submitted; its confirmation could not be checked`,
       `2026-12-11T10:19:34Z holding: transaction ${PAY} was sent and is not seen on chain yet; spending nothing until it lands or lapses`,
-      `2026-12-11T10:20:04Z payment ${PAY} confirmed; seller receipt served`,
+      `2026-12-11T10:20:04Z payment ${PAY} confirmed`,
+      "2026-12-11T10:20:05Z round 33: budget left 19.86 ADA, float 15.57 ADA, in the vault 267.59 ADA",
     ];
-    const s = liveStatus(lines, T("2026-12-11T10:20:05Z"));
+    const s = liveStatus(lines, T("2026-12-11T10:20:06Z"));
     expect(s.payments.map((p) => [p.hash, p.amount])).toEqual([[PAY, 1]]);
-    expect(s.events.filter((e) => e.kind === "pay").length).toBe(1);
+    // A page polling after the round line still sees it reach the chain.
+    expect(s.payment).toMatchObject({ kind: "payment", stage: 4, hash: PAY });
+    lines.push(`2026-12-11T10:20:06Z payment ${PAY} confirmed`, `2026-12-11T10:20:07Z seller receipt for payment ${PAY}: served`);
+    lines.push(`2026-12-11T10:21:00Z refilling the float with 6.60 ADA from the vault, fee 1.14 ADA: ${REFILL}`, `2026-12-11T10:21:00Z refilled the float from the vault: ${REFILL}`);
+    lines.push(`2026-12-11T10:21:30Z refilling the float with 6.60 ADA from the vault, fee 1.14 ADA: ${REFILL}`, `2026-12-11T10:21:30Z refilled the float from the vault: ${REFILL}`);
+    const again = liveStatus(lines, T("2026-12-11T10:21:31Z"));
+    expect(again.payments.map((p) => p.hash)).toEqual([PAY]);
+    expect(again.events.filter((e) => e.kind === "pay")).toMatchObject([{ hash: PAY, text: "Paid the seller 1 ADA for a call. The seller sent the data." }]);
+    expect(again.events.filter((e) => e.kind === "refill").map((e) => e.hash)).toEqual([REFILL]);
+    // The next payment's building line ends the kept track.
+    const next = liveStatus([...lines, "2026-12-11T10:22:00Z building a 1.00 ADA payment for a call"], T("2026-12-11T10:22:01Z"));
+    expect(next.payment).toMatchObject({ kind: "payment", stage: 0 });
+  });
+
+  // The agent hears a transaction's hash as it is handed to the provider: a
+  // lost answer after that is an unknown outcome, never "nothing was sent".
+  it("checks the chain at once for a transaction sent whose answer was lost", () => {
+    const s = liveStatus(
+      [...start, `2026-12-11T10:14:05Z transaction ${REFILL} was sent, but its answer was lost; it will be checked on chain before anything else is spent`],
+      T("2026-12-11T10:14:06Z"),
+    );
+    expect([s.state, s.doing, s.waitingFor]).toEqual(["confirming", "Checking the chain for its transaction 72f95fe3…", null]);
+    expect(s.events.at(-1)).toMatchObject({ kind: "info", hash: REFILL });
+    expect(s.events.at(-1)?.text).not.toMatch(/nothing was sent/i);
   });
 
   it("dates a stage the log skipped with the stage after it, so the track still passes through it", () => {
