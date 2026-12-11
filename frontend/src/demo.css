@@ -278,7 +278,7 @@ details.more pre { max-height: 260px; overflow: auto; font: var(--t-2xs)/1.5 var
 .agent .nums b { font-weight: 600; }
 
 /* How it works */
-.how { display: grid; grid-template-columns: 145px 50px 145px 50px minmax(0, 1fr) 50px 134px 54px 134px; align-items: center; }
+.how { display: grid; grid-template-columns: 145px 50px 145px 50px minmax(0, 1fr) 54px 322px; align-items: center; }
 .hcol { padding: 12px 10px; display: flex; flex-direction: column; gap: 9px; }
 .hcol h3, .hchain h3 { font-size: var(--t-xs); font-weight: 600; padding-left: 2px; }
 .hb { border: 1px solid var(--line-2); border-radius: var(--r2); padding: 6px 4px; text-align: center; font-size: var(--t-xs); background: var(--surface); }
@@ -297,6 +297,8 @@ details.more pre { max-height: 260px; overflow: auto; font: var(--t-2xs)/1.5 var
 .hfork path { fill: none; stroke: var(--line-2); stroke-width: 1.4; vector-effect: non-scaling-stroke; }
 .hfork path.tip { stroke: var(--faint); }
 .hends { display: flex; flex-direction: column; gap: 16px; }
+.hpath { display: grid; grid-template-columns: 134px 54px 134px; align-items: center; }
+.hnote { grid-column: 2 / 4; padding-left: 12px; color: var(--muted); font-size: var(--t-2xs); }
 
 /* Security */
 .sectable { display: grid; grid-template-columns: 1fr 1fr; overflow: hidden; }
@@ -354,8 +356,10 @@ dialog .row { display: flex; justify-content: flex-end; gap: var(--s2); margin-t
   .harrow, .hfork { width: 1px; height: 22px; margin: 0 auto; padding: 0; background: var(--line-2); align-self: center; }
   .harrow::after { right: -4px; top: auto; bottom: -1px; transform: rotate(135deg); }
   .hfork svg { display: none; }
-  .hends { flex-direction: row; }
-  .hends > * { flex: 1; }
+  .hends { flex-direction: column; gap: 10px; }
+  .hpath { grid-template-columns: minmax(0, 1fr) 40px minmax(0, 1fr); }
+  .hpath .harrow { width: auto; height: 1px; margin: 0 6px; background: var(--line-2); align-self: center; }
+  .hpath .harrow::after { right: -1px; top: -4px; bottom: auto; transform: rotate(45deg); }
 }
 @media (max-width: 860px) {
   .flowrow { grid-template-columns: 1fr; }

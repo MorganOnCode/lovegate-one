@@ -28,6 +28,7 @@ import {
   Vault,
   type VaultDeployment,
   type VaultHistory,
+  unitOf,
   vaultHistory,
   vestingUtxos,
 } from "agentic-defi-off-chain";
@@ -77,6 +78,13 @@ const ADA = 1_000_000;
 const toAda = (l: bigint) => Number(l) / ADA;
 const fmt = (n: number) => n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const fmtShort = (n: number) => (Number.isInteger(n) ? n.toLocaleString("en-US") : fmt(n));
+/** A quantity of a vault's budget asset: test ADA for lovelace, else token units by the asset's name. */
+function amountOf(unit: string, quantity: bigint): string {
+  if (unit === "lovelace") return `${fmt(toAda(quantity))} test ADA`;
+  const name = unit.slice(56);
+  const label = /^([0-9a-f]{2})+$/.test(name) ? new TextDecoder().decode(Uint8Array.from(name.match(/../g)!.map((b) => parseInt(b, 16)))) : "";
+  return `${quantity.toLocaleString("en-US")} ${label || `${unit.slice(0, 8)}…`}`;
+}
 const hhmm = (t: number) => new Date(t).toISOString().slice(11, 16);
 const mmss = (ms: number) => {
   const s = Math.max(0, Math.ceil(ms / 1000));
@@ -117,7 +125,8 @@ const ext = (href: string, text: string, cls = "") => h("a", { href, target: "_b
 
 // ---------------------------------------------------------------- state
 
-type ChainVault = { open: boolean; balance: number; used: number; state: BudgetState | null; float: bigint | null; at: number };
+/** A vault as the chain last showed it, in its budget asset's own units; the float is the agent key's wallet, which outlives the vault. */
+type ChainVault = { open: boolean; balance: bigint; used: bigint; state: BudgetState | null; float: { budget: bigint; lovelace: bigint } | null; at: number };
 type Job = {
   id?: string;
   action?: string;
@@ -146,6 +155,10 @@ const S = {
   job: null as (Job & { place: OwnerPlace; kind: string; path?: string }) | null,
   /** An owner action whose outcome the page could not read: owner controls stay off. */
   unresolved: null as string | null,
+  /** Why the fleet's record cannot be read now; empty once it reads again. */
+  dataError: "",
+  /** The request id of the press this tab is following, whose kept record it clears once settled. */
+  pressId: null as string | null,
   /** Hashes already drawn, so each payment or refill moves a coin once. */
   seen: new Set<string>(),
   /** Spends the hero's history has read; a refill it has not read asks for a new reading. */
@@ -293,7 +306,7 @@ function skeleton(): void {
 <main class="wrap" id="top">
   <section class="hero">
     <span class="eyebrow">CARDANO ${network.toUpperCase()} TESTNET · AN AGENT WALLET WITH ON-CHAIN LIMITS</span>
-    <h1>Give the agent a budget,<br>not the treasury.</h1>
+    <h1>Give the agent a budget, <br>not the treasury.</h1>
     <p>Each AI agent gets a vault on Cardano with a budget, an approval limit and an off switch that the chain enforces, so a stolen agent key can take only so much.</p>
     <div class="ctas">
       <a class="btn primary lg" href="#demo">Watch the demo <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M4 9l4 4 4-4"/></svg></a>
@@ -359,6 +372,7 @@ function skeleton(): void {
         <button type="button" class="chip danger" id="btn-freeze">Freeze All Agents</button>
       </div>
     </div>
+    <div class="notice" id="data-error" role="status" hidden></div>
     <div class="notice" id="notice" role="alert" hidden></div>
     <div id="stop-job"></div>
 
@@ -450,12 +464,17 @@ function skeleton(): void {
         <div class="hr"><span><code>fee_cap</code> <span id="how-feecap"></span></span></div>
         <div class="hr"><span><b>M-of-N floor reads Fleet Settings</b> (freeze switch)</span></div>
       </div>
-      <div class="harrow" aria-hidden="true"></div>
-      <div class="hfloat"><div class="card hbox"><b>Agent Float</b><small id="how-float">–</small></div></div>
       <div class="hfork" aria-hidden="true"><svg viewBox="0 0 40 120" preserveAspectRatio="none"><path d="M0 60 H14 C 20 60, 20 30, 26 30 H38 M14 60 C 20 60, 20 90, 26 90 H38"/><path d="M33 25 L38 30 L33 35 M33 85 L38 90 L33 95" class="tip"/></svg></div>
       <div class="hends">
-        <div class="card hbox"><b>Data Seller</b><small id="how-price">–</small></div>
-        <div class="card hbox"><b>Protocol Treasury</b><small id="how-fee">–</small></div>
+        <div class="hpath">
+          <div class="card hbox"><b>Agent Float</b><small id="how-float">–</small></div>
+          <div class="harrow" aria-hidden="true"></div>
+          <div class="card hbox"><b>Data Seller</b><small id="how-price">–</small></div>
+        </div>
+        <div class="hpath">
+          <div class="card hbox"><b>Protocol Treasury</b><small id="how-fee">–</small></div>
+          <small class="hnote">paid from the vault with each refill</small>
+        </div>
       </div>
     </div>
   </section>
@@ -467,7 +486,7 @@ function skeleton(): void {
         <h3>IT DOES</h3>
         <ul>
           <li>Caps a hijacked agent key at its float plus the budget each period, until the key expires or the owner freezes the fleet</li>
-          <li>Enforces the limits on chain, in the vault's own scripts; no service holds the key</li>
+          <li>Enforces the limits on chain, in the vault's own scripts, whoever holds the keys</li>
           <li>Lets the owner always close a vault and take 100% of its funds back</li>
           <li>Restricts every spend from the vault to allow-listed recipients</li>
         </ul>
@@ -476,7 +495,7 @@ function skeleton(): void {
         <h3>IT DOES NOT</h3>
         <ul>
           <li>Check each payment from the float on chain (the float is an ordinary key-held address)</li>
-          <li>Protect a compromised owner key</li>
+          <li>Protect a compromised owner key; in this demo the owner and agent keys sit on its server, which signs for the buttons</li>
           <li>Claim to be audited (not audited; experimental preprod preview)</li>
         </ul>
       </div>
@@ -555,6 +574,7 @@ function theme(): void {
 /** Owner actions go to the server's signer only, and only while it acts on this page's deployment. */
 function ownerOff(): string {
   if (S.unresolved) return `Owner actions are off until the outcome of ${S.unresolved} is known.`;
+  if (S.dataError || !S.hero) return "Owner actions are off until the page can read this server's live agent and its record.";
   if (S.declining) return "Declining the waiting request…";
   if (!S.signer) return S.signerWhy || "Reaching the owner signer…";
   return "";
@@ -579,28 +599,54 @@ async function readSigner(d: DeploymentRecord): Promise<void> {
 
 const randomId = () => [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("");
 
-// The press being followed, kept in this browser before it is sent: a reload
-// finds it again by its request id instead of losing an action whose outcome
-// is not known yet.
+// Each press, kept in this browser before it is sent, under its own request
+// id: a reload finds it again instead of losing an action whose outcome is not
+// known yet, and a press from another tab is never overwritten or cleared by
+// this one.
 type Pressed = { requestId: string; kind: string; place: OwnerPlace; path: string };
 const PRESSED = "devex-demo-owner-press";
+const pressKey = (id: string) => `${PRESSED}:${id}`;
 /** False when this browser cannot keep the press: it is then not sent. */
-function remember(p: Pressed | null): boolean {
+function remember(p: Pressed): boolean {
   try {
-    if (p) localStorage.setItem(PRESSED, JSON.stringify(p));
-    else localStorage.removeItem(PRESSED);
+    localStorage.setItem(pressKey(p.requestId), JSON.stringify(p));
+    S.pressId = p.requestId;
     return true;
   } catch {
     return false;
   }
 }
-function remembered(): Pressed | null {
+/** The press this tab follows is settled: only its own record goes. */
+function forget(): void {
+  const id = S.pressId;
+  S.pressId = null;
+  if (!id) return;
   try {
-    const p = JSON.parse(localStorage.getItem(PRESSED) ?? "null") as Pressed | null;
-    return p && /^[0-9a-f]{16}$/.test(p.requestId) ? p : null;
+    localStorage.removeItem(pressKey(id));
+    // A record kept under the single key earlier versions of the page used.
+    if ((JSON.parse(localStorage.getItem(PRESSED) ?? "null") as Pressed | null)?.requestId === id) localStorage.removeItem(PRESSED);
   } catch {
-    return null;
+    // Storage went away: nothing is left to clear.
   }
+}
+/** Every press kept in this browser whose outcome no tab has settled yet. */
+function remembered(): Pressed[] {
+  const out: Pressed[] = [];
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key !== PRESSED && !key?.startsWith(`${PRESSED}:`)) continue;
+      try {
+        const p = JSON.parse(localStorage.getItem(key) ?? "null") as Pressed | null;
+        if (p && /^[0-9a-f]{16}$/.test(p.requestId) && !out.some((x) => x.requestId === p.requestId)) out.push(p);
+      } catch {
+        // An unreadable record is not a press.
+      }
+    }
+  } catch {
+    // No storage: no press could have been sent from this browser.
+  }
+  return out;
 }
 
 const DONE_TEXT: Record<string, string> = {
@@ -644,7 +690,7 @@ async function runOwner(place: OwnerPlace, kind: string, path: string, body?: un
   }
   if (res.status >= 400 && res.status < 500 && job.error) {
     // Refused before anything ran: nothing to reconcile.
-    remember(null);
+    forget();
     S.job = null;
     S.receipts[place] = { ok: false, text: `Not started: ${job.error}.`, at: Date.now() };
     draw();
@@ -679,13 +725,13 @@ async function followJob(job: PageJob): Promise<void> {
   await trackSettled(done);
   S.job = null;
   if (done.state === "done") {
-    remember(null);
+    forget();
     S.unresolved = null;
     settled(job.kind, job.path);
     S.receipts[job.place] = { ok: true, text: DONE_TEXT[job.kind] ?? "Done", hashes, at: Date.now() };
     ownerLanded(done, hashes);
   } else if (failure.startsWith("refused before signing")) {
-    remember(null);
+    forget();
     S.unresolved = null;
     S.receipts[job.place] = { ok: false, text: `Not signed: ${failure.replace(/^refused before signing: /, "")}.`, at: Date.now() };
   } else {
@@ -717,6 +763,7 @@ function settled(kind: string, path: string | undefined): void {
 }
 
 async function recoverRequest(p: Pressed): Promise<void> {
+  S.pressId = p.requestId;
   try {
     const res = await fetch(`/api/owner/requests/${p.requestId}`);
     if (res.status === 404) return lockUnknown(`the "${p.kind}" press`, true, () => void recoverRequest(p));
@@ -752,7 +799,7 @@ function lockUnknown(what: string, missing: boolean, retry: () => void, failure 
   if (missing) {
     const ok = h("button", { class: "btn quiet", type: "button" }, "I checked the chain: turn owner actions back on");
     ok.addEventListener("click", () => {
-      remember(null);
+      forget();
       S.unresolved = null;
       box.hidden = true;
       draw();
@@ -806,6 +853,15 @@ function ownerLanded(job: Job & { kind: string }, hashes: { hash: string }[]): v
 }
 
 const TX_STAGES = ["Built", "Signed", "Sent", "On chain"];
+
+/**
+ * The live status names the stage a transaction last reached (0 while it is
+ * built, 1 once signed, 2 once sent, 4 on chain); the track counts stages
+ * done, as owner receipts do: a signed transaction has Built and Signed done.
+ */
+function stagesDone(stage: number): number {
+  return stage <= 0 ? 0 : Math.min(4, stage + 1);
+}
 
 /** How many of a transaction's stages the signer's receipt lines show done: 4 once on chain. */
 function txStage(lines: string[]): number {
@@ -877,9 +933,22 @@ function smooth(key: string, target: number): number {
 // ---------------------------------------------------------------- reading
 
 async function readDeployment(): Promise<void> {
-  const res = await fetch("/api/deployment");
-  if (!res.ok) throw new Error(`No deployment for ${network} on this server.`);
-  S.d = parseDeployment(await res.text());
+  try {
+    const res = await fetch("/api/deployment");
+    if (!res.ok) throw new Error(`no deployment record for ${network} on this server (HTTP ${res.status})`);
+    S.d = parseDeployment(await res.text());
+    S.dataError = "";
+  } catch (err) {
+    // The page stays up and says so; the next read tries again.
+    S.dataError = `Cannot read the fleet's record right now: ${err instanceof TypeError ? "the server is not answering" : (err as Error).message}. Owner actions are off; the page tries again on its own.`;
+    throw err;
+  } finally {
+    const box = document.getElementById("data-error");
+    if (box) {
+      box.textContent = S.dataError;
+      box.hidden = !S.dataError;
+    }
+  }
   pickHero();
 }
 
@@ -948,19 +1017,20 @@ async function readChain(): Promise<void> {
       const vault = new Vault(input, v, contextOf(d));
       const state = await vault.read();
       const now = Date.now();
-      if (!state) {
-        S.vaults.set(v.name, { open: false, balance: 0, used: 0, state: null, float: null, at: now });
-        continue;
-      }
-      // Each open vault's float too: its loss limit counts what the float holds.
+      // Each vault's float too, a closed one's included: closing the vault
+      // returns only the vault's funds, and the agent key still holds its float.
       let float = S.vaults.get(v.name)?.float ?? null;
       try {
-        float = (await floatHoldings(vault)).lovelace;
-        if (v.name === S.hero?.name) S.wallet = { ada: toAda(float), at: Date.now() };
+        float = await floatHoldings(vault);
+        if (v.name === S.hero?.name) S.wallet = { ada: toAda(float.lovelace), at: Date.now() };
       } catch {
         // The float keeps its last reading.
       }
-      S.vaults.set(v.name, { open: true, balance: toAda(state.balance), used: toAda(v.maxSpend - budgetLeft(v, state.state, now)), state: state.state, float, at: now });
+      if (!state) {
+        S.vaults.set(v.name, { open: false, balance: 0n, used: 0n, state: null, float, at: now });
+        continue;
+      }
+      S.vaults.set(v.name, { open: true, balance: state.balance, used: v.maxSpend - budgetLeft(v, state.state, now), state: state.state, float, at: now });
     } catch {
       // One unreadable vault keeps its last reading.
     }
@@ -1161,8 +1231,9 @@ function heroFigures(d: DeploymentRecord): { vault: number | null; wallet: numbe
   const fNow = f && f.at >= since ? f : null;
   const cNow = chain?.open && chain.at >= since ? chain : null;
   const useChain = cNow && (!fNow || cNow.at > fNow.at);
-  const left = useChain ? max - cNow.used : fNow ? fNow.budgetLeft : null;
-  const vaultAda = useChain ? cNow.balance : f && (!chain || f.at > chain.at) ? f.vault : (chain?.balance ?? f?.vault ?? null);
+  const left = useChain ? max - toAda(cNow.used) : fNow ? fNow.budgetLeft : null;
+  const chainAda = chain ? toAda(chain.balance) : null;
+  const vaultAda = useChain ? toAda(cNow.balance) : f && (!chain || f.at > chain.at) ? f.vault : (chainAda ?? f?.vault ?? null);
   const wallet = S.wallet && (!f || S.wallet.at > f.at) ? S.wallet.ada : f ? f.wallet : null;
   return { vault: vaultAda, wallet, left, used: left === null ? null : max - left };
 }
@@ -1257,9 +1328,16 @@ function badge(el: HTMLElement, [cls, text]: Badge): void {
 function draw(): void {
   const d = S.d;
   const v = S.hero;
-  if (!d) return;
+  if (!d) {
+    if (S.dataError) for (const id of ["#s1-badge", "#s2-badge", "#s3-badge"]) badge($(id), ["amber", "NO READING"]);
+    return;
+  }
   if (!v) {
     $("#s2-now").textContent = S.live === null && !S.liveError ? "Reading the agent…" : "No live agent runs on this server.";
+    // Controls drawn for a vault the page no longer follows go away with it.
+    const why = h("p", { class: "hint" }, ownerOff());
+    redraw($("#s1-act"), "no-hero", () => [why.cloneNode(true)]);
+    redraw($("#s3-act"), "no-hero", () => [why]);
     return;
   }
   const now = Date.now();
@@ -1300,17 +1378,22 @@ function draw(): void {
 
   // Maximum loss: what the rule lets a stolen agent key take before the key expires.
   if (chain?.open && chain.state && chain.float !== null) {
-    const bound = toAda(lossLimit(v, chain.state, now, chain.float));
-    const floatAda = toAda(chain.float);
+    const bound = toAda(lossLimit(v, chain.state, now, chain.float.budget));
+    const floatAda = toAda(chain.float.budget);
+    const balance = toAda(chain.balance);
     tween("#loss-num", bound, "test ADA");
     $("#loss-say").textContent =
       now >= v.expiresAt
         ? `${name}'s key expired on ${day(v.expiresAt)}, so only its ${fmt(floatAda)} ADA float can still move.`
         : `At most ${fmt(bound)} test ADA can ever be taken with ${name}'s key before it expires on ${day(v.expiresAt)} (${fmt(floatAda)} ADA float + ${fmtShort(max)} ADA/${per(v.interval)} limit for the remaining time).`;
-    $("#loss-cap").textContent = `The vault holds ${fmt(chain.balance)} test ADA now, so today a stolen key could take at most ${fmt(Math.min(bound, chain.balance + floatAda))}.`;
+    $("#loss-cap").textContent = `The vault holds ${fmt(balance)} test ADA now, so today a stolen key could take at most ${fmt(Math.min(bound, balance + floatAda))}.`;
   } else if (chain?.open === false) {
-    $("#loss-num").textContent = "0.00 test ADA";
-    $("#loss-say").textContent = `${name}'s vault is closed; nothing is left to take.`;
+    const floatAda = chain.float === null ? null : toAda(chain.float.budget);
+    $("#loss-num").textContent = floatAda === null ? "reading…" : `${fmt(floatAda)} test ADA`;
+    $("#loss-say").textContent =
+      floatAda === null
+        ? `${name}'s vault is closed. Its float, which the key still holds, is not read yet.`
+        : `${name}'s vault is closed, so only the ${fmt(floatAda)} ADA float its key still holds can move.`;
     $("#loss-cap").textContent = "";
   }
 
@@ -1428,13 +1511,13 @@ function draw(): void {
   let shownTx = 0;
   if (busy) {
     // Stages passed between two polls are still drawn, one step at a time.
-    const at = smooth(`${pay.kind}-${pay.reached[0]}`, pay.stage);
+    const at = smooth(`${pay.kind}-${pay.reached[0]}`, stagesDone(pay.stage));
     $("#tr-stages").replaceChildren(trackEl(TX_STAGES, at, at < 4));
     shownTx = at;
   } else {
     $("#tr-stages").replaceChildren(lastPaid ? trackEl(TX_STAGES, 4, false) : h("span", { class: "muted" }, "No payment yet"));
   }
-  const busyText = busy ? ` ${pay.kind === "refill" ? "refill" : "payment"}, ${shownTx >= 4 ? "on chain" : shownTx >= 2 ? "sent, waiting for the chain" : shownTx >= 1 ? "signed by the agent" : "being built"}` : "";
+  const busyText = busy ? ` ${pay.kind === "refill" ? "refill" : "payment"}, ${shownTx >= 4 ? "on chain" : shownTx >= 3 ? "sent, waiting for the chain" : shownTx >= 2 ? "signed by the agent" : "being built"}` : "";
   $("#tr-hash").replaceChildren(
     ...(tHash ? [h("code", { class: "hashchip" }, shortHash(tHash))] : []),
     ...(busy ? [h("span", { class: "muted" }, busyText)] : !busy && lastPaid ? [h("span", { class: "muted" }, ` last payment, ${ago(lastPaid.at, now)}`)] : []),
@@ -1531,13 +1614,16 @@ function drawFleet(d: DeploymentRecord, heroSt: string, live: LiveStatus | null)
     const st = isHero ? heroSt : !chain ? "reading" : closed ? "closed" : S.frozen ? "frozen" : "idle";
     const [cls, text] = FLEET_PILL[st] ?? FLEET_PILL.idle!;
     const drip = d.txs.some((t) => t.label.startsWith(`drip of `) && t.label.includes(` into ${v.name} `));
+    const unit = unitOf(v.budget);
+    const show = (q: bigint) => amountOf(unit, q);
     const role = closed
-      ? "Closed by owner. All funds returned."
+      ? "Closed by owner. Its vault funds went back to the owner; the agent key keeps its float."
       : isHero
         ? `Buying data from seller API (${price === null ? "paid per call" : `${fmtShort(price)} ADA/call`})`
-        : `${fmtShort(toAda(v.maxSpend))} ADA/${per(v.interval)} limit${drip ? ", linear vesting drip" : ""} · no loop running`;
+        : `${unit === "lovelace" ? `${fmtShort(toAda(v.maxSpend))} ADA` : show(v.maxSpend)}/${per(v.interval)} limit${drip ? ", linear vesting drip" : ""} · no loop running`;
     const last = lastAction(d, v.name, isHero ? live : null);
-    const loss = closed ? 0 : chain?.state && chain.float !== null ? toAda(lossLimit(v, chain.state, now, chain.float)) : null;
+    // A closed vault leaves the float alone, which its key can still move.
+    const loss = !chain || chain.float === null ? null : closed ? chain.float.budget : chain.state ? lossLimit(v, chain.state, now, chain.float.budget) : null;
     return h(
       "article",
       { class: `card agent${isHero ? " live" : ""}` },
@@ -1548,8 +1634,8 @@ function drawFleet(d: DeploymentRecord, heroSt: string, live: LiveStatus | null)
       h(
         "p",
         { class: "nums" },
-        h("span", {}, h("b", {}, "Loss limit: "), loss === null ? "reading…" : `${fmt(loss)} test ADA`),
-        h("span", {}, h("b", {}, "Vault: "), chain ? `${fmt(chain.balance)} test ADA` : "reading…"),
+        h("span", {}, h("b", {}, "Loss limit: "), loss === null ? "reading…" : show(loss)),
+        h("span", {}, h("b", {}, "Vault: "), chain ? show(chain.balance) : "reading…"),
       ),
     );
   });
@@ -1888,17 +1974,34 @@ async function start(): Promise<void> {
   // A press this browser sent before a reload is followed again, never resent:
   // owner actions stay off from the first draw until its record is found.
   const pressed = remembered();
-  if (pressed) S.unresolved = `the "${pressed.kind}" press from before this page loaded`;
+  if (pressed.length) S.unresolved = `the "${pressed[0]!.kind}" press from before this page loaded`;
   skeleton();
   theme();
   wire();
   drawWalletCheck();
-  if (pressed) {
+  if (pressed.length) {
     $("#notice").textContent = `Finding what happened to ${S.unresolved}; owner actions are off until then.`;
     $("#notice").hidden = false;
+    // One at a time, never resent; an outcome left unknown stops here and
+    // keeps the rest for the next load.
+    void (async () => {
+      for (const p of pressed) {
+        S.unresolved = `the "${p.kind}" press from before this page loaded`;
+        await recoverRequest(p);
+        if (S.unresolved) return;
+      }
+    })();
   }
-  if (pressed) void recoverRequest(pressed);
-  await readDeployment();
+  // An unreadable record leaves the page up with its reason, and is read
+  // again until it answers; the feeds below start either way.
+  await readDeployment().catch(() => {});
+  const again = setInterval(() => {
+    if (S.d) clearInterval(again);
+    else void readDeployment().then(() => {
+      draw();
+      refreshChain();
+    }, () => {});
+  }, 10_000);
   // The cheap feeds and the clock start at once; the paced chain reads follow
   // and never hold them up.
   await readLive();
@@ -1914,6 +2017,10 @@ async function start(): Promise<void> {
 }
 
 start().catch((err) => {
-  const app = document.getElementById("app");
-  if (app) app.textContent = `Could not load: ${(err as Error).message}`;
+  // The template replaces #app, so a failure is shown in the page itself.
+  const box = document.getElementById("data-error") ?? document.getElementById("app");
+  if (box) {
+    box.textContent = `Could not load the page: ${(err as Error).message}`;
+    box.hidden = false;
+  }
 });
