@@ -2,10 +2,10 @@ import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, r
 import { networkInterfaces } from "node:os";
 import { resolve } from "node:path";
 
-import { blockfrostRelay, consoleProvider } from "agentic-defi-off-chain/blockfrost-relay";
+import { answerInertly, blockfrostRelay, consoleProvider } from "agentic-defi-off-chain/blockfrost-relay";
 import { mergeEnvSources, providerEnvFile, readEnvFile, viteEnvSources } from "agentic-defi-off-chain/provider-env";
 
-import { defineConfig, type Plugin } from "vite";
+import { defineConfig, type Plugin, type ProxyOptions } from "vite";
 import { nodePolyfills } from "vite-plugin-node-polyfills";
 
 // The console is static except for two local files the operator's own machine
@@ -202,20 +202,35 @@ export default defineConfig(({ command, mode, isPreview }) => {
               },
             }
           : {}),
-        "/koios": {
-          target: KOIOS[network],
-          changeOrigin: true,
-          rewrite: (path: string) => path.replace(/^\/koios/, ""),
-          configure: (proxy) => {
-            proxy.on("proxyReq", (req) => {
-              for (const name of req.getHeaderNames()) if (!KOIOS_REQUEST_HEADERS.has(name)) req.removeHeader(name);
-              if (koiosKey) req.setHeader("authorization", `Bearer ${koiosKey}`);
-            });
-            proxy.on("proxyRes", (res) => {
-              delete res.headers["set-cookie"];
-            });
-          },
-        },
+        // The hosted demo installs only the provider it selected and pinned,
+        // and serves Koios's answers inertly, as the Blockfrost relay does:
+        // the owner signer trusts this origin.
+        ...(relay && blockfrost
+          ? {}
+          : {
+              "/koios": <ProxyOptions>{
+                target: KOIOS[network],
+                changeOrigin: true,
+                selfHandleResponse: relay,
+                rewrite: (path: string) => path.replace(/^\/koios/, ""),
+                configure: (proxy) => {
+                  proxy.on("proxyReq", (req) => {
+                    for (const name of req.getHeaderNames()) if (!KOIOS_REQUEST_HEADERS.has(name)) req.removeHeader(name);
+                    if (koiosKey) req.setHeader("authorization", `Bearer ${koiosKey}`);
+                  });
+                  proxy.on("proxyRes", (upstream, _req, res) => {
+                    delete upstream.headers["set-cookie"];
+                    if (!relay) return;
+                    const chunks: Buffer[] = [];
+                    upstream.on("data", (c: Buffer) => chunks.push(c));
+                    upstream.on("end", () => {
+                      const retryAfter = upstream.headers["retry-after"];
+                      answerInertly(res, upstream.statusCode ?? 502, Buffer.concat(chunks), Array.isArray(retryAfter) ? retryAfter[0] : retryAfter);
+                    });
+                  });
+                },
+              },
+            }),
       },
     },
     build: { target: "es2022" },

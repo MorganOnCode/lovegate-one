@@ -68,6 +68,22 @@ export function consoleProvider(
   return { pageKeys: {}, relay };
 }
 
+/**
+ * Answers a page on the console's origin with a provider's answer, inertly:
+ * a success as JSON with nosniff and a sandboxing policy, anything else as a
+ * fixed body of our own carrying only the status and a usable Retry-After.
+ */
+export function answerInertly(res: ServerResponse, status: number, body: Buffer, retryAfter: string | undefined): void {
+  if (status >= 200 && status < 300) {
+    res.writeHead(status, INERT_HEADERS);
+    res.end(body);
+    return;
+  }
+  const wait = retryAfterMs(retryAfter, Date.now());
+  res.writeHead(status, { ...INERT_HEADERS, ...(wait !== null ? { "retry-after": String(Math.ceil(wait / 1000)) } : {}) });
+  res.end(JSON.stringify({ status_code: status, error: `the chain provider answered ${status}` }));
+}
+
 export type Relay = (req: IncomingMessage, res: ServerResponse, next: () => void) => void;
 
 /**
@@ -139,16 +155,9 @@ export function blockfrostRelay(base: string, key: string, maxPerSecond: number,
       };
       attempt(0)
         .then(async (answer) => {
-          const bytes = Buffer.from(await answer.arrayBuffer());
-          if (answer.ok) {
-            res.writeHead(answer.status, INERT_HEADERS);
-            return res.end(bytes);
-          }
-          // Only the status and a usable Retry-After: the page's reads and its
-          // submit reconciliation decide on those, never on the provider's words.
-          const wait = retryAfterMs(answer.headers.get("retry-after") ?? undefined, Date.now());
-          if (wait !== null) res.setHeader("retry-after", String(Math.ceil(wait / 1000)));
-          refuse(answer.status, `the chain provider answered ${answer.status}`);
+          // The page's reads and its submit reconciliation decide on the
+          // status and Retry-After alone, never on the provider's words.
+          answerInertly(res, answer.status, Buffer.from(await answer.arrayBuffer()), answer.headers.get("retry-after") ?? undefined);
         })
         // Only a category: a network error's text can name the upstream address, which holds the key on some hosts.
         .catch(() => refuse(502, "the chain provider could not be reached"));
