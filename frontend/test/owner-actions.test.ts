@@ -185,6 +185,19 @@ describe("an owner job that ends failed", () => {
     expect(posts(p.calls)).toHaveLength(1);
   });
 
+  it("reads the server's record of the press again when the operator checks again, and sends nothing", async () => {
+    // Review finding make-recovery-recheck-read-status.
+    const p = await cosignEndingWith(
+      "failed: it stopped, and a transaction may already be submitted: refresh and check the fleet, the queue and the vault on chain before acting again",
+    );
+    const before = p.calls.length;
+    p.recoveries.at(-1)!.retry();
+    await new Promise((r) => setTimeout(r, 0));
+    const [saved] = [...p.storage.kept.keys()];
+    expect(p.calls.slice(before).map((c) => [c.method, c.url])).toEqual([["GET", `/api/owner/requests/${saved!.split(":")[1]}`]]);
+    expect(p.owner.ready()).toBe(false);
+  });
+
   it("keeps owner actions off when the provider was over its limit after the submit", async () => {
     const p = await cosignEndingWith(
       `failed: it submitted transaction ${COSIGN}, but the provider was over its limit and the chain does not show it yet: outcome unknown, so check that hash before acting again`,

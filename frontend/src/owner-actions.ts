@@ -140,7 +140,10 @@ export function ownerActions(deps: {
       if (job.state !== "done" && !stoppedBeforeSigning(job.log ?? [])) {
         markUnresolved(`"${job.action}" (job ${job.id})`, requestId);
         const finished = job;
-        ui.recovery(`"${job.action}" (job ${job.id}) ${last.replace(/^failed: /, "") || "stopped"}.`, () => void follow(finished, requestId), true);
+        // A check reads the server's record of the press again; the job as
+        // last read has ended and would show nothing new.
+        const check = requestId === undefined ? () => void follow(finished, requestId) : () => void recover(requestId, job.action ?? "owner action");
+        ui.recovery(`"${job.action}" (job ${job.id}) ${last.replace(/^failed: /, "") || "stopped"}.`, check, true);
         return;
       }
       clear(requestId);
