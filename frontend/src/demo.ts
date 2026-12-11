@@ -955,6 +955,7 @@ const PILL: Record<string, [string, string, string]> = {
   paying: ["live", "Paying the seller", "Paying"],
   refilling: ["live", "Refilling its wallet", "Refilling"],
   waiting: ["wait", "Waiting for you", "Waiting for you"],
+  blocked: ["wait", "Waiting for the server", "Waiting for server"],
   confirming: ["live", "Checking the chain", "Checking the chain"],
   between: ["", "Between rounds", "Between rounds"],
   frozen: ["frozen", "Frozen", "Frozen"],
@@ -975,12 +976,12 @@ function approvalStage(a: { signed: boolean | undefined }): string {
 }
 
 /**
- * The request the agent waits on, when the signer already started your
- * approval of it: the wait is then the chain's, not yours.
+ * Your approval of request `id` that the signer keeps as not settled, if it
+ * is that exact request's: the wait for it is then the chain's, not yours.
  */
-function approvalSettling(): { hash: string; signed: boolean | undefined } | null {
+function approvalOf(id: string | null | undefined): { hash: string; signed: boolean | undefined } | null {
   const a = S.cosignUnsettled;
-  return a && (S.live?.waitingFor === a.hash || waitingRequest()?.file === a.hash) ? a : null;
+  return a && id && a.hash === id ? a : null;
 }
 
 /** What the hero agent is doing, all things read together. */
@@ -989,7 +990,9 @@ function heroState(): string {
   if (S.hero && S.vaults.get(S.hero.name)?.open === false) return "closed";
   if (!live || !live.running) return "idle";
   if (S.frozen && live.state !== "paying") return "frozen";
-  if (live.state === "waiting" && approvalSettling()) return "confirming";
+  if (live.state === "waiting" && approvalOf(live.waitingFor)) return "confirming";
+  // The signer cannot accept an answer while it cannot read its record.
+  if (live.state === "waiting" && S.ownerUnreadable) return "blocked";
   return live.state;
 }
 
@@ -1109,7 +1112,9 @@ function draw(): void {
   // Waiting line, only while a request waits.
   $("#banner").hidden = !p;
   // A request whose approval the signer already started waits for the chain, not for you.
-  const approving = p ? approvalSettling() : null;
+  const approving = approvalOf(p?.file);
+  // The agent's own wait, which can name another request than the one shown.
+  const agentApproving = live?.state === "waiting" ? approvalOf(live.waitingFor) : null;
   // A request you can answer now: not one your approval of may still land,
   // and not while the server cannot read its record of an owner step.
   const asksYou = Boolean(p) && !approving && !S.ownerUnreadable;
@@ -1158,9 +1163,9 @@ function draw(): void {
     ? "Cannot read the agent's log right now"
     : st === "frozen"
       ? "Paused: all agents frozen"
-      : approving
+      : agentApproving || (approving && st !== "waiting")
         ? "Paused until your approval settles"
-        : (st === "waiting" || p) && S.ownerUnreadable
+        : (st === "waiting" || st === "blocked" || p) && S.ownerUnreadable
           ? "Paused while a refill request waits"
           : st === "waiting" || p
         ? "Paused until you answer"
@@ -1174,9 +1179,9 @@ function draw(): void {
   $("#s2-sub").textContent =
     st === "frozen"
       ? "Unfreeze in Emergency stop to resume."
-      : approving
+      : agentApproving || (approving && st !== "waiting")
         ? "It spends nothing until the chain settles your approval. Nothing waits for you."
-        : (st === "waiting" || p) && S.ownerUnreadable
+        : (st === "waiting" || st === "blocked" || p) && S.ownerUnreadable
           ? "Approving waits until this server can read its record of an earlier owner step."
           : st === "waiting" || p
         ? "It spends nothing while a request waits."
@@ -1187,7 +1192,9 @@ function draw(): void {
           : "Nothing to press: it runs by itself.";
 
   // Step 3
-  $("#s3-say").textContent = `A refill that takes more than ${staleLimits() ? "your new approval amount" : `${fmtShort(cosign)} ADA`} from the vault, fee included, needs your signature. The agent spends nothing until you answer.`;
+  $("#s3-say").textContent = `A refill that takes more than ${staleLimits() ? "your new approval amount" : `${fmtShort(cosign)} ADA`} from the vault, fee included, needs your signature. ${
+    approving ? "The agent spends nothing until the chain settles your approval." : p && S.ownerUnreadable ? "The agent spends nothing while its request waits." : "The agent spends nothing until you answer."
+  }`;
   const stale = S.pendingError ? h("p", { class: "muted", style: "font-size:var(--t-xs)" }, "Cannot read the queue right now: this is the last reading.") : "";
   if (p) {
     const amt = toAda(BigInt(p.request.amount));
@@ -1266,6 +1273,8 @@ function draw(): void {
           ? "Paused: all agents are frozen"
           : live?.state === "waiting" && st === "confirming"
             ? "Waiting for the chain to settle your approval"
+            : st === "blocked"
+              ? "Waiting for this server to read its record of an earlier owner step"
             : (live?.doing ?? "");
   $("#now-what").textContent = nowText;
   // A refill that landed on the way to this payment is drawn to its end first.
@@ -1345,7 +1354,15 @@ function draw(): void {
   $("#v-fees").textContent = feesText ? `· ${feesText} ${thisPer(v.interval)}` : "";
 
   drawRoster(d, st, live);
-  drawStop(asksYou);
+  drawStop(
+    !p
+      ? ""
+      : approving
+        ? `A refill request is still outstanding, and your approval of it ${approvalStage(approving)}. A freeze does not recall a transaction already sent.`
+        : S.ownerUnreadable
+          ? "A refill request is still outstanding, and this server cannot read its record of an earlier owner step. After a freeze the request can no longer be signed, and the agent asks again later."
+          : "A refill request is waiting for you: after a freeze it can no longer be signed, and the agent asks again later.",
+  );
   drawFeed(d, live);
   drawMore(d, v, feesText, asksYou);
 }
@@ -1447,7 +1464,8 @@ function drawRoster(d: DeploymentRecord, heroSt: string, live: LiveStatus | null
   $("#roster-count").textContent = `${d.vaults.length} agents · ${live?.running ? 1 : 0} running`;
 }
 
-function drawStop(waiting: boolean): void {
+/** `waiting` is the Freeze dialog's warning about an outstanding refill request, or "" for none. */
+function drawStop(waiting: string): void {
   const j = S.job;
   const frozen = Boolean(S.frozen);
   $("#stopbox").classList.toggle("frozen", frozen);
@@ -1458,6 +1476,7 @@ function drawStop(waiting: boolean): void {
         ? "All agents are frozen. None can take money from its vault. Money already in their wallets stays spendable."
         : "If something looks wrong, stop every agent taking money from its vault. Money already in an agent's wallet stays spendable.";
   $("#dlg-waiting").hidden = !waiting;
+  $("#dlg-waiting").textContent = waiting;
   if (j?.place === "stop") {
     redraw($("#stop-job"), null, () => [jobBox(j.kind === "freeze" ? "Freezing all agents…" : "Unfreezing all agents…", j)]);
   } else {
