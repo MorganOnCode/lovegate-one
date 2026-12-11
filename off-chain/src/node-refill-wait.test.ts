@@ -116,6 +116,34 @@ describe("waiting for a refill whose vault output an owner's limits change spent
     await waiting;
     expect(landed).toBe(true);
   });
+
+  // An address the refill left nothing at has no continuation to find there:
+  // outputs listed beside nothing followed say nothing of the refill.
+  it("is not past the refill at an address it left no output at, whatever that address lists", async () => {
+    const OWNER = "addr_test1qqskwgtje6afr6rjcg74lahuju8m6h7m023ujs3xje5qpjfdqfascgs7l3xh40twlklr05t6sz0u7glpz8kwf0axjpsqpnxwut";
+    expect(await addressReflects(indexer({ current: [LIMITS, 0] }), OWNER, REFILL)).toBe(false);
+  });
+
+  // A review of the shared reader: one listed later output must not stand
+  // for the whole view. An outputs view that lists the limits change's
+  // output but still lists an input the refill spent is from before the
+  // refill on that input; one that lists only one of two outputs left at the
+  // vault is missing the other.
+  it("is not past the refill while the vault still lists an input it spent, or lists one later output of two", async () => {
+    const one = moves[LIMITS];
+    moves[LIMITS] = { ...(one as object), outputs: [{ address: VAULT, output_index: 0, collateral: false }, { address: VAULT, output_index: 2, collateral: false }] };
+    try {
+      const vaultLists: { current: [string, number][] } = { current: [[LIMITS, 0], [LIMITS, 2], [BEFORE, 0]] };
+      const provider = indexer(vaultLists);
+      expect(await addressReflects(provider, VAULT, REFILL)).toBe(false);
+      vaultLists.current = [[LIMITS, 0]];
+      expect(await addressReflects(provider, VAULT, REFILL)).toBe(false);
+      vaultLists.current = [[LIMITS, 0], [LIMITS, 2]];
+      expect(await addressReflects(provider, VAULT, REFILL)).toBe(true);
+    } finally {
+      moves[LIMITS] = one;
+    }
+  });
 });
 
 describe("waiting for a transaction at an address", () => {
