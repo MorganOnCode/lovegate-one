@@ -201,7 +201,13 @@ const recovery = h("p", { class: "status recovery", role: "alert" });
  */
 function showRecovery(text: string, retry: () => void, missing: boolean): void {
   const again = h("button", { type: "button" }, "Check again");
-  again.addEventListener("click", retry);
+  // One recovery choice at a time: while a check runs, neither button is
+  // shown, so an acknowledgment cannot be overtaken by that check's answer
+  // and a second check cannot overlap the first.
+  again.addEventListener("click", () => {
+    recovery.replaceChildren("Checking its status…");
+    retry();
+  });
   const parts: (Node | string)[] = [`${text} `, again];
   if (missing) {
     const checked = h("button", { type: "button" }, "I checked the chain: turn owner actions back on");
@@ -235,7 +241,8 @@ async function followJob(job: OwnerJob): Promise<void> {
   ownerJobRunning = true;
   try {
     while (job.state === "running") {
-      say(`Server signing: ${job.action}… ${job.log?.at(-1) ?? ""}`);
+      // A re-check of an unresolved action says so on the recovery line instead.
+      if (!unresolved) say(`Server signing: ${job.action}… ${job.log?.at(-1) ?? ""}`);
       await new Promise((r) => setTimeout(r, 3000));
       const known = job;
       try {
