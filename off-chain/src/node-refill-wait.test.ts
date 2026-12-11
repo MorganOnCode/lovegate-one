@@ -105,7 +105,9 @@ describe("waiting for a transaction at an address", () => {
     vi.useFakeTimers();
     const reads: string[] = [];
     const indexed = new Set<string>();
-    const utxo = (address: string) => ({ input: { txHash: REFILL, outputIndex: 0 }, output: { address, amount: [] } });
+    const utxo = (address: string, txHash = REFILL) => ({ input: { txHash, outputIndex: 0 }, output: { address, amount: [] } });
+    // The float's output from before, which it lists until its index takes the new one in.
+    const earlier = utxo(FLOAT, "4d1e2c3b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f00f");
     const provider = {
       fetchUTxOs: async (hash: string) => {
         reads.push("tx outputs");
@@ -113,7 +115,7 @@ describe("waiting for a transaction at an address", () => {
       },
       fetchAddressUTxOs: async (address: string) => {
         reads.push("address outputs");
-        return indexed.has(address) ? [utxo(address)] : [];
+        return indexed.has(address) ? [earlier, utxo(address)] : [earlier];
       },
       get: async (url: string) => {
         reads.push(url);
