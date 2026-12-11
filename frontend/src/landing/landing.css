@@ -328,8 +328,8 @@ html,body{margin:0;background:#0e0c1d;color-scheme:dark}
 .rx .rx-verify .pk{color:var(--chain)}
 .rx .rx-verify ol{list-style:none;margin:10px 0 0;padding:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px 16px;counter-reset:v}
 .rx .rx-verify li{counter-increment:v;display:flex;flex-direction:column;align-items:flex-start;gap:6px;font-size:13px;line-height:1.45;color:var(--muted)}
-.rx .rx-verify li b{color:var(--fg);font-weight:600}
-.rx .rx-verify li b::before{content:counter(v) ". ";color:var(--chain)}
+.rx .rx-verify li>b{color:var(--fg);font-weight:600}
+.rx .rx-verify li>b::before{content:counter(v) ". ";color:var(--chain)}
 .rx .rx-verify.on{border-color:var(--chain);box-shadow:0 0 0 1px var(--chain),0 18px 40px -20px rgba(103,216,255,.45)}
 @media (prefers-reduced-motion: no-preference){
 .rx .steps.playing + .rx-verify{opacity:.42}
@@ -356,15 +356,10 @@ html,body{margin:0;background:#0e0c1d;color-scheme:dark}
 .rx .rx-verify ol{grid-template-columns:minmax(0,1fr)}
 .rx .rx-l{grid-template-columns:minmax(0,1fr);gap:4px}
 }
-/* On a phone the step rail indents a step's proof links by about 101 px (page
-   gutter, rail, gap and card padding), so a tip as wide as 76cqi would run
-   past the page's clipped right edge; 144 px keeps it inside the card. */
-/* A tip opens rightward from its link; in the flow's last column, and after a
-   first link on a phone, that would run past the page's right edge, so those
-   open leftward. */
-.fs:last-child .hash .tip{left:auto;right:0}
-@container (max-width: 860px){
-.fs .hash .tip{width:min(300px,calc(100cqi - 144px))}
-.fs:last-child .hash .tip{left:0;right:auto}
-.fs .pf .hash + .hash .tip{left:auto;right:0}
-}
+/* A proof link's tip spans its proof area, not the short link: a tip as wide
+   as 300px anchored to a link ran past the page's clipped edges wherever the
+   link sat near one (a step's last column, the rail-indented phone steps,
+   the last "Check it yourself" column). */
+.fs .pf,.rx .rx-verify li{position:relative}
+.fs .pf .hash,.rx .rx-verify li .hash{position:static}
+.fs .pf .hash .tip,.rx .rx-verify li .hash .tip{left:0;right:0;width:auto}
