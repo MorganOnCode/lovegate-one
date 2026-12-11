@@ -14,6 +14,7 @@
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
+    "@fontsource-variable/inter": "5.2.8",
     "@meshsdk/core": "2.0.1",
     "agentic-defi-off-chain": "file:../off-chain"
   },

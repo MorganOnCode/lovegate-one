@@ -498,20 +498,25 @@ relayed for this network:
   refill waits for the owner only when 6 ADA and its fee are above the
   co-sign amount; an unanswered request that expires never leaves the float
   unable to build its replacement.
-- In this mode the console shows the demo page (`frontend/src/demo.ts`)
-  instead of the operator console: three numbered steps (fund the vault,
-  watch the agent spend, approve a bigger refill), the live agent's money
-  moving between vault, wallet and seller, each payment's stages (built,
-  signed, sent, on chain), a status for every agent, and freeze as a
-  secondary emergency stop. It reads the live agent's log as parsed state at
-  `/api/live-agent/status` every 5 seconds, and the chain every 90 seconds.
-  It shows no wallet button; More holds a check of whether a browser wallet
-  would connect. To serve it under an HTTPS name in front of the dev server
-  (for example with `tailscale serve`), set `CONSOLE_PUBLIC_HOST` to that name
-  and add its origin to `OWNER_SIGNER_ORIGINS`. The console's server
-  forbids other pages to frame any of its answers, its API, relays and the
-  proxied signer included (`X-Frame-Options: DENY` and `frame-ancestors
-  'none'`), so no page can steer a click onto an owner action. The
+- In this mode the console shows the demo homepage (`frontend/src/demo.ts`)
+  instead of the operator console: the idea and a live money-flow figure
+  with the live agent's loss limit, then the live console in three numbered
+  steps (fund the vault, watch the agent spend, approve a bigger refill)
+  with money moving between vault, float and seller, the budget used and
+  each payment's stages (built, signed, sent, on chain), a status card for
+  every agent, how it works, what it does and does not do, the transaction
+  log and the economics. Freeze is a secondary control beside the console.
+  It reads the live agent's log as parsed state at `/api/live-agent/status`
+  every 5 seconds, and the chain every 90 seconds. It shows no wallet
+  button; "More owner tools" holds a check of whether a browser wallet
+  would connect. It runs on preprod only: the console refuses to start in
+  this mode for any other network. To serve it under an HTTPS name in front
+  of the dev server (for example with `tailscale serve`), set
+  `CONSOLE_PUBLIC_HOST` to that name and add its origin to
+  `OWNER_SIGNER_ORIGINS`. The console's server forbids other pages to frame
+  any of its answers, its API, relays and the proxied signer included
+  (`X-Frame-Options: DENY` and `frame-ancestors 'none'`), so no page can
+  steer a click onto an owner action. The
   [demo walkthrough](docs/demo-walkthrough.md#the-hosted-demo-console) says
   what each step shows. `OWNER_DEPOSIT_VAULT` names the one vault "Add 50
   test ADA" funds, the live agent's; unset, the signer adds to none. A
