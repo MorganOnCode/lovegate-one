@@ -34,6 +34,36 @@ function siteStorage() {
   };
 }
 
+/**
+ * Two tabs' views of one browser's site storage: a tab's write reaches the
+ * other tab's view only at `propagate`, as a browser passes it on a moment later.
+ */
+function twoTabStorage() {
+  const views = [new Map<string, string>(), new Map<string, string>()];
+  const queued: (() => void)[] = [];
+  const view = (mine: 0 | 1) => {
+    const kept = views[mine]!;
+    const other = views[1 - mine]!;
+    return {
+      kept,
+      get length() {
+        return kept.size;
+      },
+      key: (i: number) => [...kept.keys()][i] ?? null,
+      getItem: (k: string) => kept.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        kept.set(k, v);
+        queued.push(() => other.set(k, v));
+      },
+      removeItem: (k: string) => {
+        kept.delete(k);
+        queued.push(() => other.delete(k));
+      },
+    };
+  };
+  return { tabs: [view(0), view(1)] as const, propagate: () => queued.splice(0).forEach((f) => f()) };
+}
+
 /** Site storage a browser refuses: every use throws, as localStorage does with storage off. */
 const refused = () => {
   throw new DOMException("The operation is insecure.", "SecurityError");
@@ -42,7 +72,12 @@ const refused = () => {
 type Call = { method: string; url: string; requestId?: string; fleet?: string; storedAtSend?: string };
 
 /** One load of the page against a server answering `answer`; it records every request and what the page had saved when it went. */
-function page(storage: ReturnType<typeof siteStorage> | (() => never), answer: (c: Call) => Response | Promise<Response>, signer = { ready: true, fleet: FLEET }) {
+function page(
+  storage: ReturnType<typeof siteStorage> | (() => never),
+  answer: (c: Call) => Response | Promise<Response>,
+  signer = { ready: true, fleet: FLEET },
+  wait: (ms: number) => Promise<void> = async () => {},
+) {
   const calls: Call[] = [];
   const said: string[] = [];
   const recoveries: { text: string; ack: boolean; retry: () => void }[] = [];
@@ -62,7 +97,7 @@ function page(storage: ReturnType<typeof siteStorage> | (() => never), answer: (
     storage: typeof storage === "function" ? storage : () => storage,
     signerReady: (fleet) => signer.ready && (fleet === undefined || fleet === signer.fleet),
     offReason: () => "Owner actions are off.",
-    wait: async () => {},
+    wait,
     ui: {
       say: (t) => void said.push(t),
       recovery: (text, retry, ack) => void recoveries.push({ text, ack, retry }),
@@ -221,6 +256,25 @@ describe("two tabs of the hosted console", () => {
     expect(second.owner.ready()).toBe(false);
     // A reload of the first tab still finds its press.
     expect(page(storage, () => json(500, {})).owner.resume()).not.toBeNull();
+  });
+});
+
+describe("two tabs pressing at the same moment", () => {
+  it("send at most one owner action, though neither tab saw the other's press when it pressed", async () => {
+    // Review finding serialize-cross-tab-owner-claims: both tabs read no
+    // saved press, then both save their own before either save reaches the other tab.
+    const { tabs, propagate } = twoTabStorage();
+    let settle!: () => void;
+    const settled = new Promise<void>((r) => (settle = r));
+    const answer = (c: Call) => (c.method === "POST" ? json(202, { id: JOB, action: "an owner action", state: "done", log: [] }) : json(404, { error: "no such request" }));
+    const first = page(tabs[0], answer, undefined, () => settled);
+    const second = page(tabs[1], answer, undefined, () => settled);
+    const both = Promise.all([first.owner.run("/freeze", undefined, () => {}, FLEET), second.owner.run(`/cosign/${COSIGN}`, undefined, () => {}, FLEET)]);
+    propagate();
+    settle();
+    await both;
+    expect(posts([...first.calls, ...second.calls]).length).toBeLessThanOrEqual(1);
+    expect(first.calls.concat(second.calls).filter((c) => c.method !== "POST")).toEqual([]);
   });
 });
 

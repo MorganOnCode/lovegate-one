@@ -28,6 +28,13 @@ type Store = Pick<Storage, "getItem" | "setItem" | "removeItem" | "key" | "lengt
  */
 const SAVED = "devex-owner-request:";
 
+/**
+ * How long a press waits after saving its claim before it reads every tab's
+ * claims again, in ms: a browser passes a tab's site storage writes on to its
+ * other tabs a moment later, not at once.
+ */
+const SETTLE_MS = 500;
+
 export function ownerActions(deps: {
   fetch: typeof fetch;
   /** The browser's site storage, read only when an owner action needs it: a browser that refuses it still shows the readings. */
@@ -242,6 +249,21 @@ export function ownerActions(deps: {
       }
       running = true;
       try {
+        // Another tab may have pressed between the read above and the save:
+        // each press reads every claim again once the save has had time to
+        // reach the other tabs, and one that finds another withdraws. Two
+        // presses at once may both withdraw; neither sends a second action.
+        await wait(SETTLE_MS);
+        const now = outstanding();
+        if (now === "unreadable" || now.some((o) => o.requestId !== requestId)) {
+          forget(requestId);
+          ui.say("Not started: another tab of this console pressed an owner action at the same moment, so nothing was sent. Press again once that one has finished.");
+          return release();
+        }
+        if (!deps.signerReady(fleet) || unresolved) {
+          forget(requestId);
+          return void ui.say(deps.offReason());
+        }
         await send(path, body, release, requestId, action, fleet);
       } finally {
         running = false;
