@@ -2,7 +2,7 @@
 // (see owner-signer.ts). Browser-safe: the console reads a failed job's
 // receipt with stoppedBeforeSigning.
 
-import { PRE_SIGN_EXIT } from "../agent.js";
+import { FLEET_CHANGED_EXIT, PRE_SIGN_EXIT } from "../agent.js";
 
 const BEFORE_SIGNING = "refused before signing";
 
@@ -25,9 +25,9 @@ const CONFIRMED = /^(fleet (un)?frozen \((propose|apply)\)|owner co-signed refil
 
 /**
  * A failed command's cause in a few fixed words, from its output `lines` and
- * its exit `code`. A refusal before signing is named only from `cosign`'s
- * exit codes for one (PRE_SIGN_EXIT), and only for a co-sign that confirmed
- * no step; anything else may have stopped after a submit, so the operator is
+ * its exit `code`. A refusal before signing is named only from the CLI's exit
+ * codes for one: `cosign`'s (PRE_SIGN_EXIT), and any command's fleet check
+ * (FLEET_CHANGED_EXIT), and only when no step confirmed; anything else may have stopped after a submit, so the operator is
  * sent to read the chain, not to try again. A missing queue file is not one
  * of them: `cosign` removes the file after its transaction confirms, so its
  * absence says nothing about when it went.
@@ -39,6 +39,10 @@ export function failureOf(action: string, lines: string[], code: number | undefi
   const signedNothing = action === "cosign" && !lines.some((l) => CONFIRMED.test(receiptOf(l) ?? ""));
   if (signedNothing && code === PRE_SIGN_EXIT.mismatch) return `${BEFORE_SIGNING}: the request does not match its transaction or has expired`;
   if (signedNothing && code === PRE_SIGN_EXIT.notARequest) return `${BEFORE_SIGNING}: that is not a co-sign request id`;
+  // The fleet is checked as each command starts, before it signs anything.
+  if (code === FLEET_CHANGED_EXIT && !lines.some((l) => CONFIRMED.test(receiptOf(l) ?? ""))) {
+    return `${BEFORE_SIGNING}: the deployment record now names another fleet than the page showed; refresh the page`;
+  }
   return "it stopped, and a transaction may already be submitted: refresh and check the fleet, the queue and the vault on chain before acting again";
 }
 

@@ -14,6 +14,7 @@ import {
   deploymentName,
   describeConnection,
   ensureAgentKey,
+  FleetChanged,
   loadAgentKeys,
   loadDeployment,
   failAndExit,
@@ -649,5 +650,5 @@ main().catch((err) => {
   const unknown = unknownSubmitHash(err);
   if (unknown) console.error(`outcome unknown: ${unknown}`);
   console.error(err instanceof Error ? err.message : err);
-  process.exit(err instanceof RefusedBeforeSigning ? err.exitCode : 1);
+  process.exit(err instanceof RefusedBeforeSigning || err instanceof FleetChanged ? err.exitCode : 1);
 });

@@ -2,7 +2,7 @@ import type { AddressInfo } from "node:net";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { PRE_SIGN_EXIT } from "../agent.js";
+import { FLEET_CHANGED_EXIT, PRE_SIGN_EXIT } from "../agent.js";
 import { stoppedBeforeSigning } from "./owner-receipt.js";
 import { createOwnerSigner, type VaultInfo } from "./owner-signer.js";
 
@@ -51,22 +51,7 @@ async function start(
   } = {},
 ) {
   const runs: string[][] = [];
-  const targets: { fleet: string; vault: string | null }[] = [];
-  const queue = new Set(opts.queued ?? []);
-  const declined: string[] = [];
-  // What each removal was logged as: declined, or cleared after an on-chain co-sign.
-  const removals: string[] = [];
-  // What the chain shows of each transaction; anything else is absent.
-  const chain = new Map<string, "landed" | "failed">();
-  let writes = 0;
-  let releaseChain: () => void = () => {};
-  const looked: string[] = [];
-  const chainGate = opts.slowChain ? new Promise<void>((r) => (releaseChain = r)) : Promise.resolve();
-  // The deployment record's transactions, and the signer's kept step.
-  const recorded = new Set<string>();
-  let kept: Unreconciled | null = opts.kept ?? null;
-  // The deployment record: present, or absent while it is being rewritten.
-  let fleet: string | null = FLEET;
+  const fleets: string[] = [];
   let release: () => void = () => {};
   const gate = opts.hold ? new Promise<void>((r) => (release = r)) : Promise.resolve();
   const server = createOwnerSigner({
@@ -74,41 +59,12 @@ async function start(
     origins: [ORIGIN],
     fleet: () => FLEET,
     vaults: opts.vaults ?? (() => VAULTS),
-    depositVault: "agent-3",
-    waiting: (vault) => (opts.waitingFor ?? []).includes(vault),
-    decline: (id, how) => {
-      declined.push(id);
-      removals.push(`${how} ${id}`);
-      // A queue folder the signer cannot write in.
-      if (opts.stuck) throw new Error("EACCES: permission denied");
-      return queue.delete(id);
-    },
-    queued: (id) => queue.has(id),
-    recorded: (h) => recorded.has(h),
-    unreconciled: {
-      get: () => {
-        if (opts.unreadable) throw new SyntaxError(`Unexpected token in JSON at position 3: ${MARKER}`);
-        return kept;
-      },
-      set: (u) => {
-        writes++;
-        if (opts.readOnly === true || (opts.readOnly === "after-first" && writes > 1)) throw new Error("EROFS: read-only file system");
-        kept = u;
-      },
-    },
-    onChain: async (h) => {
-      looked.push(h);
-      await chainGate;
-      return chain.get(h) ?? "absent";
-    },
-    run: async (argv, line, target) => {
+    run: async (argv, line, fleet) => {
       runs.push(argv);
-      targets.push(target);
-      if (!opts.stopsAfterLines) await gate;
-      const given = opts.byCommand?.[argv[0]!];
-      (given?.lines ?? opts.lines ?? []).forEach(line);
-      if (opts.stopsAfterLines) await gate;
-      return given?.code ?? opts.code ?? 0;
+      fleets.push(fleet);
+      await gate;
+      (opts.lines ?? []).forEach(line);
+      return opts.code ?? 0;
     },
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -138,9 +94,7 @@ async function start(
     if (res.status === 202) await settled(job.id);
     return res.status;
   };
-  const info = async () => (await (await fetch(`${base}/owner/info`)).json()) as { unreconciled: Unreconciled | null };
-  const recordGone = (gone: boolean) => void (fleet = gone ? null : "preprod:7ebfe491#1");
-  return { runs, targets, declined, removals, chain, post, act, settled, release, base, queue, recorded, info, recordGone, kept: () => kept, releaseChain: () => releaseChain(), looked };
+  return { runs, fleets, post, act, settled, release, base };
 }
 
 describe("the owner signer", () => {
@@ -554,15 +508,34 @@ describe("the owner signer", () => {
     expect(stoppedBeforeSigning(job.log)).toBe(false);
   });
 
-  it("names no refusal before signing for another command, or after a confirmed step, whatever the exit code", async () => {
-    // Review finding keep-confirmed-owner-step-locked: only a co-sign that
-    // confirmed nothing can have stopped before signing.
-    const freeze = await start({ lines: [`  fleet frozen (propose): ${HASH}`], code: PRE_SIGN_EXIT.mismatch });
-    const frozen = await freeze.settled((await (await freeze.post("/owner/freeze")).json()).id);
-    close();
-    const cosign = await start({ lines: [`owner co-signed refill: ${HASH}`], code: PRE_SIGN_EXIT.notARequest });
-    const cosigned = await cosign.settled((await (await cosign.post(`/owner/cosign/${ID}`)).json()).id);
-    for (const job of [frozen, cosigned]) expect(stoppedBeforeSigning(job.log)).toBe(false);
+  it("names no co-sign refusal for another command, though it exits with a co-sign refusal's code", async () => {
+    // Review finding keep-confirmed-owner-step-locked: only a co-sign can
+    // refuse a request before signing.
+    const s = await start({ lines: [], code: PRE_SIGN_EXIT.mismatch });
+    const job = await s.settled((await (await s.post("/owner/freeze")).json()).id);
+    expect(job.log).toEqual(["failed: it stopped, and a transaction may already be submitted: refresh and check the fleet, the queue and the vault on chain before acting again"]);
+    expect(stoppedBeforeSigning(job.log)).toBe(false);
+  });
+
+  it("names no refusal before signing for a co-sign that confirmed a step, whatever its exit code", async () => {
+    // Review finding keep-confirmed-owner-step-locked: a confirmed step was signed.
+    const s = await start({ lines: [`owner co-signed refill: ${HASH}`], code: PRE_SIGN_EXIT.notARequest });
+    const job = await s.settled((await (await s.post(`/owner/cosign/${ID}`)).json()).id);
+    expect(job.log).toEqual([
+      `owner co-signed refill: ${HASH}`,
+      "failed: it stopped, and a transaction may already be submitted: refresh and check the fleet, the queue and the vault on chain before acting again",
+    ]);
+    expect(stoppedBeforeSigning(job.log)).toBe(false);
+  });
+
+  it("runs its command for the fleet it checked, and says nothing was sent when the record names another as it starts", async () => {
+    // Review finding bind-owner-press-through-cli: the command's own reads of
+    // the record refuse another fleet (FLEET_CHANGED_EXIT) before it signs.
+    const s = await start({ lines: [], code: FLEET_CHANGED_EXIT });
+    const job = await s.settled((await (await s.post("/owner/unfreeze")).json()).id);
+    expect(s.fleets).toEqual([FLEET]);
+    expect(job.log).toEqual(["failed: refused before signing: the deployment record now names another fleet than the page showed; refresh the page"]);
+    expect(stoppedBeforeSigning(job.log)).toBe(true);
   });
 
   it("does not tell the operator to sign again after a command stopped for an unknown reason", async () => {

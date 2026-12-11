@@ -60,6 +60,13 @@ export type PendingCosign = {
  */
 export const PRE_SIGN_EXIT = { mismatch: 3, notARequest: 4 } as const;
 
+/**
+ * The CLI's exit code when the deployment record names another fleet than
+ * the one its caller checked (CARDANO_INIT_EXPECT_FLEET). Read at the start of
+ * a command, nothing was signed yet; read later, a step may already be on chain.
+ */
+export const FLEET_CHANGED_EXIT = 5;
+
 /** A co-sign refused before signing; `exitCode` is the CLI's exit code for it. */
 export class RefusedBeforeSigning extends Error {
   constructor(

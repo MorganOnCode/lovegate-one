@@ -28,12 +28,8 @@ export { failureOf, receiptOf };
 export type VaultInfo = { name: string; ada: boolean };
 
 export type OwnerSignerOptions = {
-  /**
-   * Runs `cli.ts <argv>` and reports each output line, then the exit code.
-   * `target` is the fleet, and for a vault's own action the vault, the press
-   * was made for: the command checks its record against them.
-   */
-  run: (argv: string[], line: (text: string) => void, target: { fleet: string; vault: string | null }) => Promise<number>;
+  /** Runs `cli.ts <argv>` for the deployment of `fleet` only and reports each output line, then the exit code. */
+  run: (argv: string[], line: (text: string) => void, fleet: string) => Promise<number>;
   /** The vaults in the deployment record, read when a limits change asks. */
   vaults: () => VaultInfo[];
   /** The deployment this signer acts on, for the page to compare with its own. */
@@ -458,7 +454,7 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
         }
       };
       void opts
-        .run(cmd.argv, line, { fleet: shown as string, vault: vaultId })
+        .run(cmd.argv, line, fleet)
         .then((code) => {
           exit = code;
           job.state = code === 0 ? "done" : "failed";

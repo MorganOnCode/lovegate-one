@@ -37,42 +37,12 @@ const server = createOwnerSigner({
   connection,
   origins,
   fleet: () => fleetIdentity(loadDeployment(record)),
-  vaults: () => (loadDeployment(record)?.vaults ?? []).map((v) => ({ name: v.name, ada: v.budget.policyId === "", id: vaultIdentity(v) })),
-  depositVault: (process.env.OWNER_DEPOSIT_VAULT ?? "").trim() || null,
-  waiting: (vault) => {
-    const d = loadDeployment(record);
-    return d ? readPendingQueue(d).some((row) => row.request?.vault === vault && row.request.validUntil > Date.now()) : false;
-  },
-  queued: (id) => {
-    const d = loadDeployment(record);
-    return d ? existsSync(pendingPath(d, id)) : false;
-  },
-  recorded: (txHash) => (loadDeployment(record)?.txs ?? []).some((t) => t.txHash === txHash),
-  unreconciled: {
-    get: () => readUnreconciled(UNRECONCILED_FILE),
-    set: (u) => {
-      if (!u) return rmSync(UNRECONCILED_FILE, { force: true });
-      writeFileSync(`${UNRECONCILED_FILE}.tmp`, JSON.stringify(u));
-      renameSync(`${UNRECONCILED_FILE}.tmp`, UNRECONCILED_FILE);
-    },
-  },
-  decline: (id, how) => {
-    const d = loadDeployment(record);
-    if (!d) return false;
-    const path = pendingPath(d, id);
-    if (!existsSync(path)) return false;
-    rmSync(path);
-    console.log(how === "cleared" ? `cleared ${id}: its co-sign was already on chain` : `declined ${id}`);
-    return true;
-  },
-  onChain: async (txHash) => {
-    const shown = await reads.tx(txHash);
-    return shown === null ? "absent" : shown.valid ? "landed" : "failed";
-  },
-  run: (argv, line, target) =>
+  vaults: () => (loadDeployment(record)?.vaults ?? []).map((v) => ({ name: v.name, ada: v.budget.policyId === "" })),
+  run: (argv, line, fleet) =>
     new Promise((resolve, reject) => {
       // The arguments are checked words, passed as a list: no shell reads them.
-      const env = { ...childEnv, CARDANO_INIT_EXPECT_FLEET: target.fleet, CARDANO_INIT_EXPECT_VAULT: target.vault ?? "" };
+      // The command reads only the fleet this press was checked for (loadDeployment).
+      const env = { ...childEnv, CARDANO_INIT_EXPECT_FLEET: fleet };
       const child = spawn(process.execPath, ["--import", "tsx", "src/cli.ts", ...argv], { env, stdio: ["ignore", "pipe", "pipe"] });
       createInterface({ input: child.stdout }).on("line", line);
       createInterface({ input: child.stderr }).on("line", line);

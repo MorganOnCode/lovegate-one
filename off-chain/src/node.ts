@@ -14,7 +14,8 @@ import {
 } from "@meshsdk/core";
 
 import { type DeploymentRecord, parseDeployment, serializeDeployment } from "./deployment.js";
-import { isPendingId, type PendingCosign, PRE_SIGN_EXIT, queueRow, type QueueRow, RefusedBeforeSigning } from "./agent.js";
+import { FLEET_CHANGED_EXIT, isPendingId, type PendingCosign, PRE_SIGN_EXIT, queueRow, type QueueRow, RefusedBeforeSigning } from "./agent.js";
+import { fleetIdentity } from "./demo/live-boundary.js";
 import { blockfrostAt, blockfrostUrlServes, demeterUrl, httpsBaseUrl, requestRate } from "./providers.js";
 import { describeProvider, mergeEnvSources, type ProviderConfig, providerEnvFile, readEnvFile } from "./provider-env.js";
 
@@ -200,9 +201,25 @@ export function deploymentPath(name: string): string {
   return `../deployments/${name}.json`;
 }
 
+/** The deployment record names another fleet than CARDANO_INIT_EXPECT_FLEET; the CLI exits with `exitCode`. */
+export class FleetChanged extends Error {
+  readonly exitCode = FLEET_CHANGED_EXIT;
+}
+
+/**
+ * The deployment record `name`, or null when there is none. A process whose
+ * caller checked a fleet (the owner signer, through CARDANO_INIT_EXPECT_FLEET)
+ * reads only that fleet's record: every read, the one a command signs from
+ * and the one it updates, refuses another.
+ */
 export function loadDeployment(name: string): DeploymentRecord | null {
   const path = deploymentPath(name);
-  return existsSync(path) ? parseDeployment(readFileSync(path, "utf-8")) : null;
+  const d = existsSync(path) ? parseDeployment(readFileSync(path, "utf-8")) : null;
+  const expected = process.env.CARDANO_INIT_EXPECT_FLEET;
+  if (expected && fleetIdentity(d) !== expected) {
+    throw new FleetChanged(`This command was checked for fleet ${expected}, but the deployment record now names ${fleetIdentity(d) ?? "none"}; stopping`);
+  }
+  return d;
 }
 
 /**
