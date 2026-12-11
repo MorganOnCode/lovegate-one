@@ -261,9 +261,15 @@ export function failureText(err: unknown): string {
  * provider's error in a TxPlanError and keeps it as `cause`. Null otherwise.
  */
 export function unknownSubmitHash(err: unknown): string | null {
+  // Only the fields reconcileSubmit sets, or the text Mesh made of them: any
+  // other error is never serialized, as one holding a BigInt (a TxBuildError's
+  // amounts) cannot be.
   for (let e: unknown = err, depth = 0; e != null && depth < 5; e = (e as { cause?: unknown }).cause, depth++) {
-    const m = /"outcome":"unknown","txHash":"([0-9a-f]{64})"/.exec(typeof e === "string" ? e : JSON.stringify(e) ?? "");
-    if (m) return m[1];
+    const fields = e as { outcome?: unknown; txHash?: unknown; message?: unknown };
+    if (fields.outcome === "unknown" && typeof fields.txHash === "string" && /^[0-9a-f]{64}$/.test(fields.txHash)) return fields.txHash;
+    const text = typeof e === "string" ? e : typeof fields.message === "string" ? fields.message : "";
+    const m = /"outcome":"unknown","txHash":"([0-9a-f]{64})"/.exec(text);
+    if (m) return m[1]!;
   }
   return null;
 }

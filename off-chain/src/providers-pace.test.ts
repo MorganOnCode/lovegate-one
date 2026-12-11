@@ -133,6 +133,14 @@ describe("requests to a shared Blockfrost key", () => {
     expect(unknownSubmitHash(failure)).toBe(TX_HASH);
   }, 15_000);
 
+  // The live demo agent crashed in a loop when a refill could not be built:
+  // the build error carries BigInt amounts, and reading it for a hash threw.
+  it("finds no submit hash in an unrelated error holding BigInt amounts, without throwing", () => {
+    const build = Object.assign(new Error("565580 lovelace are missing: the transaction takes 270871038"), { missing: 565580n, available: 270305458n });
+    const wrapped = new TxPlanError("BUILD_FAILED", "the refill could not be built", { cause: build });
+    expect(unknownSubmitHash(wrapped)).toBeNull();
+  });
+
   it("keeps the unknown submit's hash through Mesh's submit wrapper to the agent and the owner's receipt", async () => {
     const origin = await serve((req, res) => {
       if (req.method === "POST") return res.writeHead(429, { "retry-after": "1" }).end('{"status_code":429,"error":"Project Over Limit"}');
