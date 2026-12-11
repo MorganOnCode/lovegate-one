@@ -351,15 +351,23 @@ relayed for this network:
   pressing again. The signer keeps its latest 20 jobs in memory only: after
   a restart, or once a job leaves those 20, its id is unknown and the page
   asks the operator to check the chain.
-  When the CLI reports a co-sign or limits change confirmed on chain, the
-  signer keeps that step in `.owner-unreconciled.json` at once, before the
-  CLI's own bookkeeping, and also in memory should the file not be writable;
-  it shows the step at `/owner/info`. Until the deployment record lists the
-  change, or the co-signed request's queue file is gone, it refuses deposits,
-  co-signs and limits changes; freeze and decline stay on. Every page shows
-  the same: after a missed limits change the budget is unavailable, and a
-  co-signed request is no longer offered. The live agent, which runs beside
-  the signer, does not wait for a request the signer keeps as co-signed.
+  Before it runs a co-sign or limits change, the signer keeps that step in
+  `.owner-unreconciled.json`, and sends nothing when it cannot; it adds the
+  transaction's hash when the CLI signs it, marks it confirmed when the chain
+  shows it, and also holds it in memory should the file stop being writable.
+  It shows the step at `/owner/info`. Until the chain and the files agree
+  (the deployment record lists the change, or the co-signed request's queue
+  file is gone) it refuses deposits, co-signs and limits changes; freeze and
+  decline stay on. A step a stopped signer left is settled from the chain,
+  never signed again; a sent co-sign whose request expires can no longer
+  land and clears with it. A file it cannot read counts as an unsettled
+  step, and so does one kept before the CLI signed, as nothing then tells
+  whether it was sent: check the vault on chain before removing that file.
+  Every page shows the same: after a missed limits change the budget is
+  unavailable, a co-signed request is no longer offered, and removing a
+  request already co-signed on chain reads as cleared, not declined. The
+  live agent, which runs beside the signer, does not wait for a request the
+  signer keeps as confirmed.
 - The console relays `/api/owner` to it when started with
   `OWNER_SIGNER_PORT` set, only under the dev server (never `vite preview`),
   and only when its `--host` is loopback or `OWNER_CONSOLE_HOST`, which must
@@ -385,13 +393,17 @@ relayed for this network:
   refill it sends is logged with its hash before it waits for it to land.
   Every transaction it submits, payment or refill, is kept in
   `.live-unsettled.json`, with what it was for, from just before the submit
-  until it is settled: the chain shows the outputs it pays and neither the
-  float's nor the vault's address still lists what it spent, or its scripts
-  failed, or it can no longer land (ten minutes past its end of validity).
-  Until then every round, including after a restart, spends nothing, and the
-  console shows it checking the chain. One that lands after its round gave
-  up is logged then, once, as its round would have: a payment with the
-  seller's answer, a refill with its amount and fee. With the
+  until it is settled: the chain shows it with its scripts passed and the
+  float's and the vault's address listings, read so that a failed read never
+  looks empty, show the outputs it made there (unless already spent) and none
+  it spent; or the chain shows its scripts failed; or the chain's own time is
+  ten minutes past its end of validity and it is still not shown. Until then
+  every round, including after a restart, spends nothing, no other submit is
+  sent (the same transaction again included), and the console shows it
+  checking the chain, from the moment a submit's answer is lost. A payment
+  is logged as confirmed before the seller is asked for its receipt; one that
+  lands after its round gave up is logged then as its round would have, and
+  the console counts each payment and refill once by its hash. With the
   protocol fee a co-sign-sized refill is above the co-sign amount, so it
   waits for the owner too; an unanswered request that expires never leaves
   the float unable to build its replacement.
