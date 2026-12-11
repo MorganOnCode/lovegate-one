@@ -20,7 +20,7 @@ const VAULTS: VaultInfo[] = [
 let close: () => void = () => {};
 afterEach(() => close());
 
-async function start(opts: { lines?: string[]; code?: number; vaults?: () => VaultInfo[]; hold?: boolean; queued?: string[] } = {}) {
+async function start(opts: { lines?: string[]; code?: number; vaults?: () => VaultInfo[]; hold?: boolean; queued?: string[]; waitingFor?: string[] } = {}) {
   const runs: string[][] = [];
   const queue = new Set(opts.queued ?? []);
   const declined: string[] = [];
@@ -31,6 +31,8 @@ async function start(opts: { lines?: string[]; code?: number; vaults?: () => Vau
     origins: [ORIGIN],
     fleet: () => "preprod:7ebfe491#1",
     vaults: opts.vaults ?? (() => VAULTS),
+    depositVault: "agent-3",
+    waiting: (vault) => (opts.waitingFor ?? []).includes(vault),
     decline: (id) => {
       declined.push(id);
       return queue.delete(id);
@@ -97,18 +99,37 @@ describe("the owner signer", () => {
     expect(s.runs).toEqual([]);
   });
 
-  // HACK-34's approved plan: "Add 50 test ADA" is a fixed 50 ADA, ADA vaults
-  // only, signed with the owner key; whatever the page sends, the amount is 50.
-  it("adds exactly 50 test ADA to a named ADA vault, and nothing else", async () => {
+  // HACK-34's approved plan: "Add 50 test ADA" is a fixed 50 ADA into the
+  // live agent's vault, signed with the owner key; the page chooses neither
+  // the amount nor another vault (HACK-37 review, bind-demo-vault).
+  it("adds exactly 50 test ADA to the demo's own vault, and nothing else", async () => {
     const s = await start();
-    expect(await s.act("/owner/deposit", { name: "agent-3", amount: "5000" })).toBe(202);
+    expect(await s.act("/owner/deposit", { name: "agent-3" })).toBe(202);
     const refused = [
+      await s.act("/owner/deposit", { name: "agent-3", amount: "5000" }),
+      await s.act("/owner/deposit", { name: "agent-1" }),
       await s.act("/owner/deposit", { name: "tokens" }),
-      await s.act("/owner/deposit", { name: "agent-9" }),
       await s.act("/owner/deposit", {}),
     ];
-    expect(refused).toEqual([400, 400, 400]);
+    expect(refused).toEqual([400, 400, 400, 400]);
     expect(s.runs).toEqual([["deposit", "agent-3", "50"]]);
+  });
+
+  // A deposit or limits change would spend the vault output a waiting
+  // request was built on, leaving it unsignable (HACK-37 review, protect-waiting-refill).
+  it("holds a deposit or limits change while a refill request for that vault waits", async () => {
+    const s = await start({ waitingFor: ["agent-3"] });
+    const statuses = [await s.act("/owner/deposit", { name: "agent-3" }), await s.act("/owner/limits", { name: "agent-3", budget: "30", cosign: "8" })];
+    expect(statuses).toEqual([409, 409]);
+    expect(await s.act("/owner/limits", { name: "agent-1", budget: "30", cosign: "8" })).toBe(202);
+    expect(s.runs).toEqual([["vault-limits", "agent-1", "30", "8"]]);
+  });
+
+  // The approved plan: every transaction shows Built, Signed, Sent and On chain.
+  it("passes each transaction's stages to the page in order", async () => {
+    const s = await start({ lines: ["  stage: built", `  stage: signed ${HASH}`, `  stage: sent ${HASH}`, `  vault agent-3 deposit of 50 ADA: ${HASH}`] });
+    const { id } = await (await s.post("/owner/deposit", { name: "agent-3" })).json();
+    expect((await s.settled(id)).log).toEqual(["stage: built", `stage: signed ${HASH}`, `stage: sent ${HASH}`, `vault agent-3 deposit of 50 ADA: ${HASH}`]);
   });
 
   it("passes the deposit's step and hash to the page as its receipt", async () => {

@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
 import { createInterface } from "node:readline";
 
-import { createProvider, deploymentName, describeConnection, loadDeployment, loadEnv, pendingPath, providerEnvFile, resolveNetwork } from "../node.js";
+import { createProvider, deploymentName, describeConnection, loadDeployment, loadEnv, pendingPath, providerEnvFile, readPendingQueue, resolveNetwork } from "../node.js";
 import { fleetIdentity, requirePublicPreprod } from "./live-boundary.js";
 import { createOwnerSigner } from "./owner-signer.js";
 
@@ -10,6 +10,8 @@ import { createOwnerSigner } from "./owner-signer.js";
 //
 //   OWNER_SIGNER_PORT     default 4403
 //   OWNER_SIGNER_ORIGINS  comma-separated origins of the console page
+//   OWNER_DEPOSIT_VAULT   the one vault "Add 50 test ADA" funds (the live
+//                         agent's); unset, the signer makes no deposits
 //
 // It reads only the root connection file and the chain provider's file, never
 // a file holding a wallet key, and starts only on public preprod. Each CLI it runs is pinned to the
@@ -34,6 +36,11 @@ const server = createOwnerSigner({
   origins,
   fleet: () => fleetIdentity(loadDeployment(record)),
   vaults: () => (loadDeployment(record)?.vaults ?? []).map((v) => ({ name: v.name, ada: v.budget.policyId === "" })),
+  depositVault: (process.env.OWNER_DEPOSIT_VAULT ?? "").trim() || null,
+  waiting: (vault) => {
+    const d = loadDeployment(record);
+    return d ? readPendingQueue(d).some((row) => row.request?.vault === vault && row.request.validUntil > Date.now()) : false;
+  },
   decline: (id) => {
     const d = loadDeployment(record);
     if (!d) return false;

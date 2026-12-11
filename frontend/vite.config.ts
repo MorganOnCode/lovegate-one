@@ -51,7 +51,7 @@ function logTail(path: string, bytes: number): string[] {
   return size > tail.length ? lines.slice(1) : lines;
 }
 
-function localFiles(network: Network): Plugin {
+function localFiles(network: Network, hosted: boolean): Plugin {
   // The CLI queues refills per deployment; ids are transaction hashes only.
   const pendingDir = resolve(dataRoot, "off-chain", "pending", network);
   const pendingId = /^[0-9a-f]{64}$/;
@@ -97,7 +97,10 @@ function localFiles(network: Network): Plugin {
           return req.url === "/api/live-agent" ? json(200, lines.slice(-40)) : json(200, liveStatus(lines, Date.now()));
         }
         const done = /^\/api\/pending\/([0-9a-f]{64})$/.exec(req.url ?? "");
-        if (done && req.method === "DELETE") {
+        // The local wallet console removes a request it co-signed itself; the
+        // hosted demo removes one only through the owner signer's decline,
+        // which checks the page's origin and refuses while a co-sign runs.
+        if (done && req.method === "DELETE" && !hosted) {
           rmSync(resolve(pendingDir, `${done[1]}.json`), { force: true });
           return json(200, { removed: done[1] });
         }
@@ -187,7 +190,7 @@ export default defineConfig(({ command, mode, isPreview }) => {
         // off-chain/node_modules where the plugin is not installed and the build
         // fails. src/globals.ts sets the globals instead.
         globals: { Buffer: false, global: false, process: false },
-      }), localFiles(network), ...(relay ? [ownerRelayGuard()] : []), ...(blockfrost ? [blockfrostUrlRelay(blockfrost.url, blockfrost.key)] : [])],
+      }), localFiles(network, relay), ...(relay ? [ownerRelayGuard()] : []), ...(blockfrost ? [blockfrostUrlRelay(blockfrost.url, blockfrost.key)] : [])],
     server: {
       port: Number(process.env.FRONTEND_PORT ?? 5173),
       host: "127.0.0.1",
@@ -229,6 +232,9 @@ export default defineConfig(({ command, mode, isPreview }) => {
                   proxy.on("proxyReq", (req) => {
                     for (const name of req.getHeaderNames()) if (!KOIOS_REQUEST_HEADERS.has(name)) req.removeHeader(name);
                     if (koiosKey) req.setHeader("authorization", `Bearer ${koiosKey}`);
+                    // The hosted relay passes the body on as it came, with no
+                    // Content-Encoding of its own: ask Koios for it uncompressed.
+                    if (relay) req.setHeader("accept-encoding", "identity");
                   });
                   proxy.on("proxyRes", (upstream, _req, res) => {
                     delete upstream.headers["set-cookie"];

@@ -43,8 +43,12 @@ export type LiveStatus = {
   figures: { at: number; budgetLeft: number; wallet: number; vault: number; frozen: boolean } | null;
   state: LiveState;
   doing: string;
-  /** The payment in progress: the index in PAYMENT_STAGES now under way, and its hash once signed. */
-  payment: { stage: number; hash?: string; since: number } | null;
+  /**
+   * The latest payment: the index in PAYMENT_STAGES now under way (4 once on
+   * chain), its hash once signed, and when it reached each stage, so a reader
+   * polling less often than the stages pass still sees every one.
+   */
+  payment: { stage: number; hash?: string; since: number; reached: number[] } | null;
   last: { at: number; text: string; hash?: string } | null;
   /** The request it waits on, while it waits. */
   waitingFor: string | null;
@@ -85,7 +89,14 @@ export function liveStatus(lines: string[], now: number): LiveStatus {
   };
   // The amount of the payment being built, for its events.
   let paying = 0;
-  let refillHash: string | undefined;
+  // The refill on its way, read from its "refilling" line, until it lands.
+  let refill: { hash: string; amount: number; fee: number } | null = null;
+  // reached[k] is when PAYMENT_STAGES[k] began; stage 4 means on chain.
+  const reach = (stage: number, at: number, hash?: string) => {
+    const reached = [...(s.payment?.reached ?? [])];
+    for (let k = reached.length; k <= Math.min(stage, 3); k++) reached.push(at);
+    s.payment = { stage, hash: hash ?? s.payment?.hash, since: at, reached };
+  };
   const event = (e: LiveEvent) => s.events.push(e);
   const did = (at: number, text: string, hash?: string) => (s.last = { at, text, hash });
 
@@ -104,8 +115,10 @@ export function liveStatus(lines: string[], now: number): LiveStatus {
       s.doing = "Starting up";
       s.payment = null;
       s.waitingFor = null;
-    } else if ((x = new RegExp(`^round (\\d+): budget left ${NUM} ADA, float ${NUM} ADA, in the vault ${NUM} ADA(, fleet FROZEN)?$`).exec(text))) {
+    } else if ((x = new RegExp(`^round (\\d+): budget left ${NUM} ADA, float ${NUM} ADA, in the vault ${NUM} ADA(, fleet FROZEN)?(?:; (\\S+), a round every ${NUM} s)?$`).exec(text))) {
       s.round = Number(x[1]);
+      if (x[6]) s.vault = x[6];
+      if (x[7]) s.roundSeconds = Number(x[7]);
       s.figures = { at, budgetLeft: Number(x[2]), wallet: Number(x[3]), vault: Number(x[4]), frozen: Boolean(x[5]) };
       // A new round ends whatever the last one left in progress.
       s.payment = null;
@@ -116,29 +129,47 @@ export function liveStatus(lines: string[], now: number): LiveStatus {
       paying = Number(x[1]);
       s.state = "paying";
       s.doing = `Paying the seller ${paying} ADA for a call`;
-      s.payment = { stage: 0, since: at };
+      s.payment = null;
+      reach(0, at);
     } else if ((x = new RegExp(`^refilling the float with ${NUM} ADA from the vault, fee ${NUM} ADA: (${HASH})$`).exec(text))) {
-      refillHash = x[3]!;
+      // Sent, not landed: progress only; the money moves when it lands.
+      refill = { hash: x[3]!, amount: Number(x[1]), fee: Number(x[2]) };
       s.state = "refilling";
       s.doing = `Refilling its wallet with ${x[1]} ADA from the vault`;
-      event({ at, kind: "refill", text: `It sent a refill of ${x[1]} ADA from the vault to its wallet, under the approval limit; ${x[2]} ADA fee to the protocol.`, hash: x[3], amount: Number(x[1]), fee: Number(x[2]) });
     } else if ((x = new RegExp(`^refilled the float from the vault: (${HASH})$`).exec(text))) {
+      const landed = refill?.hash === x[1] ? refill : null;
+      refill = null;
       s.state = "paying";
       s.doing = `Paying the seller ${paying || 1} ADA for a call`;
-      did(at, "refilled its wallet from the vault", x[1]);
-      if (x[1] !== refillHash) event({ at, kind: "refill", text: "Its refill from the vault landed.", hash: x[1] });
+      did(at, landed ? `refilled its wallet with ${landed.amount} ADA` : "refilled its wallet from the vault", x[1]);
+      event({
+        at,
+        kind: "refill",
+        text: landed
+          ? `Its refill of ${landed.amount} ADA from the vault landed in its wallet, under the approval limit; ${landed.fee} ADA fee to the protocol.`
+          : "Its refill from the vault landed in its wallet.",
+        hash: x[1],
+        ...(landed ? { amount: landed.amount, fee: landed.fee } : {}),
+      });
+    } else if ((x = new RegExp(`^sent a refill of the float \\((${HASH})\\) but did not see it land in time; no payment this round$`).exec(text))) {
+      refill = null;
+      s.state = "error";
+      s.payment = null;
+      s.doing = "Its last refill's outcome is not known yet";
+      did(at, "sent a refill it has not seen land", x[1]);
+      event({ at, kind: "info", text: "It sent a refill from the vault but did not see it land in time; its outcome is not known yet.", hash: x[1] });
     } else if ((x = new RegExp(`^signed the payment: (${HASH})$`).exec(text))) {
       s.state = "paying";
-      s.payment = { stage: 1, hash: x[1], since: at };
+      reach(1, at, x[1]);
     } else if ((x = new RegExp(`^submitted a ${NUM} ADA payment for a call: (${HASH})$`).exec(text))) {
       paying = Number(x[1]);
       s.state = "paying";
       s.doing = `Paying the seller ${paying} ADA for a call`;
-      s.payment = { stage: 2, hash: x[2], since: at };
+      reach(2, at, x[2]);
     } else if ((x = new RegExp(`^payment (${HASH}) confirmed; seller receipt (served|refused \\((\\d+)\\))$`).exec(text))) {
       const amount = paying || 1;
       s.payments.push({ at, hash: x[1]!, amount });
-      s.payment = { stage: 4, hash: x[1], since: at };
+      reach(4, at, x[1]);
       s.state = "between";
       s.doing = "Resting until its next round";
       did(at, `paid the seller ${amount} ADA for a call`, x[1]);
@@ -160,9 +191,10 @@ export function liveStatus(lines: string[], now: number): LiveStatus {
       s.state = "waiting";
       s.waitingFor = x[2]!;
       s.payment = null;
-      s.doing = x[1] ? `Waiting for you to approve a ${x[1]} ADA refill` : "Waiting for you to approve a refill";
-      did(at, x[1] ? `asked you to approve a ${x[1]} ADA refill` : "asked you to approve a refill");
-      event({ at, kind: "ask", text: `It asked you to approve a refill${x[1] ? ` of ${x[1]} ADA` : ""}, over your approval limit. It spends nothing until you answer.` });
+      const asked = x[1] ? `${Number(x[1])} ADA ` : "";
+      s.doing = `Waiting for you to approve a ${asked}refill`;
+      did(at, `asked you to approve a ${asked}refill`);
+      event({ at, kind: "ask", text: `It asked you to approve a ${asked}refill, over your approval limit. It spends nothing until you answer.` });
     } else if ((x = new RegExp(`^waiting for the owner to co-sign (${HASH}); spending nothing until then$`).exec(text))) {
       s.state = "waiting";
       s.waitingFor = x[1]!;
@@ -191,18 +223,25 @@ export function liveStatus(lines: string[], now: number): LiveStatus {
             ? "Frozen, yet the vault would accept a 1 ADA withdrawal (not sent)."
             : "Paused while frozen.",
       });
-    } else if (text === "refused: over the budget left this period") {
+    } else if (text === "refused: over the budget left this period" || text === "not sent: a refill with its fee would exceed the budget left this period") {
+      // The agent's own check before sending: nothing reached the chain.
       s.state = "held";
       s.payment = null;
-      s.doing = "Stopped by its budget until the period ends";
-      did(at, "was refused by its budget");
-      event({ at, kind: "held", text: "The chain refused its refill: too little of this period's budget is left. The limit worked." });
-    } else if (text === "refused by the vault's on-chain rules") {
+      s.doing = "Holding: its budget for this period is used up";
+      did(at, "held back a refill its budget could not cover");
+      event({ at, kind: "held", text: "It did not send a refill: with its fee it would exceed this period's budget, which the vault's rules enforce. Nothing was sent." });
+    } else if (text === "not sent: the vault holds too little for a refill with its fee") {
+      s.state = "held";
+      s.payment = null;
+      s.doing = "Holding: its vault holds too little for a refill";
+      did(at, "held back a refill its vault could not cover");
+      event({ at, kind: "held", text: "It did not send a refill: the vault holds too little for it and its fee. Nothing was sent." });
+    } else if (text.startsWith("refused by the vault's on-chain rules")) {
       s.state = "held";
       s.payment = null;
       s.doing = "Its last spend was refused by the vault's rules";
-      did(at, "was refused by the vault's rules");
-      event({ at, kind: "held", text: "The vault's on-chain rules refused its spend." });
+      did(at, "had a spend refused by the vault's rules");
+      event({ at, kind: "held", text: "The vault's on-chain rules refused its spend when checked before sending. Nothing was sent." });
     } else if (text === "the vault is closed") {
       s.state = "closed";
       s.payment = null;

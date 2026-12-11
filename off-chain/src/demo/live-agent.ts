@@ -83,12 +83,17 @@ function scriptFailures(err: unknown): ScriptFailure[] {
 function failure(err: unknown): string {
   console.error(err);
   const e = err as Error & { code?: string };
-  if (scriptFailures(err).length > 0) return "refused by the vault's on-chain rules";
+  if (scriptFailures(err).length > 0) return "refused by the vault's on-chain rules when checked before sending; nothing was sent";
   // A submit the provider answered 429 and the chain does not show yet (see
   // providers.ts): sent once, outcome unknown, never sent again.
   const unknown = unknownSubmitHash(err);
-  if (unknown) return `a transaction was submitted but the provider was over its limit: ${unknown} is not on chain yet, outcome unknown`;
-  if (/budget left/.test(e.message ?? "")) return "refused: over the budget left this period";
+  if (unknown) return `the provider answered 429 to a submit and could not confirm transaction ${unknown}: outcome unknown`;
+  // AgentClient.pay stops before sending when a refill with its fee would
+  // exceed the budget left or what the vault holds: no rule ran on chain.
+  const limits = /exceeds the budget left this period \((-?\d+)\) or what the vault can pay \((-?\d+)\)/.exec(e.message ?? "");
+  // The smaller of the two is the one the refill and its fee did not fit.
+  if (limits && BigInt(limits[1]!) > BigInt(limits[2]!)) return "not sent: the vault holds too little for a refill with its fee";
+  if (/budget left/.test(e.message ?? "")) return "not sent: a refill with its fee would exceed the budget left this period";
   if (/closed or not created/.test(e.message ?? "")) return "the vault is closed";
   return "failed before any rule was checked; the details are in the service journal";
 }
@@ -147,7 +152,7 @@ async function buyOne(agent: AgentClient): Promise<void> {
   if (payment.status === "needs-cosign") return log(`the float's refill needs the owner: queued ${payment.pending.id}`);
   if (payment.status === "refill-unconfirmed") {
     console.error(payment.reason);
-    return log(`refilled the float from the vault (${payment.refill.txHash}) but did not see it land in time; no payment this round`);
+    return log(`sent a refill of the float (${payment.refill.txHash}) but did not see it land in time; no payment this round`);
   }
   log(`submitted a ${ada(BigInt(invoice.price))} payment for a call: ${payment.txHash}`);
   // The payment is already sent: a failed read below leaves it unverified,
@@ -186,7 +191,9 @@ for (let round = 1; ; round++) {
   try {
     const { d, agent } = client();
     const s = await agent.status();
-    log(`round ${round}: budget left ${ada(s.budgetLeft)}, float ${ada(s.float)}, in the vault ${ada(s.vaultBalance)}${s.frozen ? ", fleet FROZEN" : ""}`);
+    // Each round line names the vault and the pace, so a reader of the log's
+    // latest lines alone (the console's status feed) still knows both.
+    log(`round ${round}: budget left ${ada(s.budgetLeft)}, float ${ada(s.float)}, in the vault ${ada(s.vaultBalance)}${s.frozen ? ", fleet FROZEN" : ""}; ${name}, a round every ${roundMs / 1000} s`);
     const waiting = waitingRequest(d, await chainTime(provider));
     if (s.frozen) await probeFrozenVault(agent);
     else if (waiting) log(`waiting for the owner to co-sign ${waiting}; spending nothing until then`);

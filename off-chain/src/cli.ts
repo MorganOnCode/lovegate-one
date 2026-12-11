@@ -131,9 +131,15 @@ function vaultOf(c: Ctx, d: DeploymentRecord, name: string): Vault {
   return new Vault(c.input, v, contextOf(d));
 }
 
+// The owner signer passes "stage:" lines to the hosted console as a
+// transaction's progress (demo/owner-signer.ts receiptOf); the confirmed
+// label logTx prints after them is its last stage, on chain.
 async function send(c: Ctx, built: BuiltTx, address?: string): Promise<string> {
+  console.log("  stage: built");
   await built.sign();
+  console.log(`  stage: signed ${built.txHash}`);
   await built.submit();
+  console.log(`  stage: sent ${built.txHash}`);
   await waitForTx(c.provider, built.txHash, address);
   return built.txHash;
 }
@@ -473,7 +479,22 @@ const commands: Record<string, (c: Ctx, args: string[]) => Promise<void>> = {
     const d = record(c);
     const path = pendingPath(d, id ?? "");
     const p = JSON.parse(readFileSync(path, "utf-8")) as PendingCosign;
-    const hash = await cosignAndSubmit(await ownerWallet(c), vaultOf(c, d, p.vault), p, id!);
+    const owner = await ownerWallet(c);
+    console.log("  stage: built");
+    const hash = await cosignAndSubmit(
+      {
+        signTx: async (tx, partial) => {
+          const signed = await owner.signTx(tx, partial);
+          console.log(`  stage: signed ${p.id}`);
+          return signed;
+        },
+        submitTx: (tx) => owner.submitTx(tx),
+      },
+      vaultOf(c, d, p.vault),
+      p,
+      id!,
+    );
+    console.log(`  stage: sent ${hash}`);
     await waitForTx(c.provider, hash);
     rmSync(path);
     logTx(d, `owner co-signed refill ${p.id}`, hash);

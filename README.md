@@ -365,7 +365,14 @@ relayed for this network:
   It shows no wallet button; More holds a check of whether a browser wallet
   would connect. To serve it under an HTTPS name in front of the dev server
   (for example with `tailscale serve`), set `CONSOLE_PUBLIC_HOST` to that name
-  and add its origin to `OWNER_SIGNER_ORIGINS`.
+  and add its origin to `OWNER_SIGNER_ORIGINS`. The
+  [demo walkthrough](docs/demo-walkthrough.md#the-hosted-demo-console) says
+  what each step shows. `OWNER_DEPOSIT_VAULT` names the one vault "Add 50
+  test ADA" funds, the live agent's; unset, the signer adds to none. A
+  deposit or limits change waits while a refill request for that vault is
+  waiting, since it would void the request. The console's queue deletion
+  serves only the local wallet console; the hosted page declines through
+  the signer.
 - The live agent acts every `LIVE_ROUND_S` seconds (default 30).
 - To stop the mode, stop the signer and the live agent and start the console
   without `OWNER_SIGNER_PORT`.

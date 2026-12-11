@@ -30,7 +30,12 @@ describe("the live agent's status, read from its log", () => {
     expect([built.state, built.payment?.stage]).toEqual(["paying", 0]);
 
     lines.push(`2026-12-11T10:14:02Z signed the payment: ${PAY}`);
-    expect(liveStatus(lines, now).payment).toEqual({ stage: 1, hash: PAY, since: T("2026-12-11T10:14:02Z") });
+    expect(liveStatus(lines, now).payment).toEqual({
+      stage: 1,
+      hash: PAY,
+      since: T("2026-12-11T10:14:02Z"),
+      reached: [T("2026-12-11T10:14:00Z"), T("2026-12-11T10:14:02Z")],
+    });
 
     lines.push(`2026-12-11T10:14:04Z submitted a 1.00 ADA payment for a call: ${PAY}`);
     expect(liveStatus(lines, now).payment?.stage).toBe(2);
@@ -39,10 +44,21 @@ describe("the live agent's status, read from its log", () => {
     const done = liveStatus(lines, T("2026-12-11T10:15:10Z"));
     expect(done.state).toBe("between");
     expect(done.payment?.stage).toBe(4);
+    // Every stage keeps its time, so a page that polled once still steps through them all.
+    expect(done.payment?.reached).toEqual([T("2026-12-11T10:14:00Z"), T("2026-12-11T10:14:02Z"), T("2026-12-11T10:14:04Z"), T("2026-12-11T10:15:07Z")]);
     expect(done.payments).toEqual([{ at: T("2026-12-11T10:15:07Z"), hash: PAY, amount: 1 }]);
     expect(done.last).toEqual({ at: T("2026-12-11T10:15:07Z"), text: "paid the seller 1 ADA for a call", hash: PAY });
     // Resting: the next round starts one round after its last line.
     expect(done.nextRoundAt).toBe(T("2026-12-11T10:15:37Z"));
+  });
+
+  it("dates a stage the log skipped with the stage after it, so the track still passes through it", () => {
+    // Logs written before the signed line existed go from building to submitted.
+    const s = liveStatus(
+      [...start, "2026-12-11T10:14:00Z building a 1.00 ADA payment for a call", `2026-12-11T10:14:04Z submitted a 1.00 ADA payment for a call: ${PAY}`],
+      T("2026-12-11T10:14:05Z"),
+    );
+    expect(s.payment?.reached).toEqual([T("2026-12-11T10:14:00Z"), T("2026-12-11T10:14:04Z"), T("2026-12-11T10:14:04Z")]);
   });
 
   it("reads the figures of the latest round", () => {
@@ -55,13 +71,28 @@ describe("the live agent's status, read from its log", () => {
     });
   });
 
-  it("shows a refill from the vault while it is on its way, with its amount and fee", () => {
-    const s = liveStatus(
-      [...start, "2026-12-11T10:14:00Z building a 1.00 ADA payment for a call", `2026-12-11T10:14:03Z refilling the float with 6.60 ADA from the vault, fee 1.14 ADA: ${REFILL}`],
-      T("2026-12-11T10:14:10Z"),
-    );
-    expect(s.state).toBe("refilling");
-    expect(s.events.at(-1)).toMatchObject({ kind: "refill", hash: REFILL, amount: 6.6, fee: 1.14 });
+  // HACK-37 review (animate-confirmed-movements): a refill on its way is
+  // progress; money moves only when it lands, and a timeout is unknown.
+  it("moves a refill's money only when it lands, with its amount and fee", () => {
+    const lines = [...start, "2026-12-11T10:14:00Z building a 1.00 ADA payment for a call", `2026-12-11T10:14:03Z refilling the float with 6.60 ADA from the vault, fee 1.14 ADA: ${REFILL}`];
+    const sent = liveStatus(lines, T("2026-12-11T10:14:10Z"));
+    expect(sent.state).toBe("refilling");
+    expect(sent.events.filter((e) => e.kind === "refill")).toEqual([]);
+
+    const landed = liveStatus([...lines, `2026-12-11T10:15:01Z refilled the float from the vault: ${REFILL}`], T("2026-12-11T10:15:02Z"));
+    expect(landed.events.at(-1)).toMatchObject({ kind: "refill", hash: REFILL, amount: 6.6, fee: 1.14 });
+
+    const lost = liveStatus([...lines, `2026-12-11T10:19:03Z sent a refill of the float (${REFILL}) but did not see it land in time; no payment this round`], T("2026-12-11T10:19:04Z"));
+    expect(lost.state).toBe("error");
+    expect(lost.events.at(-1)).toMatchObject({ kind: "info", hash: REFILL });
+    expect(lost.events.at(-1)?.amount).toBeUndefined();
+  });
+
+  // HACK-37 review (retain-loop-identity): the start line leaves the log's
+  // tail; every round line names the vault and the pace.
+  it("knows the vault and the pace from a round line alone", () => {
+    const s = liveStatus(["2026-12-11T12:00:00Z round 140: budget left 22.00 ADA, float 5.10 ADA, in the vault 310.00 ADA; agent-3, a round every 30 s"], T("2026-12-11T12:00:05Z"));
+    expect([s.vault, s.roundSeconds, s.nextRoundAt]).toEqual(["agent-3", 30, T("2026-12-11T12:00:30Z")]);
   });
 
   it("waits for the owner while a request is queued, and stops waiting when it expires", () => {
@@ -80,6 +111,8 @@ describe("the live agent's status, read from its log", () => {
     );
     const expired = liveStatus(lines, T("2026-12-11T10:28:06Z"));
     expect([expired.state, expired.waitingFor]).toEqual(["between", null]);
+    expect(expired.events.at(-1)).toMatchObject({ kind: "ask", at: T("2026-12-11T10:28:05Z") });
+    expect(expired.events.at(-1)?.text).toContain("expired");
   });
 
   it("reads a frozen fleet and a budget refusal", () => {
@@ -93,10 +126,18 @@ describe("the live agent's status, read from its log", () => {
     );
     expect(frozen.state).toBe("frozen");
     expect(frozen.figures?.frozen).toBe(true);
+    expect(frozen.events.at(-1)).toMatchObject({ kind: "stop", at: T("2026-12-11T09:06:02Z") });
 
-    const held = liveStatus([...start, "2026-12-11T10:14:00Z building a 1.00 ADA payment for a call", "2026-12-11T10:14:09Z refused: over the budget left this period"], T("2026-12-11T10:14:10Z"));
+    // The agent's own check stops the refill before anything is sent
+    // (HACK-37 review, describe-actual-refusal): held, and said so.
+    const held = liveStatus(
+      [...start, "2026-12-11T10:14:00Z building a 1.00 ADA payment for a call", "2026-12-11T10:14:09Z not sent: a refill with its fee would exceed the budget left this period"],
+      T("2026-12-11T10:14:10Z"),
+    );
     expect([held.state, held.payment]).toEqual(["held", null]);
-    expect(held.events.at(-1)?.kind).toBe("held");
+    expect(held.events.at(-1)?.text).toContain("Nothing was sent");
+    const empty = liveStatus([...start, "2026-12-11T10:14:09Z not sent: the vault holds too little for a refill with its fee"], T("2026-12-11T10:14:10Z"));
+    expect(empty.events.at(-1)?.text).toContain("the vault holds too little");
   });
 
   it("says no loop runs when the log has been silent for far longer than a round", () => {

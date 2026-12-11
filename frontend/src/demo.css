@@ -57,6 +57,12 @@ h1, h2, h3, p { margin: 0; }
 .notice[hidden] { display: none; }
 .notice .btn { height: 32px; font-size: var(--t-sm); }
 
+/* Receipt: what the last press at a control did */
+.receipt { width: 100%; margin-top: var(--s1); font-size: var(--t-xs); }
+.receipt.ok { color: var(--ok); }
+.receipt.bad { color: var(--danger); }
+.receipt a { margin-left: var(--s1); white-space: nowrap; }
+
 /* Limits form */
 form.limits .field { display: flex; align-items: center; gap: var(--s2); margin-top: var(--s2); color: var(--fg); }
 form.limits input { width: 7em; font: inherit; padding: 6px 8px; border: 1px solid var(--line-2); border-radius: var(--r1); background: var(--surface); color: var(--fg); }

@@ -35,6 +35,10 @@ export type OwnerSignerOptions = {
   connection: string;
   /** Removes a queued refill's file; false when no such request waits. */
   decline: (id: string) => boolean;
+  /** The one vault "Add 50 test ADA" funds: the live agent's. Null: no deposits. */
+  depositVault: string | null;
+  /** Whether an unexpired refill request for this vault waits for the owner. */
+  waiting: (vault: string) => boolean;
 };
 
 export type Job = {
@@ -64,6 +68,8 @@ export const DEPOSIT_ADA = "50";
  * this process.
  */
 export function receiptOf(line: string): string | null {
+  const stage = /^\s*stage: (built|signed|sent)(?: ([0-9a-f]{64}))?$/.exec(line);
+  if (stage) return `stage: ${stage[1]}${stage[2] ? ` ${stage[2]}` : ""}`;
   const step = /^\s*(fleet (?:un)?frozen \((?:propose|apply)\)|owner co-signed refill|vault [A-Za-z0-9_-]+ (?:limits changed|deposit of \d+ ADA))(?: [0-9a-f]{64})?: ([0-9a-f]{64})$/.exec(line);
   if (step) return `${step[1]}: ${step[2]}`;
   const wait = /waiting until (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z) to apply/.exec(line);
@@ -93,7 +99,13 @@ export function ownerCommand(
   path: string,
   body: unknown,
   vaults: () => VaultInfo[],
+  depositVault: string | null = null,
+  waiting: (vault: string) => boolean = () => false,
 ): { argv: string[]; action: string } | { error: string; status: number } {
+  // A deposit or a limits change spends the vault output a waiting refill
+  // request was built on, which could then never be co-signed.
+  const busyWith = (name: string) =>
+    waiting(name) ? { error: `a refill request for ${name} waits for you: approve or decline it first, as this change would void it`, status: 409 } : null;
   if (method !== "POST") return { error: "owner actions are POST requests", status: 405 };
   if (path === "/owner/freeze") return { argv: ["freeze"], action: "freeze the fleet" };
   if (path === "/owner/unfreeze") return { argv: ["unfreeze"], action: "unfreeze the fleet" };
@@ -104,6 +116,8 @@ export function ownerCommand(
   }
   if (path === "/owner/deposit") {
     const b = (body ?? {}) as { name?: unknown };
+    if (typeof body !== "object" || body === null || Object.keys(body).some((k) => k !== "name")) return { error: "a deposit names its vault and nothing else", status: 400 };
+    if (depositVault === null || b.name !== depositVault) return { error: `this demo adds test ADA to ${depositVault ?? "no vault"} only`, status: 400 };
     let known: VaultInfo[];
     try {
       known = vaults();
@@ -113,6 +127,8 @@ export function ownerCommand(
     const vault = typeof b.name === "string" ? known.find((v) => v.name === b.name) : undefined;
     if (!vault) return { error: "name must be a vault in the deployment record", status: 400 };
     if (!vault.ada) return { error: "the console adds test ADA to ADA vaults only", status: 400 };
+    const busy = busyWith(vault.name);
+    if (busy) return busy;
     return { argv: ["deposit", vault.name, DEPOSIT_ADA], action: `add ${DEPOSIT_ADA} test ADA to ${vault.name}'s vault` };
   }
   if (path === "/owner/limits") {
@@ -132,6 +148,8 @@ export function ownerCommand(
     const cosignAbove = Number(b.cosign);
     if (budget <= 0 || budget > MAX_ADA) return { error: `budget must be above 0 and at most ${MAX_ADA} ADA`, status: 400 };
     if (cosignAbove > budget) return { error: "the co-sign amount cannot be above the budget", status: 400 };
+    const busy = busyWith(vault.name);
+    if (busy) return busy;
     return { argv: ["vault-limits", vault.name, b.budget, b.cosign], action: `change ${vault.name}'s limits to ${b.budget} ADA, co-sign above ${b.cosign} ADA` };
   }
   return { error: "not an owner action", status: 404 };
@@ -164,7 +182,7 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
         } catch {
           fleet = null;
         }
-        return json(200, { connection: opts.connection, fleet, actions: ["cosign", "freeze", "unfreeze", "limits", "deposit", "decline"], running: running?.id ?? null });
+        return json(200, { connection: opts.connection, fleet, actions: ["cosign", "freeze", "unfreeze", "limits", "deposit", "decline"], depositVault: opts.depositVault, running: running?.id ?? null });
       }
       const jobRead = /^\/owner\/jobs\/([0-9a-f]{16})$/.exec(path);
       if (req.method === "GET" && jobRead) {
@@ -194,7 +212,7 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
         if (running) return json(409, { error: `busy: ${running.action}`, job: running.id });
         return opts.decline(decline[1]!) ? json(200, { declined: decline[1] }) : json(404, { error: "no such request is waiting" });
       }
-      const cmd = ownerCommand(req.method ?? "", path, body, opts.vaults);
+      const cmd = ownerCommand(req.method ?? "", path, body, opts.vaults, opts.depositVault, opts.waiting);
       if ("error" in cmd) return json(cmd.status, { error: cmd.error });
       if (running) return json(409, { error: `busy: ${running.action}`, job: running.id });
 

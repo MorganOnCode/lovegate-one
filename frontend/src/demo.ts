@@ -7,6 +7,9 @@ import {
   budgetLeft,
   contextOf,
   type DeploymentRecord,
+  Drip,
+  dripSummary,
+  failureText,
   Fleet,
   fleetIdentity,
   fleetOf,
@@ -23,6 +26,7 @@ import {
   type VaultDeployment,
   type VaultHistory,
   vaultHistory,
+  vestingUtxos,
 } from "agentic-defi-off-chain";
 import type { LiveEvent, LiveStatus } from "agentic-defi-off-chain/live-status";
 
@@ -112,13 +116,20 @@ const S = {
   job: null as (Job & { place: OwnerPlace; kind: string }) | null,
   /** An owner action whose outcome the page could not read: owner controls stay off. */
   unresolved: null as string | null,
-  note: "",
   /** Hashes already drawn, so each payment or refill moves a coin once. */
   seen: new Set<string>(),
   /** Spends the hero's history has read; a refill it has not read asks for a new reading. */
   seenHistory: new Set<string>(),
   firstLive: true,
   liveError: false,
+  /** The last queue read failed: the requests shown are from the reading before. */
+  pendingError: false,
+  /** The one vault the signer's "Add 50 test ADA" funds. */
+  depositVault: null as string | null,
+  /** The last finished action at each control, kept until the next press there. */
+  receipts: {} as Partial<Record<OwnerPlace, { ok: boolean; text: string; hash?: string; at: number }>>,
+  /** Requests declined from this page, for the activity list: a decline leaves no record on chain. */
+  declined: [] as { vault: string; at: number }[],
 };
 
 // ---------------------------------------------------------------- skeleton
@@ -268,6 +279,7 @@ function skeleton(): void {
         <details class="more"><summary id="m-limits-h">Change the agent's limits</summary><div class="in" id="m-limits"></div></details>
         <details class="more" id="m-log-d"><summary>The agent's raw log</summary><div class="in"><pre id="rawlog">Opening…</pre></div></details>
         <details class="more"><summary>Download the spending trail</summary><div class="in" id="m-trail">Reading the vault's history…</div></details>
+        <details class="more" id="m-drip-d"><summary>Vesting drips into the vaults</summary><div class="in" id="m-drip">Opens a read of the vesting locks.</div></details>
         <details class="more"><summary>Check my wallet</summary><div class="in" id="m-wallet"></div></details>
       </section>
     </div>
@@ -277,6 +289,7 @@ function skeleton(): void {
   <h2 id="dlg-h">Freeze all agents?</h2>
   <p>Every agent stops taking money from its vault until you unfreeze. Money already in an agent's wallet stays spendable.</p>
   <p>It takes two transactions on chain: a proposal, then the change after the fleet's waiting time. Allow a few minutes.</p>
+  <p id="dlg-waiting" hidden>A refill request is waiting for you: after a freeze it can no longer be signed, and the agent asks again later.</p>
   <div class="row"><button class="btn" type="button" id="dlg-cancel">Cancel</button><button class="btn danger" type="button" id="dlg-ok">Freeze all agents</button></div>
 </dialog>`;
 }
@@ -291,7 +304,7 @@ function ownerOff(): string {
 }
 
 async function readSigner(d: DeploymentRecord): Promise<void> {
-  let info: { connection?: string; fleet?: string | null } | null = null;
+  let info: { connection?: string; fleet?: string | null; depositVault?: string | null } | null = null;
   try {
     const res = await fetch("/api/owner/info");
     info = res.ok && (res.headers.get("content-type") ?? "").includes("json") ? await res.json() : null;
@@ -299,6 +312,7 @@ async function readSigner(d: DeploymentRecord): Promise<void> {
     info = null;
   }
   S.signer = Boolean(info?.fleet && info.fleet === fleetIdentity(d) && info.connection?.startsWith(`${network} via `));
+  S.depositVault = S.signer ? (info?.depositVault ?? null) : null;
   S.signerWhy = S.signer
     ? ""
     : info
@@ -307,6 +321,36 @@ async function readSigner(d: DeploymentRecord): Promise<void> {
 }
 
 const randomId = () => [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("");
+
+// The press being followed, kept in this browser before it is sent: a reload
+// finds it again by its request id instead of losing an action whose outcome
+// is not known yet.
+type Pressed = { requestId: string; kind: string; place: OwnerPlace };
+const PRESSED = "devex-demo-owner-press";
+function remember(p: Pressed | null): void {
+  try {
+    if (p) localStorage.setItem(PRESSED, JSON.stringify(p));
+    else localStorage.removeItem(PRESSED);
+  } catch {
+    // Storage off: the press is followed in this page only.
+  }
+}
+function remembered(): Pressed | null {
+  try {
+    const p = JSON.parse(localStorage.getItem(PRESSED) ?? "null") as Pressed | null;
+    return p && /^[0-9a-f]{16}$/.test(p.requestId) ? p : null;
+  } catch {
+    return null;
+  }
+}
+
+const DONE_TEXT: Record<string, string> = {
+  deposit: "Added 50 test ADA to the vault",
+  approve: "Approved and signed: the refill is on chain",
+  freeze: "Froze all agents",
+  unfreeze: "Unfroze all agents",
+  limits: "Changed the limits",
+};
 
 /**
  * Start one owner action and follow it to its end. A request whose answer
@@ -317,9 +361,10 @@ const randomId = () => [...crypto.getRandomValues(new Uint8Array(8))].map((b) =>
 async function runOwner(place: OwnerPlace, kind: string, path: string, body?: unknown): Promise<void> {
   if (S.job || ownerOff()) return;
   S.job = { place, kind, state: "starting", log: [] };
-  S.note = "";
+  S.receipts[place] = undefined;
   draw();
   const requestId = randomId();
+  remember({ requestId, kind, place });
   let res: Response;
   let job: Job;
   try {
@@ -330,15 +375,17 @@ async function runOwner(place: OwnerPlace, kind: string, path: string, body?: un
     });
     job = await res.json();
   } catch {
-    return recoverRequest(requestId, kind, place);
+    return recoverRequest({ requestId, kind, place });
   }
   if (res.status >= 400 && res.status < 500 && job.error) {
+    // Refused before anything ran: nothing to reconcile.
+    remember(null);
     S.job = null;
-    S.note = `Not started: ${job.error}.`;
+    S.receipts[place] = { ok: false, text: `Not started: ${job.error}.`, at: Date.now() };
     draw();
     return;
   }
-  if (!res.ok || !job.id) return recoverRequest(requestId, kind, place);
+  if (!res.ok || !job.id) return recoverRequest({ requestId, kind, place });
   await followJob({ ...job, place, kind });
 }
 
@@ -359,30 +406,46 @@ async function followJob(job: Job & { place: OwnerPlace; kind: string }): Promis
       return lockUnknown(`"${job.action}"`, false, () => void followJob(job));
     }
   }
-  S.unresolved = null;
-  S.note =
-    done.state === "done"
-      ? ""
-      : `Stopped: ${done.action}. ${(done.log ?? []).filter((l) => l.startsWith("failed: ")).map((l) => l.slice(8)).join(" ")}`;
-  if (done.state === "done") ownerLanded(done);
+  const hash = (done.log ?? []).map((l) => /([0-9a-f]{64})$/.exec(l)?.[1]).filter((x): x is string => Boolean(x)).at(-1);
+  const failure = (done.log ?? []).find((l) => l.startsWith("failed: "))?.slice(8) ?? "";
   S.job = null;
+  if (done.state === "done") {
+    remember(null);
+    S.unresolved = null;
+    S.receipts[job.place] = { ok: true, text: DONE_TEXT[job.kind] ?? "Done", hash, at: Date.now() };
+    ownerLanded(done, hash);
+  } else if (failure.startsWith("refused before signing")) {
+    remember(null);
+    S.unresolved = null;
+    S.receipts[job.place] = { ok: false, text: `Not signed: ${failure.replace(/^refused before signing: /, "")}.`, at: Date.now() };
+  } else {
+    // It may have sent a transaction: owner actions stay off until the
+    // operator has checked the chain, never offering another signature first.
+    S.receipts[job.place] = { ok: false, text: `Stopped: ${failure || "no reason given"}.`, hash, at: Date.now() };
+    lockUnknown(`"${done.action}"`, true, () => void followJob(done), failure);
+    return;
+  }
   draw();
-  void readChain();
+  void refreshAfterOwner();
 }
 
-async function recoverRequest(requestId: string, kind: string, place: OwnerPlace): Promise<void> {
+async function recoverRequest(p: Pressed): Promise<void> {
   try {
-    const res = await fetch(`/api/owner/requests/${requestId}`);
-    if (res.status === 404) return lockUnknown(`the "${kind}" press`, true, () => void recoverRequest(requestId, kind, place));
+    const res = await fetch(`/api/owner/requests/${p.requestId}`);
+    if (res.status === 404) return lockUnknown(`the "${p.kind}" press`, true, () => void recoverRequest(p));
     if (!res.ok) throw new Error(`status ${res.status}`);
-    return await followJob({ ...(await res.json()), place, kind });
+    return await followJob({ ...(await res.json()), place: p.place, kind: p.kind });
   } catch {
-    lockUnknown(`the "${kind}" press`, false, () => void recoverRequest(requestId, kind, place));
+    lockUnknown(`the "${p.kind}" press`, false, () => void recoverRequest(p));
   }
 }
 
-/** Turn owner actions off and say what is known; `missing` offers the operator's own chain check as the way out. */
-function lockUnknown(what: string, missing: boolean, retry: () => void): void {
+/**
+ * Turn owner actions off and say what is known. `missing` (no record, or a
+ * failure after which a transaction may be on chain) offers the operator's
+ * own check of the chain as the only way out.
+ */
+function lockUnknown(what: string, missing: boolean, retry: () => void, failure = ""): void {
   S.job = null;
   S.unresolved = what;
   const box = $("#notice");
@@ -392,17 +455,21 @@ function lockUnknown(what: string, missing: boolean, retry: () => void): void {
     retry();
   });
   const parts: (Node | string)[] = [
-    missing
-      ? `The server keeps no record of ${what}; it may have restarted, so whether it ran is unknown. Check the vault and the fleet on chain before pressing again. `
-      : `The status of ${what} could not be read; it may still finish. Do not start it again. `,
-    again,
+    failure
+      ? `${what} stopped: ${failure}. `
+      : missing
+        ? `The server keeps no record of ${what}; it may have restarted, so whether it ran is unknown. Check the vault and the fleet on chain before pressing again. `
+        : `The status of ${what} could not be read; it may still finish. Do not start it again. `,
   ];
+  if (!failure) parts.push(again);
   if (missing) {
     const ok = h("button", { class: "btn quiet", type: "button" }, "I checked the chain: turn owner actions back on");
     ok.addEventListener("click", () => {
+      remember(null);
       S.unresolved = null;
       box.hidden = true;
       draw();
+      void refreshAfterOwner();
     });
     parts.push(" ", ok);
   }
@@ -412,8 +479,7 @@ function lockUnknown(what: string, missing: boolean, retry: () => void): void {
 }
 
 /** A finished owner action's money, drawn moving once. */
-function ownerLanded(job: Job & { kind: string }): void {
-  const hash = (job.log ?? []).map((l) => /([0-9a-f]{64})$/.exec(l)?.[1]).filter(Boolean).at(-1);
+function ownerLanded(job: Job & { kind: string }, hash: string | undefined): void {
   if (hash) S.seen.add(hash);
   if (job.kind === "deposit") {
     coin("#n-owner", "#n-vault", "50");
@@ -425,17 +491,47 @@ function ownerLanded(job: Job & { kind: string }): void {
   }
 }
 
-/** The receipt's stages as a track: which of `labels` are done. */
-function jobStage(job: Job & { kind: string }): { labels: string[]; i: number } {
+const TX_STAGES = ["Built", "Signed", "Sent", "On chain"];
+
+/** A transaction's stages from the signer's receipt lines: the index under way, 4 once on chain. */
+function txStage(lines: string[]): number {
+  const last = [...lines].reverse().find((l) => l.startsWith("stage: "));
+  return last?.startsWith("stage: sent") ? 3 : last?.startsWith("stage: signed") ? 2 : last?.startsWith("stage: built") ? 1 : 0;
+}
+
+/** The job's track: a freeze's proposal, wait and change, or one transaction's stages. */
+function jobStage(job: Job & { kind: string }): { labels: string[]; i: number; sub: string } {
   const log = job.log ?? [];
   if (job.kind === "freeze" || job.kind === "unfreeze") {
-    const labels = ["Proposed", "Waiting to apply", "Applied"];
-    const i = log.some((l) => /\(apply\)/.test(l)) ? 3 : log.some((l) => l.startsWith("waiting until")) ? 1 : log.some((l) => /\(propose\)/.test(l)) ? 1 : 0;
-    return { labels, i };
+    const proposed = log.findIndex((l) => /\(propose\)/.test(l));
+    const applied = log.some((l) => /\(apply\)/.test(l));
+    const w = log.findIndex((l) => l.startsWith("waiting until"));
+    // After the wait, stage lines belong to the change itself.
+    const changing = w >= 0 && log.slice(w + 1).some((l) => l.startsWith("stage: "));
+    const i = applied ? 3 : changing ? 2 : proposed >= 0 ? 1 : 0;
+    const tx = TX_STAGES[Math.min(3, txStage(changing ? log.slice(w + 1) : log))]!.toLowerCase();
+    const until = w >= 0 ? /waiting until (\S+) to apply/.exec(log[w]!)?.[1] : undefined;
+    const sub = i === 0 ? `Proposal: ${tx}` : i === 1 ? (until ? `Applies after ${hhmm(Date.parse(until))} UTC` : "Proposal on chain") : i === 2 ? `Change: ${tx}` : "";
+    return { labels: ["Proposed", "Waiting to apply", "Applied"], i: smooth(`job-${job.id ?? "new"}-${job.kind}`, i), sub };
   }
-  // The signer reports a deposit or co-sign once it is on chain; until then
-  // the server is signing and sending it, which the page cannot see apart.
-  return { labels: ["Asked", "Signing", "On chain"], i: job.state === "done" ? 3 : job.state === "starting" ? 0 : 1 };
+  const i = job.state === "done" ? 4 : txStage(log);
+  return { labels: TX_STAGES, i: smooth(`job-${job.id ?? "new"}`, i), sub: "" };
+}
+
+// A stage reached between two polls is still drawn, one step at a time.
+const shownStage = new Map<string, number>();
+let stepTimer: ReturnType<typeof setTimeout> | undefined;
+function smooth(key: string, target: number): number {
+  const shown = shownStage.get(key);
+  const next = shown === undefined || target <= shown ? target : shown + 1;
+  shownStage.set(key, next);
+  if (next < target && !stepTimer) {
+    stepTimer = setTimeout(() => {
+      stepTimer = undefined;
+      draw();
+    }, 450);
+  }
+  return next;
 }
 
 // ---------------------------------------------------------------- reading
@@ -443,30 +539,44 @@ function jobStage(job: Job & { kind: string }): { labels: string[]; i: number } 
 async function readDeployment(): Promise<void> {
   const res = await fetch("/api/deployment");
   if (!res.ok) throw new Error(`No deployment for ${network} on this server.`);
-  const d = parseDeployment(await res.text());
-  S.d = d;
-  const name = S.live?.vault;
-  S.hero = d.vaults.find((v) => v.name === name) ?? S.hero ?? d.vaults.find((v) => v.budget.policyId === "") ?? null;
+  S.d = parseDeployment(await res.text());
+  pickHero();
 }
 
+/** The vault the page follows: the live agent's, else the one the signer funds; never a guess. */
+function pickHero(): void {
+  const name = S.live?.vault ?? S.depositVault;
+  S.hero = S.d?.vaults.find((v) => v.name === name) ?? null;
+}
+
+let liveReading = false;
 async function readLive(): Promise<void> {
-  const [live, pending] = await Promise.all([
-    fetch("/api/live-agent/status").then((r) => (r.ok ? (r.json() as Promise<LiveStatus>) : null)).catch(() => null),
-    fetch("/api/pending").then((r) => (r.ok ? r.json() : [])).catch(() => []) as Promise<{ file: string; request?: PendingCosign }[]>,
-  ]);
-  const before = S.live;
-  // A failed read keeps the last status; the page says the log is not answering.
-  S.liveError = live === null;
-  if (live) S.live = live;
-  S.pending = pending.flatMap((item) => {
-    // The same per-row check the CLI applies; a malformed row is not offered for signing.
-    const row = item.request === undefined ? undefined : queueRow(item.file, JSON.stringify(item.request));
-    return row?.request && item.file === row.request.id ? [{ file: item.file, request: row.request }] : [];
-  });
-  if (live?.vault && S.d && S.hero?.name !== live.vault) await readDeployment();
-  if (live) animateLive(before, live);
-  if (live?.events.some((e) => e.kind === "refill" && e.hash && !S.seenHistory.has(e.hash))) scheduleHistory();
-  draw();
+  if (liveReading) return;
+  liveReading = true;
+  try {
+    const [live, pending] = await Promise.all([
+      fetch("/api/live-agent/status").then((r) => (r.ok ? (r.json() as Promise<LiveStatus>) : null)).catch(() => null),
+      fetch("/api/pending").then((r) => (r.ok ? (r.json() as Promise<{ file: string; request?: PendingCosign }[]>) : null)).catch(() => null),
+    ]);
+    const before = S.live;
+    // A failed read keeps the last good reading, and the page says it is old.
+    S.liveError = live === null;
+    if (live) S.live = live;
+    S.pendingError = pending === null;
+    if (pending) {
+      S.pending = pending.flatMap((item) => {
+        // The same per-row check the CLI applies; a malformed row is not offered for signing.
+        const row = item.request === undefined ? undefined : queueRow(item.file, JSON.stringify(item.request));
+        return row?.request && item.file === row.request.id ? [{ file: item.file, request: row.request }] : [];
+      });
+    }
+    if (S.d && S.hero?.name !== (S.live?.vault ?? S.depositVault)) pickHero();
+    if (live) animateLive(before, live);
+    if (live?.events.some((e) => e.kind === "refill" && e.hash && !S.seenHistory.has(e.hash))) scheduleHistory();
+    draw();
+  } finally {
+    liveReading = false;
+  }
 }
 
 /** The chain's own figures: fleet, each vault, the fee, and the hero's wallet. */
@@ -474,7 +584,8 @@ async function readChain(): Promise<void> {
   const d = S.d;
   if (!d) return;
   await readSigner(d);
-  const now = Date.now();
+  pickHero();
+  draw();
   try {
     S.frozen = (await new Fleet(input, fleetOf(d)).read()).frozen;
   } catch {
@@ -484,8 +595,9 @@ async function readChain(): Promise<void> {
     try {
       const vault = new Vault(input, v, contextOf(d));
       const state = await vault.read();
+      const now = Date.now();
       S.vaults.set(v.name, state ? { open: true, balance: toAda(state.balance), used: toAda(v.maxSpend - budgetLeft(v, state.state, now)), at: now } : { open: false, balance: 0, used: 0, at: now });
-      if (state && v.name === S.hero?.name) S.wallet = { ada: toAda((await floatHoldings(vault)).lovelace), at: now };
+      if (state && v.name === S.hero?.name) S.wallet = { ada: toAda((await floatHoldings(vault)).lovelace), at: Date.now() };
     } catch {
       // One unreadable vault keeps its last reading.
     }
@@ -500,8 +612,35 @@ async function readChain(): Promise<void> {
   draw();
 }
 
+// The chain reads are paced and slow: one runs at a time, and a call while
+// one runs asks for one more run after it, never a queue of them.
+let chainRun: Promise<void> | null = null;
+let chainAgain = false;
+function refreshChain(): void {
+  if (chainRun) {
+    chainAgain = true;
+    return;
+  }
+  chainRun = readDeployment()
+    .then(readChain)
+    .catch(() => {})
+    .finally(() => {
+      chainRun = null;
+      if (chainAgain) {
+        chainAgain = false;
+        refreshChain();
+      }
+    });
+}
+
+/** After an owner action: the record, the queue and the chain as they now stand. */
+async function refreshAfterOwner(): Promise<void> {
+  await readLive();
+  refreshChain();
+}
+
 let historyTimer: ReturnType<typeof setTimeout> | undefined;
-/** The hero's spends: the budget bar's segments. The heaviest read, so at most once a minute. */
+/** The hero's spends: the budget bar's segments. The heaviest read, so never two at once. */
 function scheduleHistory(delay = 15_000): void {
   if (historyTimer) return;
   historyTimer = setTimeout(() => {
@@ -537,8 +676,8 @@ function animateLive(before: LiveStatus | null, live: LiveStatus): void {
     return;
   }
   for (const e of live.events) {
-    if (e.kind === "refill" && e.amount !== undefined && fresh(e.hash)) {
-      coin("#n-vault", "#n-wallet", fmtShort(e.amount));
+    if (e.kind === "refill" && fresh(e.hash)) {
+      coin("#n-vault", "#n-wallet", e.amount === undefined ? "refill" : fmtShort(e.amount));
       if (e.fee) coin("#n-vault", "#n-fee", "fee", true);
       flash("#n-wallet");
     }
@@ -648,36 +787,66 @@ function heroState(): string {
   return live.state;
 }
 
+/** The request step 3 offers: the displayed vault's own, in ADA, still valid. */
 function waitingRequest(): { file: string; request: PendingCosign } | null {
   const now = Date.now();
-  return S.pending.find((p) => p.request.vault === S.hero?.name && p.request.validUntil > now) ?? S.pending.find((p) => p.request.validUntil > now) ?? null;
+  return S.pending.find((p) => p.request.vault === S.hero?.name && p.request.unit === "lovelace" && p.request.validUntil > now) ?? null;
 }
 
-/** Budget figures for the hero: the newer of the agent's round and the chain's reading. */
-function heroFigures(): { vault: number | null; wallet: number | null; left: number | null; used: number | null } {
+/** When the hero's budget count started: this period, or a later limits change, which starts a fresh count. */
+function counterStart(d: DeploymentRecord, v: VaultDeployment, now: number): number {
+  const period0 = periodEnd(now, v.interval) - v.interval;
+  const changed = [...d.txs].reverse().find((t) => t.label === `vault ${v.name} limits changed`);
+  return Math.max(period0, changed ? Date.parse(changed.at) : 0);
+}
+
+/** Budget figures for the hero: the newer of the agent's round and the chain's reading, from this count only. */
+function heroFigures(d: DeploymentRecord): { vault: number | null; wallet: number | null; left: number | null; used: number | null } {
   const v = S.hero;
   if (!v) return { vault: null, wallet: null, left: null, used: null };
   const max = toAda(v.maxSpend);
+  const since = counterStart(d, v, Date.now());
   const chain = S.vaults.get(v.name);
   const f = S.live?.vault === v.name ? S.live.figures : null;
-  const period0 = periodEnd(Date.now(), v.interval) - v.interval;
-  // A round read in an earlier period says nothing of this one's budget.
-  const fUsable = f && f.at >= period0 ? f : null;
-  const useChain = chain?.open && (!fUsable || chain.at > fUsable.at);
-  const left = useChain ? max - chain.used : fUsable ? fUsable.budgetLeft : f ? max : null;
-  const vaultAda = useChain ? chain.balance : f ? f.vault : (chain?.balance ?? null);
+  // A reading from before the count began says nothing of this count's budget.
+  const fNow = f && f.at >= since ? f : null;
+  const cNow = chain?.open && chain.at >= since ? chain : null;
+  const useChain = cNow && (!fNow || cNow.at > fNow.at);
+  const left = useChain ? max - cNow.used : fNow ? fNow.budgetLeft : null;
+  const vaultAda = useChain ? cNow.balance : f && (!chain || f.at > chain.at) ? f.vault : (chain?.balance ?? f?.vault ?? null);
   const wallet = S.wallet && (!f || S.wallet.at > f.at) ? S.wallet.ada : f ? f.wallet : null;
   return { vault: vaultAda, wallet, left, used: left === null ? null : max - left };
+}
+
+/** A finished action's receipt, kept beside its control until the next press there. */
+function receiptEl(place: OwnerPlace): HTMLElement | "" {
+  const r = S.receipts[place];
+  if (!r) return "";
+  return h(
+    "p",
+    { class: `receipt ${r.ok ? "ok" : "bad"}`, role: "status" },
+    `${r.text} · ${hhmm(r.at)}`,
+    ...(r.hash ? [" ", h("a", { class: "mono", href: explorer(r.hash), target: "_blank", rel: "noreferrer" }, `${shortHash(r.hash)} ↗`)] : []),
+  );
+}
+
+function jobBox(text: string, j: Job & { kind: string }): HTMLElement {
+  const t = jobStage(j);
+  return h("div", { style: "width:100%" }, h("div", { class: "jobline" }, text), trackEl(t.labels, t.i, t.i < t.labels.length), ...(t.sub ? [h("div", { class: "mono muted", style: "margin-top:4px" }, t.sub)] : []));
 }
 
 function draw(): void {
   const d = S.d;
   const v = S.hero;
-  if (!d || !v) return;
+  if (!d) return;
+  if (!v) {
+    $("#s2-state").textContent = S.live === null && !S.liveError ? "Reading the agent…" : "No live agent runs on this server";
+    return;
+  }
   const now = Date.now();
   const live = S.live?.vault === v.name ? S.live : null;
   const st = heroState();
-  const fig = heroFigures();
+  const fig = heroFigures(d);
   const max = toAda(v.maxSpend);
   const cosign = toAda(v.cosignAbove);
   const p = waitingRequest();
@@ -685,9 +854,9 @@ function draw(): void {
   const off = ownerOff();
   const name = v.name;
 
-  // Header notice: what stops owner actions, and the last refusal.
+  // Header notice: what stops owner actions.
   if (!S.unresolved) {
-    const msg = [off && off !== "Reaching the owner signer…" ? off : "", S.note].filter(Boolean).join(" ");
+    const msg = off && off !== "Reaching the owner signer…" ? off : "";
     $("#notice").hidden = !msg;
     if (msg) $("#notice").textContent = msg;
   }
@@ -696,37 +865,45 @@ function draw(): void {
   $("#banner").hidden = !p;
   if (p) {
     const amt = toAda(BigInt(p.request.amount));
-    $("#banner-text").textContent = `Waiting on you: ${p.request.vault} asks for a ${fmtShort(amt)} ADA refill, over your ${fmtShort(cosign)} ADA approval limit. Approve or decline it in step 3.`;
+    const out = amt + toAda(BigInt(p.request.fee));
+    $("#banner-text").textContent = `Waiting on you: ${name} asks for a ${fmtShort(amt)} ADA refill. With its fee, ${fmt(out)} ADA would leave the vault, over your ${fmtShort(cosign)} ADA approval limit. Approve or decline it in step 3.`;
   }
 
-  // Step 1
+  // Step 1: funds go only to the vault the signer is bound to, and wait while a request waits.
   $("#s1-title").textContent = `Fund ${name}'s vault`;
   $("#s1-state").textContent = fig.vault === null ? "Reading the vault…" : `${fmt(fig.vault)} ADA in the vault`;
+  const fundWhy = off
+    ? off
+    : S.depositVault !== name || live === null
+      ? "Add 50 test ADA works only for the live agent's own vault."
+      : p
+        ? "Answer the waiting request first: adding funds now would void it."
+        : "";
   if (j?.place === "s1") {
-    const t = jobStage(j);
-    $("#s1-act").replaceChildren(h("div", { style: "width:100%" }, h("div", { class: "jobline" }, "Adding 50 test ADA…"), trackEl(t.labels, t.i, true)));
+    $("#s1-act").replaceChildren(jobBox("Adding 50 test ADA…", j));
   } else {
     const b = h("button", { class: "btn", type: "button", id: "btn-fund" }, "Add 50 test ADA") as HTMLButtonElement;
-    b.disabled = Boolean(j || off || v.budget.policyId !== "");
-    if (off) b.title = off;
-    $("#s1-act").replaceChildren(b);
+    b.disabled = Boolean(j || fundWhy);
+    if (fundWhy) b.title = fundWhy;
+    const why = p && !off ? h("p", { class: "muted", style: "font-size:var(--t-xs);width:100%" }, "Paused while a request waits: adding funds now would void it.") : "";
+    $("#s1-act").replaceChildren(b, why, receiptEl("s1"));
   }
 
   // Step 2
   $("#s2-say").textContent = `${name} pays a data seller per call from its wallet, and refills that wallet from the vault, up to ${fmtShort(max)} ADA a ${per(v.interval)}.`;
-  $("#s2-state").textContent =
-    st === "frozen"
+  $("#s2-state").textContent = S.liveError
+    ? "Cannot read the agent's log right now"
+    : st === "frozen"
       ? "Paused: all agents frozen"
       : st === "waiting" || p
         ? "Paused until you answer"
         : st === "held"
-          ? "Stopped by its budget, as designed"
+          ? (live?.doing ?? "Holding")
           : st === "idle"
             ? "Not running"
             : st === "closed"
               ? "Its vault is closed"
               : (live?.doing ?? "");
-  if (S.liveError) $("#s2-state").textContent = "Cannot read the agent's log right now";
   $("#s2-sub").textContent =
     st === "frozen"
       ? "Unfreeze in Emergency stop to resume."
@@ -737,7 +914,8 @@ function draw(): void {
           : "Nothing to press: it runs by itself.";
 
   // Step 3
-  $("#s3-say").textContent = `A refill over ${fmtShort(cosign)} ADA needs your signature. The agent spends nothing until you answer.`;
+  $("#s3-say").textContent = `A refill that takes more than ${fmtShort(cosign)} ADA from the vault, fee included, needs your signature. The agent spends nothing until you answer.`;
+  const stale = S.pendingError ? h("p", { class: "muted", style: "font-size:var(--t-xs)" }, "Cannot read the queue right now: this is the last reading.") : "";
   if (p) {
     const amt = toAda(BigInt(p.request.amount));
     const fee = toAda(BigInt(p.request.fee));
@@ -746,7 +924,7 @@ function draw(): void {
       "dl",
       { class: "req" },
       h("dt", {}, "Refill"),
-      h("dd", {}, `${fmtShort(amt)} ADA → ${p.request.vault}'s wallet`),
+      h("dd", {}, `${fmtShort(amt)} ADA → ${name}'s wallet`),
       h("dt", {}, "Fee"),
       h("dd", {}, `${fmt(fee)} ADA`),
       h("dt", {}, "Leaves the vault"),
@@ -754,22 +932,23 @@ function draw(): void {
       h("dt", {}, "Budget left"),
       h("dd", fits ? {} : { style: "color:var(--danger)" }, fig.left === null ? "–" : `${fmt(fig.left)} ADA${fits ? "" : " · too little"}`),
     );
-    $("#s3-body").replaceChildren(dl);
+    $("#s3-body").replaceChildren(dl, stale);
   } else if (j?.place !== "s3") {
-    const every = live ? "It asks every few rounds." : "";
-    $("#s3-body").replaceChildren(h("p", { class: "state" }, "Nothing to approve"), h("p", { class: "say", style: "color:var(--muted);font-size:var(--t-sm)" }, every));
+    $("#s3-body").replaceChildren(
+      h("p", { class: "state" }, S.pendingError ? "Cannot read the queue right now" : "Nothing to approve"),
+      h("p", { class: "say", style: "color:var(--muted);font-size:var(--t-sm)" }, S.pendingError ? "It will be read again in a few seconds." : live ? "It asks every few rounds." : ""),
+    );
   }
   if (j?.place === "s3") {
-    const t = jobStage(j);
-    $("#s3-act").replaceChildren(h("div", { style: "width:100%" }, h("div", { class: "jobline" }, "Signing on the server…"), trackEl(t.labels, t.i, true)));
+    $("#s3-act").replaceChildren(jobBox("Signing on the server…", j));
   } else if (p) {
     const ok = h("button", { class: "btn primary", type: "button", id: "btn-approve", "data-id": p.file }, "Approve and sign") as HTMLButtonElement;
     const no = h("button", { class: "btn quiet", type: "button", id: "btn-decline", "data-id": p.file }, "Decline") as HTMLButtonElement;
     ok.disabled = no.disabled = Boolean(j || off);
     if (off) ok.title = no.title = off;
-    $("#s3-act").replaceChildren(ok, no);
+    $("#s3-act").replaceChildren(ok, no, receiptEl("s3"));
   } else {
-    $("#s3-act").replaceChildren();
+    $("#s3-act").replaceChildren(receiptEl("s3"));
   }
   const cur = j?.place === "s1" ? 1 : p || j?.place === "s3" ? 3 : 2;
   ["#step1", "#step2", "#step3"].forEach((sel, i) => {
@@ -782,23 +961,24 @@ function draw(): void {
 
   // Hero
   $("#hero-av").textContent = initials(name);
-  $("#hero-name").replaceChildren(name, " ", h("span", { class: "muted", style: "font-weight:400" }, "· the live agent"));
+  $("#hero-name").replaceChildren(name, " ", h("span", { class: "muted", style: "font-weight:400" }, "· research agent"));
   pill($("#hero-pill"), st);
   const nowText =
     st === "idle" ? "Nothing: no agent loop runs on this server" : st === "closed" ? "Nothing: its vault is closed" : st === "frozen" ? "Paused: all agents are frozen" : (live?.doing ?? "");
   $("#now-what").textContent = nowText;
   const pay = live?.payment;
-  if (pay && st === "paying") {
+  if (pay && (st === "paying" || st === "refilling" || (pay.stage >= 4 && st === "between"))) {
+    // Stages passed between two polls are still drawn, one step at a time.
+    const shownAt = smooth(`pay-${pay.reached[0]}`, pay.stage);
     $("#now-track").replaceChildren(
-      trackEl(["Built", "Signed", "Sent", "On chain"], pay.stage, pay.stage < 4),
-      ...(pay.hash ? [h("div", { class: "mono muted", style: "margin-top:4px" }, `${shortHash(pay.hash)} · ${pay.stage >= 4 ? "on chain" : pay.stage === 2 ? "waiting for the chain" : "signed by the agent"}`)] : []),
+      trackEl(TX_STAGES, shownAt, shownAt < 4),
+      ...(pay.hash ? [h("div", { class: "mono muted", style: "margin-top:4px" }, `${shortHash(pay.hash)} · ${shownAt >= 4 ? "on chain" : shownAt >= 2 ? "waiting for the chain" : "signed by the agent"}`)] : []),
     );
-  } else if (pay && pay.stage >= 4 && st === "between") {
-    $("#now-track").replaceChildren(trackEl(["Built", "Signed", "Sent", "On chain"], 4, false));
   } else {
     $("#now-track").replaceChildren();
   }
-  $("#now-last").textContent = live?.last ? `Last: ${live.last.text} · ${hhmm(live.last.at)}` : "";
+  const last = lastAction(d, v.name, live);
+  $("#now-last").textContent = last ? `Last: ${last.text} · ${hhmm(last.at)}` : "";
   $("#l-vault").textContent = `${name}'s vault`;
   $("#l-wallet").textContent = `${name}'s wallet`;
   $("#gate").replaceChildren(`${fmtShort(max)} ADA a ${per(v.interval)}`, h("br"), h("span", { style: "color:var(--warn)" }, `over ${fmtShort(cosign)} asks you`));
@@ -807,20 +987,22 @@ function draw(): void {
   tween("#b-left", fig.left === null ? null : Math.max(0, fig.left));
 
   const period1 = periodEnd(now, v.interval);
+  const since = counterStart(d, v, now);
   const period0 = period1 - v.interval;
-  const paid = (live?.payments ?? []).filter((x) => x.at >= period0);
-  const paidAda = paid.reduce((a, x) => a + x.amount, 0);
-  $("#v-calls").textContent = String(paid.length);
+  const paid = live ? live.payments.filter((x) => x.at >= period0) : null;
+  const paidAda = (paid ?? []).reduce((a, x) => a + x.amount, 0);
+  $("#v-calls").textContent = paid === null ? "–" : String(paid.length);
   $("#l-calls").textContent = `${thisPer(v.interval)}, paid per call`;
   $("#v-fee").replaceChildren(S.feeFloor === null ? "–" : `${S.feeRate}%, at least ${fmt(S.feeFloor)} `, h("small", {}, "ADA"));
 
-  // Budget bar: one segment per spend from the vault this period, newest glowing as it lands.
-  const spends = (S.history?.spends ?? []).filter((sp) => sp.time !== undefined && sp.time >= period0 && sp.outflow !== undefined);
+  // Budget bar: one segment per spend from the vault since this budget count began, newest glowing as it lands.
+  const spends = (S.history?.spends ?? []).filter((sp) => sp.time !== undefined && sp.time >= since && sp.outflow !== undefined);
   const segs = spends.map((sp) => ({ v: toAda(sp.outflow!), key: sp.txHash }));
   const fromHistory = segs.reduce((a, s) => a + s.v, 0);
   // Spends the history has not read yet still count: the chain's own figure is the total.
-  if (fig.used !== null && fig.used - fromHistory > 0.005) segs.push({ v: fig.used - fromHistory, key: `rest-${period0}` });
+  if (fig.used !== null && fig.used - fromHistory > 0.005) segs.push({ v: fig.used - fromHistory, key: `rest-${since}` });
   const fees = spends.reduce((a, sp) => a + toAda(sp.fee), 0);
+  const feesText = !S.history ? "" : `${S.history.complete ? "" : "at least "}${fmt(fees)} ADA`;
   const bar = $("#bar");
   const keep = new Set(segs.map((s) => s.key));
   for (const el of [...bar.children] as HTMLElement[]) if (!keep.has(el.dataset.key ?? "")) el.remove();
@@ -839,29 +1021,33 @@ function draw(): void {
   bar.classList.toggle("held", st === "held");
   $("#b-title").textContent = `Budget ${thisPer(v.interval)}`;
   $("#b-of").textContent = `ADA left of ${fmtShort(max)}`;
-  $("#b-used").textContent = fig.used === null ? "" : `${fmt(fig.used)} ADA taken from the vault ${thisPer(v.interval)} (refills and their fees)`;
+  $("#b-used").textContent =
+    fig.used === null ? "Reading the budget…" : `${fmt(fig.used)} ADA taken from the vault ${since > period0 ? `since its limits changed at ${hhmm(since)}` : thisPer(v.interval)} (refills and their fees)`;
   $("#b-reset").textContent = `Resets at ${hhmm(period1)}, in ${Math.ceil((period1 - now) / 60000)} min`;
   $("#p-title").textContent = `Paid to the seller ${thisPer(v.interval)}`;
-  $("#p-paid").textContent = `${fmtShort(paidAda)} ADA`;
-  ticks(Math.round(max), paid.length);
-  $("#f-cosign").textContent = `${fmtShort(cosign)} ADA per refill`;
+  $("#p-paid").textContent = paid === null ? "–" : `${fmtShort(paidAda)} ADA`;
+  ticks(Math.round(max), paid?.length ?? 0);
+  $("#f-cosign").textContent = `${fmtShort(cosign)} ADA per refill, fee included`;
   $("#f-expiry").textContent = new Date(v.expiresAt).toUTCString().slice(5, 16);
   $("#f-loss").textContent = fig.left === null ? "–" : `${fmt(Math.max(0, fig.left))} ADA more + its wallet`;
-  $("#v-fees").textContent = S.history ? `· ${fmt(fees)} ADA ${thisPer(v.interval)}` : "";
+  $("#v-fees").textContent = feesText ? `· ${feesText} ${thisPer(v.interval)}` : "";
 
   drawRoster(d, st, live);
-  drawStop();
+  drawStop(Boolean(p));
   drawFeed(d, live);
-  drawMore(d, v, fees);
+  drawMore(d, v, feesText, Boolean(p));
 }
 
 const initials = (name: string) => (/(\d+)$/.exec(name) ? `A${/(\d+)$/.exec(name)![1]}` : name.slice(0, 2).toUpperCase());
 
-function ticks(n: number, on: number): void {
+/** One block per confirmed call: a row per budget's worth, more rows as calls pass it. */
+function ticks(perRow: number, on: number): void {
   const box = $("#ticks");
-  const count = Math.max(1, Math.min(60, n));
-  box.style.gridTemplateColumns = `repeat(${count}, minmax(0,1fr))`;
-  if (box.children.length !== count) box.replaceChildren(...Array.from({ length: count }, () => h("i")));
+  const cols = Math.max(10, Math.min(30, perRow));
+  const count = Math.max(cols, Math.ceil(on / cols) * cols);
+  box.style.gridTemplateColumns = `repeat(${cols}, minmax(0,1fr))`;
+  while (box.children.length < count) box.append(h("i"));
+  while (box.children.length > count) box.lastElementChild!.remove();
   [...box.children].forEach((t, i) => {
     const lit = i < on;
     if (lit && !t.classList.contains("on") && popBlock) t.classList.add("pop");
@@ -870,10 +1056,36 @@ function ticks(n: number, on: number): void {
   popBlock = false;
 }
 
-/** The record's latest owner transaction about a vault, as a sentence. */
-function lastRecorded(d: DeploymentRecord, name: string): { text: string; at: number } | null {
-  const tx = [...d.txs].reverse().find((t) => t.label.startsWith(`vault ${name} `));
-  return tx ? { text: tx.label.slice(`vault ${name} `.length), at: Date.parse(tx.at) } : null;
+/** A record label about a vault, as the roster says it; null for one it does not show. */
+function labelText(label: string, name: string): string | null {
+  const n = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  let m: RegExpExecArray | null;
+  if (new RegExp(`^vault ${n} limits changed$`).test(label)) return "you changed its limits";
+  if ((m = new RegExp(`^vault ${n} deposit of (\\d+) ADA$`).exec(label))) return `you added ${m[1]} test ADA`;
+  if (new RegExp(`^vault ${n} closed by the owner$`).test(label)) return "you closed its vault and took the funds back";
+  if (new RegExp(`^vault ${n} created$`).test(label)) return "you created its vault";
+  if ((m = new RegExp(`^agent ${n} refill (\\S+) ADA$`).exec(label))) return `refilled its wallet with ${m[1]} ADA`;
+  if ((m = new RegExp(`^drip of (\\S+) ADA into ${n} until`).exec(label))) return `a ${m[1]} ADA drip began feeding its vault`;
+  if (new RegExp(`^drip forwarder for ${n} registered`).test(label)) return "its drip forwarder was set up";
+  if (new RegExp(`^fleet adds agent ${n} \\(apply\\)$`).test(label)) return "you added its key to the fleet";
+  return null;
+}
+
+/** The newest thing an agent did or had done to it: its own log, or the record. */
+function lastAction(d: DeploymentRecord, name: string, live: LiveStatus | null): { text: string; at: number } | null {
+  let best: { text: string; at: number } | null = live?.vault === name && live.last ? live.last : null;
+  for (const t of d.txs) {
+    const text = labelText(t.label, name);
+    const at = Date.parse(t.at);
+    if (text && (!best || at > best.at)) best = { text, at };
+  }
+  return best;
+}
+
+function roleOf(v: VaultDeployment, isHero: boolean, closed: boolean): string {
+  if (closed) return "Retired agent";
+  if (isHero) return "Research agent · runs on this server, shown at left";
+  return `${v.interval === 86_400_000 ? "Daily" : v.interval === 3_600_000 ? "Hourly" : "Periodic"}-budget agent · no loop running`;
 }
 
 function drawRoster(d: DeploymentRecord, heroSt: string, live: LiveStatus | null): void {
@@ -882,7 +1094,8 @@ function drawRoster(d: DeploymentRecord, heroSt: string, live: LiveStatus | null
   const rows = ordered.map((v) => {
     const isHero = v.name === S.hero?.name;
     const chain = S.vaults.get(v.name);
-    const st = isHero ? heroSt : chain?.open === false ? "closed" : S.frozen ? "frozen" : "idle";
+    const closed = chain?.open === false;
+    const st = isHero ? heroSt : closed ? "closed" : S.frozen ? "frozen" : "idle";
     const pillEl = h("span", {});
     pill(pillEl, st, true);
     const nowLine = isHero
@@ -892,18 +1105,14 @@ function drawRoster(d: DeploymentRecord, heroSt: string, live: LiveStatus | null
         : st === "frozen"
           ? "nothing; all agents are frozen"
           : "nothing; it acts only when started";
-    const last = isHero && live?.last ? live.last : lastRecorded(d, v.name);
+    const last = lastAction(d, v.name, isHero ? live : null);
     const max = toAda(v.maxSpend);
     const li = h(
       "li",
       isHero ? { class: "sel" } : {},
       h("div", { class: `av${isHero ? "" : " grey"}`, "aria-hidden": "true" }, initials(v.name)),
       h("div", { class: "nm" }, h("b", {}, v.name), pillEl),
-      h(
-        "div",
-        { class: "role" },
-        `${fmtShort(max)} ADA a ${per(v.interval)}, approval above ${fmtShort(toAda(v.cosignAbove))} ADA · ${isHero ? "runs on this server, shown at left" : "no loop running"}`,
-      ),
+      h("div", { class: "role" }, roleOf(v, isHero, closed)),
       h("div", { class: "line" }, h("span", {}, "Now:"), " ", nowLine),
       h("div", { class: "line" }, h("span", {}, "Last:"), " ", last ? `${last.text} · ${hhmm(last.at)}` : "nothing recorded"),
     );
@@ -912,15 +1121,16 @@ function drawRoster(d: DeploymentRecord, heroSt: string, live: LiveStatus | null
         h("div", { class: "mini" }, h("i", { style: `width:${Math.min(100, (chain.used / max) * 100)}%` })),
         h("div", { class: "minil" }, `${fmt(chain.used)} of ${fmtShort(max)} ADA ${thisPer(v.interval)} · ${fmt(chain.balance)} ADA in its vault`),
       );
+    } else if (!chain) {
+      li.append(h("div", { class: "minil" }, "Reading its vault…"));
     }
     return li;
   });
   $("#roster").replaceChildren(...rows);
-  const running = live?.running ? 1 : 0;
-  $("#roster-count").textContent = `${d.vaults.length} agents · ${running} running`;
+  $("#roster-count").textContent = `${d.vaults.length} agents · ${live?.running ? 1 : 0} running`;
 }
 
-function drawStop(): void {
+function drawStop(waiting: boolean): void {
   const j = S.job;
   const frozen = Boolean(S.frozen);
   $("#stopbox").classList.toggle("frozen", frozen);
@@ -930,11 +1140,11 @@ function drawStop(): void {
       : frozen
         ? "All agents are frozen. None can take money from its vault. Money already in their wallets stays spendable."
         : "If something looks wrong, stop every agent taking money from its vault. Money already in an agent's wallet stays spendable.";
+  $("#dlg-waiting").hidden = !waiting;
   if (j?.place === "stop") {
-    const t = jobStage(j);
-    $("#stop-job").replaceChildren(h("div", { class: "jobline" }, j.kind === "freeze" ? "Freezing all agents…" : "Unfreezing all agents…"), trackEl(t.labels, t.i, true));
+    $("#stop-job").replaceChildren(jobBox(j.kind === "freeze" ? "Freezing all agents…" : "Unfreezing all agents…", j));
   } else {
-    $("#stop-job").replaceChildren();
+    $("#stop-job").replaceChildren(receiptEl("stop"));
   }
   const fb = $<HTMLButtonElement>("#btn-freeze");
   fb.textContent = frozen ? "Unfreeze all agents" : "Freeze all agents";
@@ -956,10 +1166,10 @@ const FEED_ICON: Record<string, [string, string]> = {
 
 /** The owner's recorded transactions, as events beside the agent's. */
 function ownerEvents(d: DeploymentRecord): LiveEvent[] {
-  return d.txs.slice(-30).flatMap((t): (LiveEvent & { kind: LiveEvent["kind"] })[] => {
+  return d.txs.slice(-30).flatMap((t): LiveEvent[] => {
     const at = Date.parse(t.at);
     let m: RegExpExecArray | null;
-    if ((m = /^owner co-signed refill /.exec(t.label))) return [{ at, kind: "info", text: "You approved a refill. It moved into the agent's wallet, with its fee to the protocol.", hash: t.txHash }];
+    if (/^owner co-signed refill /.test(t.label)) return [{ at, kind: "info", text: "You approved a refill. It moved into the agent's wallet, with its fee to the protocol.", hash: t.txHash }];
     if ((m = /^vault (\S+) deposit of (\d+) ADA$/.exec(t.label))) return [{ at, kind: "info", text: `You added ${m[2]} test ADA to ${m[1]}'s vault.`, hash: t.txHash }];
     if ((m = /^fleet (frozen|unfrozen) \(apply\)$/.exec(t.label)))
       return [{ at, kind: "stop", text: m[1] === "frozen" ? "You froze all agents. No agent can take money from its vault." : "You unfroze all agents. They go back to work on their next round.", hash: t.txHash }];
@@ -970,7 +1180,8 @@ function ownerEvents(d: DeploymentRecord): LiveEvent[] {
 
 let feedKeys = "";
 function drawFeed(d: DeploymentRecord, live: LiveStatus | null): void {
-  const events = [...(live?.events ?? []), ...ownerEvents(d).map((e) => ({ ...e, owner: true }))].sort((a, b) => b.at - a.at).slice(0, 10);
+  const declined = S.declined.map((x): LiveEvent & { owner: true } => ({ at: x.at, kind: "ask", text: `You declined ${x.vault}'s refill request. Nothing was signed or sent.`, owner: true }));
+  const events = [...(live?.events ?? []), ...ownerEvents(d).map((e) => ({ ...e, owner: true })), ...declined].sort((a, b) => b.at - a.at).slice(0, 10);
   const keys = events.map((e) => `${e.at}${e.hash ?? e.text}`).join("|");
   if (keys === feedKeys) return;
   const old = new Set(feedKeys.split("|"));
@@ -979,7 +1190,7 @@ function drawFeed(d: DeploymentRecord, live: LiveStatus | null): void {
   $("#feed").replaceChildren(
     ...events.map((e) => {
       const [icon, cls] = "owner" in e ? FEED_ICON.owner! : (FEED_ICON[e.kind] ?? FEED_ICON.info!);
-      const li = h(
+      return h(
         "li",
         !firstDraw && !old.has(`${e.at}${e.hash ?? e.text}`) ? { class: "enter" } : {},
         h("time", {}, hhmm(e.at)),
@@ -987,21 +1198,21 @@ function drawFeed(d: DeploymentRecord, live: LiveStatus | null): void {
         h("span", {}, e.text),
         e.hash ? h("a", { class: "tx mono", href: explorer(e.hash), target: "_blank", rel: "noreferrer", title: "Opens the transaction on a preprod explorer" }, `${shortHash(e.hash)} ↗`) : h("span"),
       );
-      return li;
     }),
   );
-  if (events.length === 0) $("#feed").replaceChildren(h("li", {}, h("span"), h("span"), h("span", { class: "muted" }, "Nothing yet.")));
+  if (events.length === 0) $("#feed").replaceChildren(h("li", {}, h("span"), h("span"), h("span", { class: "muted" }, S.liveError ? "Cannot read the agent's log right now." : "Nothing yet.")));
 }
 
 let moreDrawn = "";
-function drawMore(d: DeploymentRecord, v: VaultDeployment, fees: number): void {
+function drawMore(d: DeploymentRecord, v: VaultDeployment, feesText: string, waiting: boolean): void {
   $("#m-fees").replaceChildren(
     h("span", {}, `${v.name}, ${thisPer(v.interval)}`),
-    h("b", {}, S.history ? `${fmt(fees)} ADA` : "reading…"),
+    h("b", {}, feesText || "reading…"),
     h("span", {}, "Fee rule"),
     h("b", {}, S.feeFloor === null ? "reading…" : `${S.feeRate}%, at least ${fmt(S.feeFloor)} ADA`),
   );
-  const key = `${v.name}:${v.maxSpend}:${v.cosignAbove}:${S.history?.spends.length ?? -1}:${ownerOff()}:${S.job?.place ?? ""}:${S.job?.state ?? ""}`;
+  const off = ownerOff();
+  const key = `${v.name}:${v.maxSpend}:${v.cosignAbove}:${S.history?.spends.length ?? -1}:${off}:${waiting}:${S.job?.place ?? ""}:${S.job?.state ?? ""}:${(S.job?.log ?? []).length}:${S.receipts.limits?.at ?? 0}`;
   if (key === moreDrawn) return;
   moreDrawn = key;
   // Limits
@@ -1009,19 +1220,17 @@ function drawMore(d: DeploymentRecord, v: VaultDeployment, fees: number): void {
   const field = (label: string, name: string, value: bigint) =>
     h("label", { class: "field" }, `${label} `, h("input", { name, type: "number", min: "0", step: "any", value: String(toAda(value)), required: "" }), " ADA");
   const submit = h("button", { class: "btn", type: "submit" }, "Sign the change on the server") as HTMLButtonElement;
-  submit.disabled = Boolean(S.job || ownerOff());
+  submit.disabled = Boolean(S.job || off || waiting);
   const form = h(
     "form",
     { class: "limits" },
     h("p", {}, `Budget ${fmtShort(toAda(v.maxSpend))} ADA a ${per(v.interval)}, approval above ${fmtShort(toAda(v.cosignAbove))} ADA. A change is signed on the server and starts a fresh budget count.`),
+    ...(waiting ? [h("p", {}, "Answer the waiting refill request first: a change now would void it.")] : []),
     field(`Budget per ${per(v.interval)}`, "budget", v.maxSpend),
     field("Approval above", "cosign", v.cosignAbove),
     h("p", { style: "margin-top:8px" }, submit),
+    S.job?.place === "limits" ? jobBox("Changing the limits…", S.job) : receiptEl("limits"),
   ) as HTMLFormElement;
-  if (S.job?.place === "limits") {
-    const t = jobStage(S.job);
-    form.append(h("div", { class: "jobline" }, "Changing the limits…"), trackEl(t.labels, t.i, true));
-  }
   form.addEventListener("submit", (e) => {
     e.preventDefault();
     const data = new FormData(form);
@@ -1043,6 +1252,41 @@ function drawMore(d: DeploymentRecord, v: VaultDeployment, fees: number): void {
       h("p", { style: "margin-top:8px" }, b),
       history.complete ? "" : h("p", {}, `Not checked as complete: ${history.gaps.join("; ")}.`),
     );
+  }
+  void d;
+}
+
+/** The vesting drips, read only when their panel opens: no reads for a folded panel. */
+let dripRead = false;
+async function readDrips(): Promise<void> {
+  const d = S.d;
+  if (!d || dripRead) return;
+  dripRead = true;
+  const box = $("#m-drip");
+  box.replaceChildren("Reading the vesting locks…");
+  try {
+    const vesting = await vestingUtxos(input, network === "mainnet" ? 1 : 0);
+    const now = Date.now();
+    const rows: HTMLElement[] = [];
+    for (const v of d.vaults.filter((x) => x.budget.policyId === "" && S.vaults.get(x.name)?.open !== false)) {
+      const locks = await new Drip(input, new Vault(input, v, contextOf(d))).locks(vesting);
+      if (locks.length === 0) continue;
+      const s = dripSummary(locks, now);
+      rows.push(
+        h(
+          "p",
+          {},
+          `Into ${v.name}: ${s.locks} active lock${s.locks === 1 ? "" : "s"} holding ${fmt(toAda(s.locked))} ADA. ${fmt(toAda(s.ready))} ADA has vested and can move now; ${fmt(toAda(s.waiting))} ADA vests until ${new Date(s.lastEnd).toUTCString().slice(5, 22)} UTC.`,
+        ),
+      );
+    }
+    box.replaceChildren(
+      ...(rows.length ? rows : [h("p", {}, "No vesting drip feeds a vault right now.")]),
+      h("p", { style: "margin-top:8px" }, "Moving what has vested is a transaction anyone can send, paying only the network fee; this demo page does not send it."),
+    );
+  } catch (err) {
+    dripRead = false;
+    box.replaceChildren(`The vesting locks could not be read: ${failureText(err)}. Close and open this panel to try again.`);
   }
 }
 
@@ -1114,17 +1358,26 @@ function wire(): void {
     } else if (t.id === "dlg-cancel") $<HTMLDialogElement>("#dlg-freeze").close();
   });
   $("#m-log-d").addEventListener("toggle", () => void readRawLog());
+  $("#m-drip-d").addEventListener("toggle", () => {
+    if ($<HTMLDetailsElement>("#m-drip-d").open) void readDrips();
+  });
 }
 
 /** Decline: the server removes the request; nothing is signed or sent. */
 async function decline(id: string): Promise<void> {
   if (S.job || ownerOff()) return;
+  const vault = S.pending.find((p) => p.file === id)?.request.vault ?? S.hero?.name ?? "the agent";
   try {
     const res = await fetch(`/api/owner/decline/${id}`, { method: "POST" });
-    const body = await res.json().catch(() => ({}));
-    S.note = res.ok ? "" : `Not declined: ${body.error ?? `status ${res.status}`}.`;
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    if (res.ok) {
+      S.receipts.s3 = { ok: true, text: "Declined: nothing was signed or sent", at: Date.now() };
+      S.declined.push({ vault, at: Date.now() });
+    } else {
+      S.receipts.s3 = { ok: false, text: `Not declined: ${body.error ?? `status ${res.status}`}.`, at: Date.now() };
+    }
   } catch {
-    S.note = "Not declined: the server did not answer. The request may still be waiting.";
+    S.receipts.s3 = { ok: false, text: "Not declined: the server did not answer. The request may still be waiting.", at: Date.now() };
   }
   await readLive();
 }
@@ -1134,16 +1387,21 @@ async function start(): Promise<void> {
   wire();
   drawWalletCheck();
   await readDeployment();
+  // The cheap feeds and the clock start at once; the paced chain reads follow
+  // and never hold them up.
   await readLive();
-  await readChain();
-  scheduleHistory(0);
   setInterval(() => void readLive(), 5_000);
-  setInterval(() => {
-    if (!S.job) void readDeployment().then(readChain);
-  }, 90_000);
-  setInterval(() => scheduleHistory(0), 5 * 60_000);
   setInterval(clock, 1_000);
   clock();
+  refreshChain();
+  scheduleHistory(0);
+  setInterval(() => {
+    if (!S.job) refreshChain();
+  }, 90_000);
+  setInterval(() => scheduleHistory(0), 5 * 60_000);
+  // A press this browser sent before a reload is followed again, never resent.
+  const pressed = remembered();
+  if (pressed) void recoverRequest(pressed);
 }
 
 start().catch((err) => {
