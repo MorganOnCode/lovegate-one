@@ -56,3 +56,23 @@ export async function refillSeen(
     return null;
   }
 }
+
+/** The chain tip's slot: the clock a transaction's validity end is in. */
+export async function chainSlot(provider: Pick<ChainProvider, "get">): Promise<number> {
+  const slot =
+    provider instanceof KoiosProvider
+      ? Number(((await provider.get("tip")) as { abs_slot?: unknown }[])?.[0]?.abs_slot)
+      : Number(((await provider.get("blocks/latest")) as { slot?: unknown })?.slot);
+  if (!Number.isSafeInteger(slot)) throw new Error("the chain tip's slot could not be read");
+  return slot;
+}
+
+/** Whether a payment is on chain: its own lookup answers with its hash. Anything else is not yet known. */
+export async function paymentSeen(provider: Pick<ChainProvider, "get" | "fetchTxInfo">, txHash: string): Promise<boolean> {
+  try {
+    const tx = provider instanceof KoiosProvider ? await provider.fetchTxInfo(txHash) : await provider.get(`txs/${txHash}`);
+    return (tx as { hash?: unknown } | undefined)?.hash === txHash;
+  } catch {
+    return false;
+  }
+}

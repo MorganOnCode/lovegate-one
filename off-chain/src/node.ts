@@ -211,7 +211,7 @@ export function loadDeployment(name: string): DeploymentRecord | null {
  * previous file intact rather than a truncated one. The agent key file is the
  * only copy of funded floats' keys.
  */
-function replaceFile(path: string, content: string, mode = 0o600): void {
+export function replaceFile(path: string, content: string, mode = 0o600): void {
   const tmp = `${path}.${process.pid}.tmp`;
   const fd = openSync(tmp, "w", mode);
   try {

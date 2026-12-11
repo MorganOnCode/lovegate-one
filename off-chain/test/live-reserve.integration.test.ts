@@ -17,7 +17,7 @@ import { describe, expect, it } from "vitest";
 
 import { AgentClient, cosignAndSubmit, type PendingCosign } from "../src/agent.js";
 import { hasBundledBlueprint } from "../src/blueprint.js";
-import { checkedCallPayment, refillSeen } from "../src/demo/live-call.js";
+import { chainSlot, checkedCallPayment, refillSeen } from "../src/demo/live-call.js";
 import { absentOrUnknown, ADA as LIVE_ADA, FLOAT_FEE_RESERVE, RefillHold, reserveRefill, roundStep } from "../src/demo/live-round.js";
 import {
   ADA_BUDGET,
@@ -190,7 +190,7 @@ const lovelaceAt = async (provider: YaciProvider, address: string) =>
         },
       });
       // The live agent's wiring: its vault submits through the hold's watched provider.
-      const hold = new RefillHold(20_000 + 60_000, () => chainTime(provider));
+      const hold = new RefillHold(() => chainSlot(provider));
       const watched = new AgentClient(new Vault({ ...input, provider: hold.watch(lossy) }, deployment, ctx), agent.wallet);
       const vaultBefore = (await vault.read())!.lovelace;
       const quote = await watched.refillCost(5n * ADA);
@@ -202,6 +202,8 @@ const lovelaceAt = async (provider: YaciProvider, address: string) =>
       if (first.state !== "spent" || first.value.status !== "unknown") throw new Error(`expected an unknown outcome, got ${JSON.stringify(first)}`);
       const sent = first.value as { status: "unknown"; txHash: string };
       expect(hold.open?.txHash).toBe(sent.txHash);
+      // Held until the signed validity end, a slot after the chain's tip.
+      expect(hold.open!.until).toBeGreaterThan(await chainSlot(provider));
       // Round 2: the lookup cannot be read, which proves nothing; the gate
       // keeps the would-be refill from being built or sent.
       const unreadable = async () => absentOrUnknown(JSON.stringify({ code: "ECONNRESET", message: "socket hang up" }));

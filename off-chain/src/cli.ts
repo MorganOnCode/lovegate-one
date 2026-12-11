@@ -504,7 +504,8 @@ const commands: Record<string, (c: Ctx, args: string[]) => Promise<void>> = {
     // The queue entry is the agent's sign that the refill still waits; it goes
     // only once the refill is readable where the agent's next spend reads.
     await waitForRefill(c.provider, hash, vault);
-    rmSync(path);
+    // The live agent removes a request it sees landed after its expiry.
+    rmSync(path, { force: true });
     logTx(d, `owner co-signed refill ${p.id}`, hash);
   },
 

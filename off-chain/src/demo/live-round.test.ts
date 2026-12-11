@@ -1,10 +1,10 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { absentOrUnknown, keepsReserve, RefillHold, reserveRefill, roundStep, signCallKeepingReserve } from "./live-round.js";
+import { absentOrUnknown, journalLine, keepsReserve, RefillHold, reserveRefill, roundStep, signCallKeepingReserve } from "./live-round.js";
 
 // The live demo's float drained while the owner left 9 ADA refill requests
 // unanswered: each expired, the agent kept paying 1 ADA calls, and at
@@ -174,27 +174,30 @@ describe("the refill asked for near the reserve", () => {
 describe("a refill sent but not seen landing", () => {
   // No second refill for the same need while the first may still land
   // (review findings retain-unresolved-refill-across-rounds,
-  // reconcile-refill-before-reading-spend-state and use-refill-ledger-validity).
+  // reconcile-refill-before-reading-spend-state, use-refill-ledger-validity,
+  // check-absence-after-expiry and persist-hold-before-dispatch).
   const H = "72f95fe34336b7bcecb53daad2515266aa44c6c258abec795e84008f2621a0ab";
-  const sentAt = Date.parse("2026-12-11T10:14:00Z");
-  const validity = 11 * 60_000;
+  // A preprod slot near this demo's runs, and the signed validity end of a
+  // refill built then: SPEND_TTL_MS (10 minutes) of one-second slots later.
+  const sentSlot = 113_064_840;
+  const until = sentSlot + 600;
   // What Mesh throws (parseHttpError's JSON text) for a lookup the provider
   // answered 404, for one it could not answer, and for a 502 from a gateway.
   const notFound = JSON.stringify({ data: { status_code: 404, error: "Not Found" }, headers: {}, status: 404 });
   const unreachable = JSON.stringify({ code: "ECONNRESET", message: "socket hang up" });
   const badGateway = JSON.stringify({ data: "<html>502 Bad Gateway</html>", headers: {}, status: 502 });
-  // The chain's clock, which the hold reads at the submit and at every check.
-  const chain = { now: sentAt };
-  const newHold = (file?: string) => new RefillHold(validity, async () => chain.now, file);
+  // The chain tip's slot, which the hold reads before every lookup.
+  const chain = { slot: sentSlot };
+  const newHold = (file?: string) => new RefillHold(async () => chain.slot, file);
   // A refill whose bytes went to the submitter (as the watched provider
-  // reports them) and whose answer was then lost.
+  // reports them, with its signed validity end) and whose answer was then lost.
   const lostAfterSend = (hold: RefillHold, err: string) => async () => {
-    hold.dispatching(H, chain.now);
+    hold.dispatching(H, until);
     throw err;
   };
 
   it("holds a refill whose submit answer was lost, and the next round's gate spends nothing while it cannot be read", async () => {
-    chain.now = sentAt;
+    chain.slot = sentSlot;
     const hold = newHold();
     const spends: string[] = [];
     const round = (seen: () => Promise<boolean | null>) =>
@@ -204,32 +207,38 @@ describe("a refill sent but not seen landing", () => {
       });
     // Round 1: nothing held; the connection drops after the bytes left, so it is held by its hash.
     expect(await round(async () => null)).toEqual({ state: "spent", value: { status: "unknown", txHash: H } });
-    // Round 2, after its validity on the chain's clock: the lookup fails, which proves nothing, so no spend.
-    chain.now = sentAt + validity + 1;
+    // Round 2, past its validity end: the lookup fails, which proves nothing, so no spend.
+    chain.slot = until + 1;
     expect(await round(async () => absentOrUnknown(unreachable))).toEqual({ state: "pending", txHash: H });
     expect(spends).toEqual(["refill"]);
   });
 
   it("holds an acknowledged refill until the chain shows it", async () => {
-    chain.now = sentAt;
+    chain.slot = sentSlot;
     const hold = newHold();
     await hold.send(async () => {
-      hold.dispatching(H, chain.now);
+      hold.dispatching(H, until);
       return { status: "submitted", txHash: H };
     });
-    chain.now = sentAt + 1;
     expect(await hold.check(async () => absentOrUnknown(notFound))).toEqual({ state: "pending", txHash: H });
     expect(await hold.check(async () => true)).toEqual({ state: "landed", txHash: H });
     expect(await hold.check(async () => true)).toEqual({ state: "none" });
   });
 
-  it("releases a refill the chain shows absent only after its validity ended on the chain's clock", async () => {
-    chain.now = sentAt;
+  it("releases a refill as absent only for a 404 read after the tip passed its validity end", async () => {
+    chain.slot = sentSlot;
     const hold = newHold();
     expect(await hold.send(lostAfterSend(hold, badGateway))).toEqual({ status: "unknown", txHash: H });
-    chain.now = sentAt + validity - 1;
+    chain.slot = until;
     expect(await hold.check(async () => absentOrUnknown(notFound))).toEqual({ state: "pending", txHash: H });
-    chain.now = sentAt + validity + 1;
+    // The tip passes the validity end only while the lookup is under way:
+    // that 404 was not read after the expiry, so it proves nothing yet.
+    expect(
+      await hold.check(async () => {
+        chain.slot = until + 1;
+        return absentOrUnknown(notFound);
+      }),
+    ).toEqual({ state: "pending", txHash: H });
     expect(await hold.check(async () => absentOrUnknown(notFound))).toEqual({ state: "lapsed", txHash: H });
   });
 
@@ -239,16 +248,43 @@ describe("a refill sent but not seen landing", () => {
     expect(hold.open).toBeUndefined();
     await expect(hold.send(() => Promise.reject(new Error("1508429 lovelace are missing")))).rejects.toThrow(/missing/);
     expect(hold.open).toBeUndefined();
+    // A refill without a validity end is refused before it is sent.
+    await expect(hold.send(async () => hold.dispatching(H, Number.NaN))).rejects.toThrow(/validity end/);
+    expect(hold.open).toBeUndefined();
   });
 
   it("keeps a held refill across a restart through its file, and forgets it once it lands", async () => {
-    chain.now = sentAt;
+    chain.slot = sentSlot;
     const file = join(mkdtempSync(join(tmpdir(), "live-hold-")), "held.json");
     const first = newHold(file);
     await first.send(lostAfterSend(first, unreachable));
     const restarted = newHold(file);
-    expect(restarted.open).toEqual({ txHash: H, until: sentAt + validity });
+    expect(restarted.open).toEqual({ txHash: H, until });
     expect(await restarted.check(async () => true)).toEqual({ state: "landed", txHash: H });
     expect(newHold(file).open).toBeUndefined();
+  });
+
+  it("refuses to start from a hold file it cannot read", () => {
+    const dir = mkdtempSync(join(tmpdir(), "live-hold-"));
+    const cut = join(dir, "cut.json");
+    writeFileSync(cut, `{"txHash":"${H}","un`);
+    expect(() => newHold(cut)).toThrow(/cannot be read/);
+    const noEnd = join(dir, "no-end.json");
+    writeFileSync(noEnd, JSON.stringify({ txHash: H, until: null }));
+    expect(() => newHold(noEnd)).toThrow(/cannot be read/);
+  });
+});
+
+describe("what the service journal gets for an error", () => {
+  // Review finding keep-dispatch-read-errors-out-of-journal: a provider's
+  // response body and headers never reach the journal.
+  const marker = "DIAGMARKER-5b1c";
+  it("keeps the stage, code and status and drops the provider's text", () => {
+    const meshError = JSON.stringify({ data: { message: marker }, headers: { "x-trace": marker }, status: 503 });
+    const line = journalLine("refill follow-up", meshError);
+    expect(line).toBe("refill follow-up, status 503");
+    const thrown = Object.assign(new Error(`upstream said ${marker}`), { code: "ECONNRESET" });
+    expect(journalLine("round failed", thrown)).toBe("round failed, Error, code ECONNRESET");
+    expect(journalLine("round failed", { code: `x ${marker}`, status: marker })).toBe("round failed");
   });
 });

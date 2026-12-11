@@ -400,21 +400,25 @@ relayed for this network:
   or 6 ADA when that is more, cut to what the budget left pays with its
   protocol fee; when not even 6 ADA fits, it asks for none and says so. A
   refill it sends is logged with its hash before it waits for it to land. A
-  refill is held by its hash from the moment its bytes go to the submitter,
-  so one whose answer is lost, times out or fails after sending is never sent
-  again: each round first looks it up, and the agent spends nothing until the
-  chain shows the transaction and both the float's and the vault's addresses
-  list it, or until the provider answers 404 for that transaction after its
-  validity has ended by the chain's own clock. Any other answer keeps it held
-  (on Koios a refill is never shown absent), and the round reads the vault
-  and float only after that. The hold is kept in
-  `live-agent-held-<name>.json` beside the log, so a restart keeps it. An
-  owner co-sign from the CLI or the console removes its queue entry only once
-  the refill is readable at both addresses. To lend the float to another
-  task, create `live-agent-pause-<name>` in the agent's folder: from the next
-  round with nothing of its own held or waiting for the owner, the agent logs
-  that it is paused and spends nothing until the file is removed, then reads
-  the float afresh. With the
+  refill is held by its hash and its signed validity end from the moment its
+  bytes go to the submitter, so one whose answer is lost, times out or fails
+  after sending is never sent again: each round first looks it up, and the
+  agent spends nothing until the chain shows the transaction and both the
+  float's and the vault's addresses list it, or until a lookup made after
+  the chain's tip passed that validity end answers 404 for it. Any other
+  answer keeps it held (on Koios a refill is never shown absent). The hold is
+  saved to `live-agent-held-<name>.json` beside the log before the submit,
+  and a hold file that cannot be read stops the agent. Each round reads the
+  co-sign queue before the balances. An expired request is removed only once
+  the chain shows it absent after its expiry, or landed (a co-sign sent just
+  in time); an owner co-sign from the CLI or the console removes its entry
+  only once the refill is readable at both addresses, and a queue file that
+  cannot be read counts as waiting. To lend the float to another task, create
+  `live-agent-pause-<name>` in the agent's folder: from the next round with
+  nothing of its own held, unconfirmed (a call payment included) or waiting
+  for the owner, the agent logs that it is paused and spends nothing until
+  the file is removed, then reads the float afresh. Errors reach the service
+  journal as their stage, code and status only. With the
   protocol fee a co-sign-sized refill is above the co-sign amount, so it
   waits for the owner too; an unanswered request that expires never leaves
   the float unable to build its replacement.

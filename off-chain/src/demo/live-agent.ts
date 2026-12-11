@@ -18,11 +18,11 @@ import {
   waitForTx,
   walletFromMnemonic,
 } from "../node.js";
-import { chainTime, SPEND_TTL_MS, Vault } from "../vault.js";
+import { chainTime, Vault } from "../vault.js";
 import { unknownSubmitHash } from "../providers.js";
 import { requirePublicPreprod } from "./live-boundary.js";
-import { checkedCallPayment, refillSeen } from "./live-call.js";
-import { ADA, FLOAT_FEE_RESERVE, RefillHold, reserveRefill, roundStep } from "./live-round.js";
+import { chainSlot, checkedCallPayment, paymentSeen, refillSeen } from "./live-call.js";
+import { ADA, FLOAT_FEE_RESERVE, journalLine, RefillHold, reserveRefill, roundStep } from "./live-round.js";
 
 // The live demo's agent: the demo agent (agent.ts) on a loop that does not
 // end, so a console shows a vault at work. Each round it does one thing:
@@ -110,7 +110,7 @@ function scriptFailures(err: unknown): ScriptFailure[] {
 
 /** A failure in fixed words for the panel; its status or category goes to standard error. */
 function failure(err: unknown): string {
-  console.error(`round failed: ${quietFailure(err)}`);
+  console.error(journalLine("round failed", err));
   const e = err as Error & { code?: string };
   if (scriptFailures(err).length > 0) return "refused by the vault's on-chain rules when checked before sending; nothing was sent";
   // A submit the provider answered 429 and the chain does not show yet (see
@@ -141,24 +141,35 @@ function client() {
 }
 
 /**
- * This vault's request still waiting for the owner, after removing its
- * expired ones. A request the owner signer keeps as co-signed on chain is not
- * waiting, whatever the queue still lists: the signer clears its file.
+ * This vault's request still waiting for the owner. An expired request is
+ * removed only once the chain shows it absent after its expiry, or shows it
+ * landed (an owner co-sign sent just before the expiry); until then it still
+ * holds the float and vault inputs it spends. A queue file that cannot be
+ * read is treated as waiting, since whose inputs it holds is unknown.
  */
-function waitingRequest(d: ReturnType<typeof client>["d"], now: number): string | undefined {
+async function waitingRequest(d: ReturnType<typeof client>["d"], vault: Vault): Promise<string | undefined> {
   let waiting: string | undefined;
-  const kept = readUnreconciled(UNRECONCILED_FILE);
-  // A co-sign only sent may still not land: its request waits, and is
-  // removed once it expires by the chain's time, when it no longer can.
-  const cosigned = kept?.kind === "cosign" && kept.confirmed ? kept.hash : undefined;
+  const now = await chainTime(provider);
   for (const row of readPendingQueue(d)) {
     const p = row.request;
-    if (p?.vault !== name || row.id === cosigned) continue;
-    if (p.validUntil > now) waiting ??= p.id;
-    else {
-      rmSync(pendingPath(d, row.id), { force: true });
-      log(`removed my expired co-sign request ${row.id}`);
+    if (!p) {
+      log(`co-sign queue file ${row.id} cannot be read; spending nothing until it is checked`);
+      waiting ??= row.id;
+      continue;
     }
+    if (p.vault !== name) continue;
+    if (p.validUntil > now) {
+      waiting ??= p.id;
+      continue;
+    }
+    const seen = await refillSeen(provider, p.id, vault);
+    if (seen === null) {
+      log(`my expired co-sign request ${row.id} cannot be checked on chain yet; spending nothing until it can`);
+      waiting ??= p.id;
+      continue;
+    }
+    rmSync(pendingPath(d, row.id), { force: true });
+    log(seen ? `my co-sign request ${row.id} was co-signed and landed` : `removed my expired co-sign request ${row.id}`);
   }
   return waiting;
 }
@@ -180,8 +191,9 @@ async function buyOne(): Promise<void> {
     return log(`this call (fee ${ada(call.refused.fee)}) would take the float (${ada(call.refused.held)}) under its ${ada(FLOAT_FEE_RESERVE)} reserve; not paying`);
   }
   const payment = call.signed;
-  log(`signed the payment: ${payment.txHash}`);
-  meaning = { kind: "payment", amount: CALL_PRICE };
+  // Held until the chain shows it: a lost answer leaves it unknown, and the
+  // float is not lent to another task while it may still be on its way.
+  paymentOpen = payment.txHash;
   await payment.submit();
   log(`submitted a ${ada(CALL_PRICE)} payment for a call: ${payment.txHash}`);
   // The payment is already sent: a failed read below leaves it unverified,
@@ -190,9 +202,12 @@ async function buyOne(): Promise<void> {
   // chain counts whether or not the seller answers.
   try {
     await waitForTx(provider, payment.txHash);
+    const answer = await fetch(sellerUrl, { headers: { "x-payment-tx": payment.txHash } });
+    paymentOpen = undefined;
+    log(`payment ${payment.txHash} confirmed; seller receipt ${answer.status === 200 ? "served" : `refused (${answer.status})`}`);
   } catch (err) {
-    console.error(`checking payment ${payment.txHash}: ${quietFailure(err)}`);
-    return log(`payment ${payment.txHash} submitted; its confirmation could not be checked`);
+    console.error(journalLine("payment follow-up", err));
+    log(`payment ${payment.txHash} submitted; its confirmation or seller receipt could not be checked`);
   }
   await confirmed(payment.txHash);
 }
@@ -226,11 +241,11 @@ async function redeem(txHash: string): Promise<void> {
 }
 
 // A refill sent but not seen landing: while it is held the agent spends
-// nothing, so it never builds a second refill for the same need. Its
-// validity ends at most SPEND_TTL_MS after its build (vault.ts); a minute of
-// margin covers slot rounding. The hold is kept in a file beside the log, so
-// a restart does not forget it.
-const hold = new RefillHold(SPEND_TTL_MS + 60_000, () => chainTime(provider), `live-agent-held-${name}.json`);
+// nothing, so it never builds a second refill for the same need. The hold is
+// kept in a file beside the log, so a restart does not forget it.
+const hold = new RefillHold(() => chainSlot(provider), `live-agent-held-${name}.json`);
+// A call payment sent and not yet seen on chain.
+let paymentOpen: string | undefined;
 // While this file exists the agent hands its float to another task: it
 // spends nothing, once no refill of its own is held or waits for the owner.
 const pauseFile = `live-agent-pause-${name}`;
@@ -246,7 +261,7 @@ async function sendRefill(agent: AgentClient, amount: bigint, what: string): Pro
     hold.landed();
     log(`refill ${r.txHash} landed`);
   } catch (err) {
-    console.error(err);
+    console.error(journalLine("refill follow-up", err));
     log(`refill ${r.txHash} was sent but not seen landing in time; outcome unknown, not sent again`);
   }
 }
@@ -294,11 +309,15 @@ for (let round = 1; ; round++) {
       async (settled) => {
         if (settled.state === "landed") log(`refill ${settled.txHash} landed`);
         if (settled.state === "lapsed") log(`refill ${settled.txHash} did not land before its validity ended; it can no longer land`);
+        // The queue first: a co-sign that finishes after this read is still
+        // seen as waiting, so the balances below never predate its refill.
+        const waiting = await waitingRequest(d, agent.vault);
         const s = await agent.status();
         log(`round ${round}: budget left ${ada(s.budgetLeft)}, float ${ada(s.float)}, in the vault ${ada(s.vaultBalance)}${s.frozen ? ", fleet FROZEN" : ""}`);
-        const waiting = waitingRequest(d, await chainTime(provider));
         if (existsSync(pauseFile) && waiting === undefined) {
-          return log(`paused for another task: nothing of mine is held or waits for the owner; spending nothing until ${pauseFile} is removed`);
+          if (paymentOpen && (await paymentSeen(provider, paymentOpen))) paymentOpen = undefined;
+          if (paymentOpen) return log(`a pause is asked, but payment ${paymentOpen} is not seen on chain yet; spending nothing until it is`);
+          return log(`paused for another task: nothing of mine is held, unconfirmed or waits for the owner; spending nothing until ${pauseFile} is removed`);
         }
         const step = roundStep({ frozen: s.frozen, waiting: waiting !== undefined, round, cosignEvery, float: s.float, price: CALL_PRICE });
         if (step === "probe-frozen") await probeFrozenVault(agent);
