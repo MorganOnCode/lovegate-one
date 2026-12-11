@@ -1,65 +1,78 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
-import { blockfrostRelay } from "agentic-defi-off-chain/blockfrost-relay";
+import { describeProvider } from "agentic-defi-off-chain/provider-env";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createServer, type Plugin, type ViteDevServer } from "vite";
-
-import { FRAME_HEADERS, framePolicy } from "../frame-policy";
+import { createServer, type ViteDevServer } from "vite";
 
 // A security finding on the hosted console: a page that frames it could steer
 // a click onto freeze or co-sign. Every answer the console's server gives a
 // browser must forbid framing: its page and scripts, its own API, the
-// provider relay (whose sandbox stays) and the proxied owner signer. The
-// server here runs from a throwaway folder with stand-ins for the signer and
-// the provider; no project setting, key or deployment is read.
+// provider relay (whose sandbox stays) and the proxied owner signer.
+//
+// The server here is the console's own configuration (vite.config.ts) in its
+// hosted mode, as the live demo runs it, fed only disposable inputs: a
+// throwaway data folder, a stand-in signer and provider, a provider file that
+// does not exist, and a made-up key. No real setting, key or deployment is
+// read or reached.
+//
+// The configuration accepts only an https provider address, so the provider
+// gets a made-up https address, and fetch in this process (where the server
+// runs) sends that address on to the stand-in; every other request goes out
+// unchanged. The relay itself is the configuration's own.
+const PROVIDER = "https://provider.stand-in.invalid/api/v0";
+const realFetch = globalThis.fetch;
 
 const stubs: Server[] = [];
 const listen = (handler: Parameters<typeof createHttpServer>[1]) =>
-  new Promise<string>((done) => {
-    const s = createHttpServer(handler).listen(0, "127.0.0.1", () => done(`http://127.0.0.1:${(s.address() as AddressInfo).port}`));
+  new Promise<{ url: string; port: number }>((done) => {
+    const s = createHttpServer(handler).listen(0, "127.0.0.1", () => {
+      const port = (s.address() as AddressInfo).port;
+      done({ url: `http://127.0.0.1:${port}`, port });
+    });
     stubs.push(s);
   });
+const json = (body: string) => (_req: unknown, res: import("node:http").ServerResponse) => {
+  res.setHeader("content-type", "application/json");
+  res.end(body);
+};
 
+const ENV_KEYS = ["CARDANO_NETWORK", "OWNER_SIGNER_PORT", "CONSOLE_DATA_ROOT", "DEVEX_PROVIDER_ENV", "BLOCKFROST_URL", "BLOCKFROST_PROJECT_ID", "BLOCKFROST_NETWORK", "CARDANO_INIT_EXPECT_CONNECTION", "CONSOLE_PUBLIC_HOST"];
+const saved: Record<string, string | undefined> = {};
 let server: ViteDevServer;
 let base = "";
-let root = "";
+let data = "";
 
 beforeAll(async () => {
-  root = mkdtempSync(join(tmpdir(), "frame-policy-"));
-  writeFileSync(join(root, "index.html"), '<!doctype html><script type="module" src="/main.js"></script>');
-  writeFileSync(join(root, "main.js"), "export {};\n");
-  const signer = await listen((_req, res) => {
-    res.setHeader("content-type", "application/json");
-    res.end('{"fleet":null}');
+  data = mkdtempSync(join(tmpdir(), "frame-policy-"));
+  mkdirSync(join(data, "off-chain"), { recursive: true });
+  writeFileSync(join(data, "off-chain", "live-agent.log"), "2026-12-11T10:00:00Z live agent for agent-3 on preprod: a round every 30 s, a co-sign request every 6 rounds\n");
+  const signer = await listen(json('{"fleet":null}'));
+  const provider = await listen(json('{"height":1}'));
+  for (const k of ENV_KEYS) saved[k] = process.env[k];
+  const url = PROVIDER;
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const asked = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    return realFetch(asked.startsWith(PROVIDER) ? provider.url + asked.slice(PROVIDER.length) : input, init);
+  }) as typeof fetch;
+  Object.assign(process.env, {
+    CARDANO_NETWORK: "preprod",
+    OWNER_SIGNER_PORT: String(signer.port),
+    CONSOLE_DATA_ROOT: data,
+    DEVEX_PROVIDER_ENV: join(data, "no-provider-file.env"),
+    BLOCKFROST_URL: url,
+    BLOCKFROST_PROJECT_ID: "stand-in-key",
+    BLOCKFROST_NETWORK: "preprod",
+    CARDANO_INIT_EXPECT_CONNECTION: `preprod via ${describeProvider({ kind: "blockfrost-url", url, key: "stand-in-key" })}`,
   });
-  const provider = await listen((_req, res) => {
-    res.setHeader("content-type", "application/json");
-    res.end('{"height":1}');
-  });
-  // As the console's API answers: its own JSON, written by a middleware.
-  const api: Plugin = {
-    name: "stand-in-api",
-    configureServer(s) {
-      const relay = blockfrostRelay(provider, "stand-in-key", 1);
-      s.middlewares.use((req, res, next) => {
-        if (req.url === "/api/live-agent/status") {
-          res.setHeader("content-type", "application/json");
-          return res.end("{}");
-        }
-        relay(req, res, next);
-      });
-    },
-  };
+  delete process.env.CONSOLE_PUBLIC_HOST;
   server = await createServer({
-    configFile: false,
-    root,
+    configFile: resolve(import.meta.dirname, "../vite.config.ts"),
+    server: { port: 0, host: "127.0.0.1", strictPort: false },
     logLevel: "silent",
-    plugins: [framePolicy(), api],
-    server: { port: 0, host: "127.0.0.1", proxy: { "/api/owner": { target: signer, rewrite: (p) => p.replace(/^\/api\/owner/, "/owner") } } },
   });
   await server.listen();
   base = server.resolvedUrls!.local[0]!.replace(/\/$/, "");
@@ -67,27 +80,41 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await server?.close();
+  globalThis.fetch = realFetch;
   for (const s of stubs) s.close();
-  if (root) rmSync(root, { recursive: true, force: true });
+  for (const k of ENV_KEYS) {
+    if (saved[k] === undefined) delete process.env[k];
+    else process.env[k] = saved[k];
+  }
+  if (data) rmSync(data, { recursive: true, force: true });
 });
 
 describe("the console's server", () => {
-  it("forbids framing and type sniffing on the page, its scripts, its API and the proxied signer", async () => {
-    for (const path of ["/", "/main.js", "/api/live-agent/status", "/api/owner/info"]) {
+  it("forbids framing on its page, scripts, API and proxied signer, each answered by its own handler", async () => {
+    const answers: [string, RegExp][] = [
+      ["/", /^text\/html/],
+      ["/src/entry.ts", /javascript/],
+      ["/api/live-agent/status", /^application\/json/],
+      ["/api/pending", /^application\/json/],
+      ["/api/owner/info", /^application\/json/],
+    ];
+    for (const [path, type] of answers) {
       const res = await fetch(`${base}${path}`);
       expect(res.status, path).toBe(200);
-      expect(res.headers.get("x-frame-options"), path).toBe(FRAME_HEADERS["x-frame-options"]);
+      expect(res.headers.get("content-type"), path).toMatch(type);
+      expect(res.headers.get("x-frame-options"), path).toBe("DENY");
       expect(res.headers.get("content-security-policy"), path).toBe("frame-ancestors 'none'");
       expect(res.headers.get("x-content-type-options"), path).toBe("nosniff");
     }
+    expect(await (await fetch(`${base}/api/owner/info`)).json()).toEqual({ fleet: null });
+    expect(await (await fetch(`${base}/api/live-agent/status`)).json()).toMatchObject({ vault: "agent-3", roundSeconds: 30 });
   }, 60_000);
 
   it("keeps the provider relay's sandbox and forbids framing there too", async () => {
     const res = await fetch(`${base}/blockfrost/blocks/latest`);
     expect(res.status).toBe(200);
-    const csp = res.headers.get("content-security-policy") ?? "";
-    expect(csp).toContain("sandbox");
-    expect(csp).toContain("frame-ancestors 'none'");
+    expect(await res.json()).toEqual({ height: 1 });
+    expect(res.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox; frame-ancestors 'none'");
     expect(res.headers.get("x-frame-options")).toBe("DENY");
   }, 60_000);
 });

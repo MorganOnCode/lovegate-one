@@ -271,6 +271,18 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
           job.state = "failed";
         })
         .finally(() => {
+          // A co-sign whose refill reached the chain but whose clean-up
+          // failed would leave its queue file behind: the agent, this guard
+          // and the page would all still see the spent request waiting.
+          // Removing the file here settles it for every reader at once.
+          const cosigned = cmd.argv[0] === "cosign" ? cmd.argv[1]! : undefined;
+          if (job.state === "failed" && cosigned && raw.some((l) => l.trim() === `stage: confirmed ${cosigned}`)) {
+            try {
+              opts.decline(cosigned);
+            } catch {
+              // The failure line below still tells the owner what happened.
+            }
+          }
           if (job.state === "failed") job.log.push(`failed: ${failureOf(raw)}`);
           job.endedAt = Date.now();
           running = undefined;

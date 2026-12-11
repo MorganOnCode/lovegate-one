@@ -138,6 +138,14 @@ const S = {
   declining: null as string | null,
   /** Requests declined from this page, for the activity list: a decline leaves no record on chain. */
   declined: [] as { vault: string; at: number }[],
+  /**
+   * A limits change that is on chain but missing from the server's record:
+   * the record's budget and approval amount are the old ones, so the page
+   * shows no budget and offers nothing that relies on it (funding, approving,
+   * another change) until the record holds this hash. Freeze and decline
+   * stay on, as neither relies on the limits.
+   */
+  limitsStale: null as { vault: string; hash: string } | null,
 };
 
 // ---------------------------------------------------------------- skeleton
@@ -444,6 +452,8 @@ async function followJob(job: PageJob): Promise<void> {
     S.unresolved = null;
     settled(job.kind, job.path);
     S.receipts[job.place] = { ok: false, text: `${DONE_TEXT[job.kind] ?? "Done"}: on chain, but the server's own records were not all updated afterwards`, hashes, at: Date.now() };
+    const changed = hashes.filter((x) => x.onChain).at(-1);
+    if (job.kind === "limits" && changed && S.hero) S.limitsStale = { vault: S.hero.name, hash: changed.hash };
     ownerLanded(done, hashes);
   } else if (failure.startsWith("refused before signing")) {
     remember(null);
@@ -663,6 +673,7 @@ async function readDeployment(): Promise<void> {
   const res = await fetch("/api/deployment");
   if (!res.ok) throw new Error(`No deployment for ${network} on this server.`);
   S.d = parseDeployment(await res.text());
+  if (S.limitsStale && S.d?.txs.some((t) => t.txHash === S.limitsStale!.hash)) S.limitsStale = null;
   pickHero();
 }
 
@@ -938,6 +949,7 @@ function counterStart(d: DeploymentRecord, v: VaultDeployment, now: number): num
 function heroFigures(d: DeploymentRecord): { vault: number | null; wallet: number | null; left: number | null; used: number | null } {
   const v = S.hero;
   if (!v) return { vault: null, wallet: null, left: null, used: null };
+  const stale = staleLimits() !== "";
   const max = toAda(v.maxSpend);
   const since = counterStart(d, v, Date.now());
   const chain = S.vaults.get(v.name);
@@ -949,7 +961,15 @@ function heroFigures(d: DeploymentRecord): { vault: number | null; wallet: numbe
   const left = useChain ? max - cNow.used : fNow ? fNow.budgetLeft : null;
   const vaultAda = useChain ? cNow.balance : f && (!chain || f.at > chain.at) ? f.vault : (chain?.balance ?? f?.vault ?? null);
   const wallet = S.wallet && (!f || S.wallet.at > f.at) ? S.wallet.ada : f ? f.wallet : null;
+  if (stale) return { vault: vaultAda, wallet, left: null, used: null };
   return { vault: vaultAda, wallet, left, used: left === null ? null : max - left };
+}
+
+/** Why the hero's limits cannot be read from the record, or "" when they can. */
+function staleLimits(): string {
+  return S.limitsStale && S.limitsStale.vault === S.hero?.name
+    ? "The new limits are on chain, but this server has not recorded them yet, so the budget is unavailable."
+    : "";
 }
 
 /** A finished action's receipt, kept beside its control until the next press there. */
@@ -1028,7 +1048,9 @@ function draw(): void {
   $("#s1-state").textContent = fig.vault === null ? "Reading the vault…" : `${fmt(fig.vault)} ADA in the vault`;
   const fundWhy = off
     ? off
-    : S.depositVault !== name || live === null
+    : staleLimits()
+      ? staleLimits()
+      : S.depositVault !== name || live === null
       ? "Add 50 test ADA works only for the live agent's own vault."
       : p
         ? "Answer the waiting request first: adding funds now would void it."
@@ -1100,11 +1122,17 @@ function draw(): void {
     redraw($("#s3-act"), null, () => [jobBox("Signing on the server…", j)]);
   } else if (p) {
     const reqOff = Boolean(j || off);
-    redraw($("#s3-act"), `req:${p.file}:${reqOff}:${off}:${S.receipts.s3?.at ?? ""}`, () => {
+    const stale = staleLimits();
+    redraw($("#s3-act"), `req:${p.file}:${reqOff}:${off}:${stale}:${S.receipts.s3?.at ?? ""}`, () => {
       const ok = h("button", { class: "btn primary", type: "button", id: "btn-approve", "data-id": p.file }, "Approve and sign") as HTMLButtonElement;
       const no = h("button", { class: "btn quiet", type: "button", id: "btn-decline", "data-id": p.file }, S.declining === p.file ? "Declining…" : "Decline") as HTMLButtonElement;
       ok.disabled = no.disabled = reqOff;
       if (off) ok.title = no.title = off;
+      // Approving checks the refill against the limits; declining does not.
+      if (stale && !reqOff) {
+        ok.disabled = true;
+        ok.title = stale;
+      }
       return [ok, no, receiptEl("s3")];
     });
   } else {
@@ -1183,12 +1211,12 @@ function draw(): void {
   $("#b-title").textContent = `Budget ${thisPer(v.interval)}`;
   $("#b-of").textContent = `ADA left of ${fmtShort(max)}`;
   $("#b-used").textContent =
-    fig.used === null ? "Reading the budget…" : `${fmt(fig.used)} ADA taken from the vault ${since > period0 ? `since its limits changed at ${hhmm(since)}` : thisPer(v.interval)} (refills and their fees)`;
+    staleLimits() ? staleLimits() : fig.used === null ? "Reading the budget…" : `${fmt(fig.used)} ADA taken from the vault ${since > period0 ? `since its limits changed at ${hhmm(since)}` : thisPer(v.interval)} (refills and their fees)`;
   $("#b-reset").textContent = `Resets at ${hhmm(period1)}, in ${Math.ceil((period1 - now) / 60000)} min`;
   $("#p-title").textContent = `Paid to the seller ${thisPer(v.interval)}`;
   $("#p-paid").textContent = paid === null ? "–" : `${fmtShort(paidAda)} ADA`;
   ticks(Math.round(max), paid?.length ?? 0);
-  $("#f-cosign").textContent = `${fmtShort(cosign)} ADA per refill, fee included`;
+  $("#f-cosign").textContent = staleLimits() ? "–" : `${fmtShort(cosign)} ADA per refill, fee included`;
   $("#f-expiry").textContent = new Date(v.expiresAt).toUTCString().slice(5, 16);
   $("#f-loss").textContent = fig.left === null ? "–" : `${fmt(Math.max(0, fig.left))} ADA more + its wallet`;
   $("#v-fees").textContent = feesText ? `· ${feesText} ${thisPer(v.interval)}` : "";
@@ -1381,7 +1409,7 @@ function drawMore(d: DeploymentRecord, v: VaultDeployment, feesText: string, wai
   const off = ownerOff();
   // The form is rebuilt only when what it offers changes, so typed values
   // survive the redraws; its job track and receipt are drawn every time below.
-  const key = `${v.name}:${v.maxSpend}:${v.cosignAbove}:${off}:${waiting}:${Boolean(S.job)}`;
+  const key = `${v.name}:${v.maxSpend}:${v.cosignAbove}:${off}:${waiting}:${Boolean(S.job)}:${staleLimits()}`;
   if (key !== moreDrawn) {
     moreDrawn = key;
     drawLimitsForm(v, off, waiting);
@@ -1403,7 +1431,8 @@ function drawLimitsForm(v: VaultDeployment, off: string, waiting: boolean): void
   const field = (label: string, name: string, value: bigint) =>
     h("label", { class: "field" }, `${label} `, h("input", { name, type: "number", min: "0", step: "any", value: String(toAda(value)), required: "" }), " ADA");
   const submit = h("button", { class: "btn", type: "submit" }, "Sign the change on the server") as HTMLButtonElement;
-  submit.disabled = Boolean(S.job || off || waiting);
+  submit.disabled = Boolean(S.job || off || waiting || staleLimits());
+  if (staleLimits()) submit.title = staleLimits();
   const form = h(
     "form",
     { class: "limits" },

@@ -139,6 +139,27 @@ describe("the owner signer", () => {
     expect(log[4]).toMatch(/^failed: /);
   });
 
+  // Review finding: a co-signed refill that reached the chain must not stay
+  // queued when cosign's own clean-up fails, or the agent, the signer's guard
+  // and the page all keep showing a spent request as waiting.
+  it("removes a co-signed request from the queue once its refill is confirmed, even when the clean-up after it fails", async () => {
+    const s = await start({
+      queued: [ID],
+      lines: [`  stage: signed ${ID}`, `  stage: sent ${ID}`, `  stage: confirmed ${ID}`, `Error: EACCES: permission denied, unlink 'pending/preprod/${ID}.json'`],
+      code: 1,
+    });
+    const { id } = await (await s.post(`/owner/cosign/${ID}`)).json();
+    await s.settled(id);
+    expect(s.declined).toEqual([ID]);
+  });
+
+  it("leaves a co-sign request queued when its refill was never confirmed", async () => {
+    const s = await start({ queued: [ID], lines: [`  stage: signed ${ID}`, `  stage: sent ${ID}`, "Error: timed out waiting for the transaction"], code: 1 });
+    const { id } = await (await s.post(`/owner/cosign/${ID}`)).json();
+    await s.settled(id);
+    expect(s.declined).toEqual([]);
+  });
+
   it("passes each transaction's stages to the page in order", async () => {
     const s = await start({ lines: ["  stage: built", `  stage: signed ${HASH}`, `  stage: sent ${HASH}`, `  stage: confirmed ${HASH}`, `  vault agent-3 deposit of 50 ADA: ${HASH}`] });
     const { id } = await (await s.post("/owner/deposit", { name: "agent-3" })).json();
