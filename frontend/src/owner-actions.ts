@@ -278,6 +278,9 @@ export function ownerActions(deps: {
       return;
     }
     if (!res.ok || !job.id) return recover({ requestId, action, fleet });
+    // The press's fleet holds the lock's fleet from now, should the job be
+    // lost before a read names it, as a reload's saved press does.
+    lockedFleet = fleet;
     await follow(job, requestId);
   }
 
@@ -385,7 +388,10 @@ export function ownerActions(deps: {
           // good read of what the signer holds now tells; a hold it reports,
           // perhaps read before this page knew its press's job, moves the lock.
           const read = await deps.fetch("/api/owner/info");
-          const info: { unresolved?: unknown; unresolvedFleet?: unknown } = read.ok ? await read.json() : {};
+          const info: { fleet?: unknown; unresolved?: unknown; unresolvedFleet?: unknown } = read.ok ? await read.json() : {};
+          // A signer now acting on another fleet than the acknowledgment names
+          // says nothing about this fleet's job or press.
+          if (read.ok && info.fleet !== fleet) throw new Error("the signer now acts on another fleet than this page shows");
           if (info.unresolved !== null && (typeof info.unresolved !== "string" || !JOB_ID.test(info.unresolved) || info.unresolved === job)) {
             throw new Error(refusal || (read.ok ? "the signer's hold could not be read" : `status ${read.status}`));
           }
