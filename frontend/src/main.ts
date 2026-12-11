@@ -151,7 +151,7 @@ let signerMismatch = "";
 
 async function readOwnerSigner(d: DeploymentRecord): Promise<void> {
   if (!hosted) return;
-  let info: { connection?: string; fleet?: string | null; latest?: string | null } | null = null;
+  let info: { connection?: string; fleet?: string | null; latest?: string | null; unresolved?: string | null } | null = null;
   try {
     const res = await fetch("/api/owner/info");
     info = res.ok && (res.headers.get("content-type") ?? "").includes("json") ? await res.json() : null;
@@ -168,6 +168,9 @@ async function readOwnerSigner(d: DeploymentRecord): Promise<void> {
       ? "This server's owner signer acts on another deployment or network than this page shows, so owner actions are off."
       : "This server's owner signer is not answering, so owner actions are off until it does.";
   }
+  // A job the signer holds as of unknown outcome keeps owner actions off
+  // before any control is drawn, though this page never pressed it.
+  if (typeof info?.unresolved === "string") owner.held(info.unresolved);
 }
 
 /**
@@ -196,9 +199,12 @@ function showRecovery(text: string, retry: () => void, ack: boolean): void {
   if (ack) {
     const checked = h("button", { type: "button" }, "I checked the chain: turn owner actions back on");
     checked.addEventListener("click", () => {
-      void owner.acknowledge();
-      say("Owner actions are back on.");
-      void render().catch((err) => say(`Refresh failed: ${(err as Error).message}`));
+      recovery.replaceChildren("Telling the server's signer…");
+      void owner.acknowledge().then((on) => {
+        if (!on) return;
+        say("Owner actions are back on.");
+        void render().catch((err) => say(`Refresh failed: ${(err as Error).message}`));
+      });
     });
     parts.push(" ", checked);
   }

@@ -385,7 +385,9 @@ relayed for this network:
   only if no other press started since: of two presses made on the same
   reading, from two tabs or two browsers, only the first runs. After an
   action that may have submitted before it failed, the signer runs no other
-  press until a page's "I checked the chain" tells it so.
+  press until a page's "I checked the chain" tells it so. A page loaded
+  meanwhile shows that action with its owner controls off, and turns them
+  back on only once the signer confirms it let the action go.
 - Keep the files holding keys outside the console's tree: run the signer, the
   CLI and the agent from a separate copy and point the console at it with
   `CONSOLE_DATA_ROOT`, which it reads the deployment record, the co-sign

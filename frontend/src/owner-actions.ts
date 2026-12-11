@@ -48,6 +48,8 @@ export function ownerActions(deps: {
   let lockedOn: string | undefined;
   /** The signer's job that failed in a way that may follow a submit, which the signer holds until acknowledged. */
   let lockedJob: string | undefined;
+  /** The read-only check the recovery line offers for the job the lock is on. */
+  let lockedCheck: () => void = () => {};
   let running = false;
 
   /** Every saved request of this browser's tabs, or "unreadable" when the storage cannot be read. */
@@ -141,9 +143,9 @@ export function ownerActions(deps: {
         const finished = job;
         // A check reads the server's record again, of the press or else of
         // the job; the job as last read has ended and would show nothing new.
-        const check =
+        lockedCheck =
           requestId === undefined ? () => void follow({ ...finished, state: "running" }, requestId) : () => void recover(requestId, job.action ?? "owner action");
-        ui.recovery(`"${job.action}" (job ${job.id}) ${last.replace(/^failed: /, "") || "stopped"}.`, check, true);
+        ui.recovery(`"${job.action}" (job ${job.id}) ${last.replace(/^failed: /, "") || "stopped"}.`, lockedCheck, true);
         return;
       }
       clear(requestId);
@@ -273,19 +275,51 @@ export function ownerActions(deps: {
     },
 
     /**
-     * The operator checked the chain: owner actions go back on, and the
-     * signer is told, when it holds the job as unresolved. Should that answer
-     * be lost, the signer keeps refusing presses and says why.
+     * The operator checked the chain. When the signer holds the job as of
+     * unknown outcome, owner actions go back on only once the signer confirms
+     * it let the job go, or a read of the signer shows it no longer holds it;
+     * otherwise the lock and its recovery line stay. Answers whether owner
+     * actions are back on.
      */
-    async acknowledge(): Promise<void> {
+    async acknowledge(): Promise<boolean> {
       const job = lockedJob;
-      clear(lockedOn);
-      if (job === undefined) return;
-      try {
-        await deps.fetch(`/api/owner/acknowledge/${job}`, { method: "POST" });
-      } catch {
-        // the signer's refusal names the job again on the next press
+      if (job !== undefined) {
+        try {
+          const res = await deps.fetch(`/api/owner/acknowledge/${job}`, { method: "POST" });
+          if (!res.ok) {
+            // The signer may have let it go already (another tab acknowledged
+            // it); only a read of what it holds now tells.
+            const info: { unresolved?: string | null } = await (await deps.fetch("/api/owner/info")).json();
+            if (info.unresolved === undefined || info.unresolved === job) throw new Error(`status ${res.status}`);
+          }
+        } catch (err) {
+          ui.recovery(
+            `The signer did not confirm it let job ${job} go (${(err as Error).message}), so owner actions stay off. Try again once it answers.`,
+            lockedCheck,
+            true,
+          );
+          return false;
+        }
       }
+      clear(lockedOn);
+      return true;
+    },
+
+    /**
+     * The signer reports a job it holds as of unknown outcome, perhaps another
+     * tab's or an earlier load's: owner actions are off from now, as for a job
+     * this page followed, with the same read-only check and acknowledgment.
+     */
+    held(job: string): void {
+      if (unresolved || running || !/^[0-9a-f]{16}$/.test(job)) return;
+      markUnresolved(`"an earlier owner action" (job ${job})`);
+      lockedJob = job;
+      lockedCheck = () => void follow({ id: job, action: "an earlier owner action", state: "running" }, undefined);
+      ui.recovery(
+        `The server's signer holds job ${job}, whose outcome is not known yet. Check the fleet, the queue and the vault on chain before acting again.`,
+        lockedCheck,
+        true,
+      );
     },
 
     /**
