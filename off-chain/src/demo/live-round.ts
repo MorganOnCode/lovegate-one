@@ -6,7 +6,10 @@ import { existsSync, readFileSync, rmSync } from "node:fs";
 import { resolveTxHash } from "@meshsdk/core";
 import { deserializeTx } from "@meshsdk/core-cst";
 
+import { absentOrUnknown } from "../chain-wait.js";
 import { replaceFile } from "../node.js";
+
+export { absentOrUnknown };
 
 export const ADA = 1_000_000n;
 
@@ -59,20 +62,6 @@ export async function signCallKeepingReserve<T extends { fee: bigint | string }>
   if (!keepsReserve(held, price, fee)) return { refused: { held, fee } };
   await sign(built);
   return { signed: built };
-}
-
-/**
- * Whether a lookup of a transaction that failed says it is not on chain:
- * only a 404 does. Any other failure leaves it unknown (null).
- */
-export function absentOrUnknown(err: unknown): false | null {
-  let status = Number.NaN;
-  try {
-    status = Number(JSON.parse(String(err))?.status);
-  } catch {
-    // not Mesh's JSON error text: unknown
-  }
-  return status === 404 ? false : null;
 }
 
 /**
@@ -208,17 +197,19 @@ export class RefillHold {
   /**
    * One round's spending, behind the hold: while a refill is held, `spend`
    * is not called and the round only reports it. One that landed is released
-   * only after `spend` has handled it (a paid call's receipt asked for), so a
-   * restart in between finds it held again rather than forgetting it.
+   * then, unless `keepThroughSpend`: a paid call stays held until `spend` has
+   * asked for its receipt, so a restart in between finds it again rather
+   * than forgetting it.
    */
   async gate<T>(
     seen: (txHash: string) => Promise<boolean | null>,
     spend: (settled: { state: "none" | "landed" | "lapsed"; txHash?: string }) => Promise<T>,
+    keepThroughSpend = false,
   ): Promise<{ state: "pending"; txHash: string } | { state: "spent"; value: T }> {
-    const held = await this.settle(seen);
+    const held = await (keepThroughSpend ? this.settle(seen) : this.check(seen));
     if (held.state === "pending") return { state: "pending", txHash: held.txHash };
     const value = await spend(held as { state: "none" | "landed" | "lapsed"; txHash?: string });
-    if (held.state === "landed") this.release(held.txHash);
+    if (keepThroughSpend && held.state === "landed") this.release(held.txHash);
     return { state: "spent", value };
   }
 }
@@ -374,7 +365,7 @@ export async function liveRound(
       const step = roundStep({ frozen: s.frozen, waiting: waiting !== undefined, round, cosignEvery: w.cosignEvery, float: s.float, price: w.price });
       if (step === "wait-for-owner") return log(`waiting for the owner to co-sign ${waiting}; spending nothing until then`);
       await w.act(step, s);
-    }),
+    }, true),
   );
   if (r.state === "pending") {
     log(`round ${round}: refill ${r.txHash} is not seen on chain yet; spending nothing until it lands or its validity ends`);

@@ -170,3 +170,41 @@ describe("a call payment whose submit was answered", () => {
     expect(submitted).toHaveLength(1);
   });
 });
+
+describe("a held refill a round finds landed", () => {
+  // Review finding release-settled-refill-before-next-action: a landed
+  // refill is settled when the round sees it; only a paid call waits for its
+  // receipt. The refill here is the one that paid the float its one output.
+  it("is no longer held on disk when the round acknowledges a pause", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "live-refill-hold-"));
+    const refillFile = join(dir, "live-agent-held-agent-3.json");
+    const pauseFile = join(dir, "live-agent-pause-agent-3");
+    writeFileSync(pauseFile, "");
+    const refills = new RefillHold(async () => TIP, refillFile);
+    refills.dispatching(FLOAT_INPUT, TIP + 600);
+    const lines: string[] = [];
+    const heldAtPause: boolean[] = [];
+    await liveRound(7, {
+      refills: { hold: refills, seen: async () => true },
+      payments: { hold: new RefillHold(async () => TIP), seen: async () => null },
+      serve: async () => {
+        throw new Error("no call is served");
+      },
+      waiting: async () => undefined,
+      status: async () => STATUS,
+      act: async () => {
+        throw new Error("nothing is spent while paused");
+      },
+      pauseFile,
+      cosignEvery: 6,
+      price: ADA,
+      log: (line) => {
+        if (line.startsWith("paused")) heldAtPause.push(existsSync(refillFile));
+        lines.push(line);
+      },
+    });
+    expect(lines[0]).toBe(`refill ${FLOAT_INPUT} landed`);
+    expect(lines.at(-1)).toBe(`paused for another task: nothing of mine is held, unconfirmed or waits for the owner; spending nothing until ${pauseFile} is removed`);
+    expect(heldAtPause).toEqual([false]);
+  });
+});
