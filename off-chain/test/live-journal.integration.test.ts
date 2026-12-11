@@ -14,7 +14,7 @@ import { TxBuilder, YaciProvider } from "@meshsdk/core";
 import { TxPlanError } from "@meshsdk/transaction";
 import { describe, expect, it } from "vitest";
 
-import { chainReads, holdForJournal, journalSubmits, readJournal, type SettleReads, signCallKeepingReserve } from "../src/demo/live-round.js";
+import { chainReads, holdForJournal, journalSubmits, quietFailure, readJournal, settle, type SettleReads, signCallKeepingReserve } from "../src/demo/live-round.js";
 import { devnetNetwork, fundedAccount, poll, waitForHash } from "./devnet.js";
 
 for (const path of ["../.env", ".env.local", ".env"]) {
@@ -72,14 +72,17 @@ async function paidBy(provider: YaciProvider, seller: string, txHash: string): P
       // A call whose submit reaches the node but whose answer is lost.
       const lossy = new YaciProvider(indexerUrl, adminUrl);
       const send = lossy.submitTx.bind(lossy);
+      let accepted: string | undefined;
       lossy.submitTx = async (cbor: string) => {
-        await send(cbor);
+        accepted = await send(cbor);
         throw new Error("socket hang up");
       };
       journalSubmits(lossy, journal, intent);
       const lost = await signCallKeepingReserve(new TxBuilder({ network, provider: lossy }), agent.wallet, seller.address, ADA);
       if (!("signed" in lost)) throw new Error("the float refused a second 1 ADA call");
       await expect(lost.signed.submit()).rejects.toThrow();
+      // The node took it: only the answer was lost.
+      expect(accepted).toBe(lost.signed.txHash);
       expect(readJournal(journal)?.txHash).toBe(lost.signed.txHash);
 
       // A fresh agent instance, as after a restart: same journal, its own provider.
@@ -117,7 +120,11 @@ async function paidBy(provider: YaciProvider, seller: string, txHash: string): P
         (held) => !held,
         60,
         1000,
-      );
+      ).catch(async (err: unknown) => {
+        const open = readJournal(journal);
+        const outcome = open ? await settle(open, devnetReads(fresh), [agent.address]).catch((e: unknown) => quietFailure(e)) : "no journal";
+        throw new Error(`${String(err)}; last hold line: ${lines.at(-1) ?? "none"}; settle now: ${outcome}`);
+      });
       console.log(`lost-answer payment ${lost.signed.txHash}: held ${lines.length} round(s), then settled`);
       expect(late).toEqual([lost.signed.txHash]);
       expect(dispatched).toEqual([]);
