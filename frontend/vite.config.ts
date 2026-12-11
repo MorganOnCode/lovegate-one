@@ -64,6 +64,13 @@ function localFiles(network: Network): Plugin {
             });
           return json(200, items);
         }
+        if (req.url === "/api/live-agent" && req.method === "GET") {
+          // The live demo agent's own log (live-agent.ts): rounds, payments,
+          // refills and refusals, never a key. Absent outside the live demo.
+          const path = resolve(root, "off-chain", "live-agent.log");
+          if (!existsSync(path)) return json(404, { error: "no live agent here" });
+          return json(200, readFileSync(path, "utf-8").trimEnd().split("\n").slice(-40));
+        }
         const done = /^\/api\/pending\/([0-9a-f]{64})$/.exec(req.url ?? "");
         if (done && req.method === "DELETE") {
           rmSync(resolve(pendingDir, `${done[1]}.json`), { force: true });
@@ -108,6 +115,17 @@ export default defineConfig(({ command, mode }) => {
       // Koios answers without an Access-Control-Allow-Origin header, so a page
       // cannot read it directly; the dev server relays it under /koios.
       proxy: {
+        // The live demo's owner signer (off-chain/src/demo/owner-signer.ts),
+        // only when OWNER_SIGNER_PORT names it: it listens on loopback, so it
+        // is reached from elsewhere only through this server's own address.
+        ...(process.env.OWNER_SIGNER_PORT
+          ? {
+              "/api/owner": {
+                target: `http://127.0.0.1:${Number(process.env.OWNER_SIGNER_PORT)}`,
+                rewrite: (path: string) => path.replace(/^\/api\/owner/, "/owner"),
+              },
+            }
+          : {}),
         "/koios": {
           target: KOIOS[network],
           changeOrigin: true,

@@ -126,6 +126,50 @@ const status = h("p", { class: "status", role: "status" });
 const say = (text: string) => (status.textContent = text);
 
 /**
+ * The live demo's owner signer, when the dev server relays one (vite.config.ts,
+ * OWNER_SIGNER_PORT): the server runs the owner's CLI command with its test
+ * owner key, so owner actions work without a browser wallet. A connected
+ * wallet still signs for itself.
+ */
+let ownerSigner: { connection: string } | null = null;
+let ownerJobRunning = false;
+
+async function readOwnerSigner(): Promise<void> {
+  try {
+    const res = await fetch("/api/owner/info");
+    ownerSigner = res.ok ? await res.json() : null;
+  } catch {
+    ownerSigner = null;
+  }
+}
+
+/** Run one owner action on the server and show its progress until it ends. */
+async function runOwner(path: string, body?: unknown): Promise<void> {
+  ownerJobRunning = true;
+  try {
+    const res = await fetch(`/api/owner${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    let job = (await res.json()) as { id?: string; action?: string; state?: string; log?: string[]; error?: string };
+    if (!res.ok || !job.id) return void say(`Not started: ${job.error ?? res.status}`);
+    say(`Server signing: ${job.action}…`);
+    while (job.state === "running") {
+      await new Promise((r) => setTimeout(r, 3000));
+      job = await (await fetch(`/api/owner/jobs/${job.id}`)).json();
+      const last = job.log?.filter((l) => l.trim() && !/^\.*$/.test(l.trim())).at(-1);
+      say(`Server signing: ${job.action}… ${last ?? ""}`);
+    }
+    const lines = (job.log ?? []).filter((l) => l.trim()).slice(-3).join(" ");
+    say(job.state === "done" ? `Done: ${job.action}. ${lines}` : `Failed: ${job.action}. ${lines}`);
+  } finally {
+    ownerJobRunning = false;
+  }
+  await render();
+}
+
+/**
  * The disbursement trail download, as the CLI's `just trail` writes it: every
  * confirmed disbursement from the vault (a refill names the float), with a
  * note when the reading could not be checked as complete.
@@ -209,8 +253,43 @@ async function agentCard(
   }
   if (spends.length === 0) list.append(h("li", { class: "muted" }, "No spends yet."));
   card.append(h("h4", {}, "Recent spends"), list, trailDownload(v.name, history));
+  if (ownerSigner && unit === "lovelace") card.append(limitsForm(v));
   if (unit === "lovelace") card.append(dripSection(vault, now, vesting));
   return card;
+}
+
+/** Change an ADA vault's budget per period and co-sign amount through the owner signer. */
+function limitsForm(v: VaultDeployment): HTMLElement {
+  const field = (label: string, name: string, value: bigint) =>
+    h("label", {}, `${label} `, h("input", { name, type: "number", min: "0", step: "any", value: String(Number(value) / 1e6), required: "" }), " ADA");
+  const form = h(
+    "form",
+    { class: "limits" },
+    h("h4", {}, "Change limits"),
+    field("Budget per period", "budget", v.maxSpend),
+    field("Co-sign above", "cosign", v.cosignAbove),
+    h("button", { type: "submit" }, "Sign the change on the server"),
+  ) as HTMLFormElement;
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const data = new FormData(form);
+    form.querySelector("button")!.setAttribute("disabled", "");
+    void runOwner("/limits", { name: v.name, budget: String(data.get("budget")), cosign: String(data.get("cosign")) });
+  });
+  return form;
+}
+
+/** The live demo agent's latest log lines, when this server runs one. */
+async function livePanel(): Promise<HTMLElement | ""> {
+  const res = await fetch("/api/live-agent").catch(() => null);
+  if (!res?.ok) return "";
+  const lines = (await res.json()) as string[];
+  return h(
+    "section",
+    { class: "card live" },
+    h("h2", {}, "Live agent"),
+    h("pre", { class: "log" }, lines.slice(-12).join("\n") || "No rounds yet."),
+  );
 }
 
 /**
@@ -329,6 +408,10 @@ async function fleetPanel(d: DeploymentRecord): Promise<HTMLElement> {
   const f = await fleet.read();
   const button = h("button", { type: "button", class: f.frozen ? "" : "danger" }, f.frozen ? "Unfreeze the fleet" : "Freeze every agent");
   button.addEventListener("click", async () => {
+    if (!wallet && ownerSigner) {
+      button.setAttribute("disabled", "");
+      return runOwner(f.frozen ? "/unfreeze" : "/freeze");
+    }
     if (!wallet) return say("Connect the owner's wallet first.");
     button.setAttribute("disabled", "");
     try {
@@ -395,7 +478,7 @@ function pendingRow(d: DeploymentRecord, file: string, p: PendingCosign, now: nu
   const button = h("button", { type: "button" }, expired ? "Expired" : "Check, co-sign and submit");
   if (expired || !v) button.setAttribute("disabled", "");
   button.addEventListener("click", async () => {
-    if (!wallet) return say("Connect the owner's wallet first.");
+    if (!wallet && !ownerSigner) return say("Connect the owner's wallet first.");
     if (!v) return;
     try {
       // Sign only what the request says: the transaction itself is checked.
@@ -403,6 +486,11 @@ function pendingRow(d: DeploymentRecord, file: string, p: PendingCosign, now: nu
       // The request picked is the queue file; it must name the transaction signed.
       if (file !== p.id || p.id !== p.txHash) problems.push("the request's file does not name its transaction");
       if (problems.length > 0) return say(`Not signed: ${problems.join("; ")}`);
+      // The server's CLI checks the request again before it signs (cosignAndSubmit).
+      if (!wallet) {
+        button.setAttribute("disabled", "");
+        return await runOwner(`/cosign/${file}`);
+      }
       const hash = await signAndSubmitPartial(wallet, p.partialTx, (tx) => provider.submitTx(tx));
       await fetch(`/api/pending/${file}`, { method: "DELETE" });
       say(`Submitted ${short(hash)}.`);
@@ -425,6 +513,13 @@ function pendingRow(d: DeploymentRecord, file: string, p: PendingCosign, now: nu
 
 function walletBar(): HTMLElement {
   const bar = h("div", { class: "wallet" });
+  if (!wallet && ownerSigner) {
+    bar.append(
+      h("strong", {}, "Demo: "),
+      "owner actions (co-sign, freeze, unfreeze, limits) are signed on this server with its preprod test owner key.",
+    );
+    return bar;
+  }
   if (wallet) {
     bar.append(`Owner wallet: ${wallet.name}`);
     return bar;
@@ -453,6 +548,7 @@ async function render(): Promise<void> {
     return;
   }
   const d = parseDeployment(await res.text());
+  await readOwnerSigner();
   const now = await chainTime(provider);
   const historyByVault = new Map(
     await Promise.all(
@@ -469,7 +565,8 @@ async function render(): Promise<void> {
     panel.catch((err: unknown) =>
       h("section", { class: "card" }, h("h2", {}, title), h("p", { class: "bad" }, `Could not be read: ${err instanceof Error ? err.message : String(err)}`)),
     );
-  const [fleet, fees, pending, ...agents] = await Promise.all([
+  const [live, fleet, fees, pending, ...agents] = await Promise.all([
+    orError("Live agent", livePanel()),
     orError("Fleet", fleetPanel(d)),
     orError("Protocol fees earned", feesPanel(d, historyByVault)),
     orError("Waiting for your co-sign", pendingPanel(d, now)),
@@ -486,6 +583,7 @@ async function render(): Promise<void> {
       status,
     ),
     h("div", { class: "grid top" }, fleet, fees, pending),
+    live,
     h("h2", {}, "Agents"),
     h("div", { class: "grid" }, ...agents),
   );
@@ -494,3 +592,10 @@ async function render(): Promise<void> {
 render().catch((err) => {
   document.getElementById("app")!.textContent = `Could not load: ${(err as Error).message}`;
 });
+
+// The live demo changes on its own: read it again each minute, unless an
+// owner action is running or the operator is typing in a form.
+setInterval(() => {
+  if (!ownerSigner || ownerJobRunning || document.activeElement instanceof HTMLInputElement) return;
+  render().catch((err) => say(`Refresh failed: ${(err as Error).message}`));
+}, 60_000);
