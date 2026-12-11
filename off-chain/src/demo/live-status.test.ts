@@ -99,6 +99,18 @@ describe("the live agent's status, read from its log", () => {
     expect(next.earlier).toBeNull();
   });
 
+  // The agent checks each built call against the outputs it spends and stops
+  // a refill no budget left can pay: both stop before anything is sent.
+  it("reads the reserve checks before sending as held or not paid, with nothing sent", () => {
+    const paid = liveStatus([...start, "2026-12-11T10:14:00Z building a 1.00 ADA payment for a call", "2026-12-11T10:14:02Z not paying: this call (fee 0.17 ADA) would take the float (5.10 ADA) under its 4.00 ADA reserve"], T("2026-12-11T10:14:03Z"));
+    expect([paid.state, paid.payment, paid.payments]).toEqual(["between", null, []]);
+    expect(paid.events.at(-1)?.text).toMatch(/Nothing was sent/);
+
+    const held = liveStatus([...start, "2026-12-11T10:14:00Z not sent: the float (3.20 ADA) is near its fee reserve, and no refill of at least a call, its fee and the reserve fits the budget left this period (4.10 ADA)"], T("2026-12-11T10:14:01Z"));
+    expect(held.state).toBe("held");
+    expect(held.events.at(-1)).toMatchObject({ kind: "held" });
+  });
+
   it("dates a stage the log skipped with the stage after it, so the track still passes through it", () => {
     // Logs written before the signed line existed go from building to submitted.
     const s = liveStatus(

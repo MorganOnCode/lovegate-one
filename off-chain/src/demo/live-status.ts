@@ -276,6 +276,20 @@ export function liveStatus(lines: string[], now: number): LiveStatus {
       s.doing = "Holding: its budget for this period is used up";
       did(at, "held back a refill its budget could not cover");
       event({ at, kind: "held", text: "It did not send a refill: with its fee it would exceed this period's budget, which the vault's rules enforce. Nothing was sent." });
+    } else if (new RegExp(`^not sent: the float \\(${NUM} ADA\\) is near its fee reserve, and no refill of at least a call, its fee and the reserve fits the budget left this period \\(${NUM} ADA\\)$`).test(text)) {
+      // The agent's own check before sending: nothing reached the chain.
+      s.state = "held";
+      s.payment = null;
+      s.doing = "Holding: its budget left cannot pay a big enough refill";
+      did(at, "held back a refill its budget could not cover");
+      event({ at, kind: "held", text: "Its wallet is near the reserve it keeps for fees, but no refill big enough fits what is left of this period's budget, which the vault's rules enforce. Nothing was sent." });
+    } else if ((x = new RegExp(`^not paying: this call \\(fee ${NUM} ADA\\) would take the float \\(${NUM} ADA\\) under its ${NUM} ADA reserve$`).exec(text))) {
+      // The built payment, checked against the outputs it spends before signing.
+      s.state = "between";
+      s.payment = null;
+      s.doing = "Resting until its next round";
+      did(at, "did not pay a call that would cut into its fee reserve");
+      event({ at, kind: "info", text: `It did not pay: the call and its ${Number(x[1])} ADA fee would take its wallet (${Number(x[2])} ADA) under the ${Number(x[3])} ADA it keeps for refill fees. Nothing was sent.` });
     } else if (text === "not sent: the vault holds too little for a refill with its fee") {
       s.state = "held";
       s.payment = null;
