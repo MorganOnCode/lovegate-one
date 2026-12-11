@@ -126,6 +126,26 @@ describe("the console's Blockfrost relay", () => {
     expect(api.arrivals[1]!.at - api.arrivals[0]!.at).toBeGreaterThanOrEqual(2000);
   }, 15_000);
 
+  it("sends a page's refused read upstream no more times through the page's client than the relay alone does", async () => {
+    // Review finding avoid-multiplying-relay-retries: the relay and the
+    // page's client each sent a refused read again, so one read under a
+    // sustained 429 reached the provider as many as 49 times.
+    const api = await upstream((a, n, res) => {
+      res.statusCode = 429;
+      res.setHeader("retry-after", "0");
+      res.end();
+    });
+    const page = await devServer(api.origin);
+    expect((await fetch(`${page}/blockfrost/blocks/latest`)).status).toBe(429);
+    const byRelay = api.arrivals.length;
+    expect(byRelay).toBeGreaterThan(1);
+    const refused = await blockfrostThrough(`${page}/blockfrost`, 1)
+      .get("blocks/latest")
+      .then(() => null, (e: unknown) => e);
+    expect(refused).not.toBeNull();
+    expect(api.arrivals.length - byRelay).toBe(byRelay);
+  }, 30_000);
+
   it("never sends a refused submit again: the 429 goes back to the page, which reconciles it by hash", async () => {
     const api = await upstream((a, n, res) => {
       res.statusCode = 429;

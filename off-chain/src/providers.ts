@@ -35,17 +35,19 @@ export function blockfrostAt(url: string, key: string, maxPerSecond = 1): Blockf
 /**
  * A Blockfrost-compatible API through a relay on the page's own server, such
  * as the console dev server's /blockfrost (blockfrost-relay.ts), which adds
- * the key itself: the page holds none and sends no preflight.
+ * the key itself: the page holds none and sends no preflight. The relay sends
+ * a refused read again itself, so this client does not: a 429 it passes on
+ * already followed its last try.
  */
 export function blockfrostThrough(relay: string, maxPerSecond = 1): BlockfrostProvider {
-  return pacedBlockfrost(relay.replace(/\/$/, ""), null, maxPerSecond);
+  return pacedBlockfrost(relay.replace(/\/$/, ""), null, maxPerSecond, false);
 }
 
-function pacedBlockfrost(base: string, key: string | null, maxPerSecond: number): BlockfrostProvider {
+function pacedBlockfrost(base: string, key: string | null, maxPerSecond: number, retryReads = true): BlockfrostProvider {
   const provider = new BlockfrostProvider(base);
   const http = (provider as unknown as { _axiosInstance: AxiosLike })._axiosInstance;
   if (key !== null) http.defaults.headers.common["dmtr-api-key"] = key;
-  paceRequests(http, base, maxPerSecond);
+  paceRequests(http, base, maxPerSecond, retryReads);
   // A redirect would carry the key to wherever it points: Node's redirect
   // follower and the browser both keep custom headers across hosts. The
   // fetch adapter refuses every redirect, in Node and in the browser alike.
@@ -109,7 +111,8 @@ type AxiosLike = {
 // Requests leave one at a time: each no sooner than one gap after the previous
 // one actually left, so a paused tab or a stalled loop never sends a burst.
 // A 429 holds every request of the process until its Retry-After (seconds or
-// a date) has passed. A refused read is sent again. A refused submit (POST) is
+// a date) has passed. A refused read is sent again, unless a relay already
+// did (blockfrostThrough). A refused submit (POST) is
 // not: a 429 does not prove the transaction was not received, so its caller
 // reconciles by the transaction's hash.
 type Schedule = { turn: Promise<void>; lastSent: number; holdUntil: number };
@@ -145,7 +148,7 @@ export function retryAfterMs(header: string | undefined, now: number): number | 
   return text === "" || Number.isNaN(at) ? null : Math.max(0, at - now);
 }
 
-function paceRequests(http: AxiosLike, endpoint: string, maxPerSecond: number): void {
+function paceRequests(http: AxiosLike, endpoint: string, maxPerSecond: number, retryReads: boolean): void {
   // A tenth wider than an even split: requests can arrive a little closer
   // together than they left, and one more in a second is over the limit.
   const gapMs = 1100 / requestRate(maxPerSecond, DEFAULT_PER_SECOND);
@@ -174,7 +177,7 @@ function paceRequests(http: AxiosLike, endpoint: string, maxPerSecond: number): 
       // A refused submit is reconciled whatever the Retry-After said: its hash
       // is the only way to tell whether the transaction went through.
       if ((config.method ?? "get").toLowerCase() === "post" && String(config.url).endsWith("tx/submit")) return reconcileSubmit(http, config);
-      if (spentQuota || config._once || (config.method ?? "get").toLowerCase() !== "get" || tries >= RETRIES_ON_429) throw err;
+      if (!retryReads || (config.method ?? "get").toLowerCase() !== "get" || tries >= RETRIES_ON_429) throw err;
       config._retries = tries + 1;
       return http.request(config);
     },
