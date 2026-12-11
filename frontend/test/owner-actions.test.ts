@@ -120,7 +120,7 @@ describe("an owner press whose answer was lost", () => {
     await second.owner.resume()!();
     expect(second.owner.ready()).toBe(false);
     expect(second.recoveries.at(-1)!.ack).toBe(true);
-    expect(await second.owner.acknowledge()).toBe(true);
+    expect(await second.owner.acknowledge(FLEET)).toBe(true);
     expect(second.owner.ready()).toBe(true);
     expect(storage.kept.size).toBe(0);
     expect(posts(second.calls)).toEqual([]);
@@ -289,7 +289,7 @@ describe("a press the signer refuses for an earlier action of unknown outcome", 
     expect(p.owner.ready()).toBe(false);
     expect(p.recoveries.at(-1)!.ack).toBe(true);
     expect(storage.kept.size).toBe(0);
-    expect(await p.owner.acknowledge()).toBe(true);
+    expect(await p.owner.acknowledge(FLEET)).toBe(true);
     expect(p.calls.at(-1)).toMatchObject({ method: "POST", url: `/api/owner/acknowledge/${JOB}` });
     expect(p.owner.ready()).toBe(true);
   });
@@ -303,7 +303,7 @@ describe("a page loaded while the signer holds an action of unknown outcome", ()
     const p = page(storage, () =>
       json(200, { id: JOB, action: "freeze the fleet", state: "failed", log: ["failed: it stopped, and a transaction may already be submitted"] }),
     );
-    p.owner.held(JOB);
+    p.owner.held(JOB, true);
     expect(p.owner.ready()).toBe(false);
     expect(p.recoveries.at(-1)).toMatchObject({ ack: true });
     expect(p.recoveries.at(-1)!.text).toContain(`job ${JOB}`);
@@ -335,8 +335,9 @@ describe("the operator's word that the chain was checked", () => {
 
   it("turns owner actions back on once the signer confirms it let the job go", async () => {
     const { p, storage } = await failedFreeze(() => json(200, { acknowledged: JOB }), { unresolved: null });
-    expect(await p.owner.acknowledge()).toBe(true);
-    expect(p.calls.at(-1)).toMatchObject({ method: "POST", url: `/api/owner/acknowledge/${JOB}` });
+    expect(await p.owner.acknowledge(FLEET)).toBe(true);
+    // It names the fleet the page shows, which the signer checks the job ran for.
+    expect(p.calls.at(-1)).toMatchObject({ method: "POST", url: `/api/owner/acknowledge/${JOB}`, fleet: FLEET });
     expect(p.owner.ready()).toBe(true);
     expect(storage.kept.size).toBe(0);
   });
@@ -345,7 +346,7 @@ describe("the operator's word that the chain was checked", () => {
     const { p, storage } = await failedFreeze(() => {
       throw new TypeError("Failed to fetch");
     }, { unresolved: JOB });
-    expect(await p.owner.acknowledge()).toBe(false);
+    expect(await p.owner.acknowledge(FLEET)).toBe(false);
     expect(p.owner.ready()).toBe(false);
     expect(p.recoveries.at(-1)).toMatchObject({ ack: true });
     expect(p.recoveries.at(-1)!.text).toContain("owner actions stay off");
@@ -354,16 +355,47 @@ describe("the operator's word that the chain was checked", () => {
 
   it("keeps owner actions off when the signer refuses and still holds the job", async () => {
     const { p, storage } = await failedFreeze(() => json(500, { error: "busy" }), { unresolved: JOB });
-    expect(await p.owner.acknowledge()).toBe(false);
+    expect(await p.owner.acknowledge(FLEET)).toBe(false);
     expect(p.owner.ready()).toBe(false);
     expect(storage.kept.size).toBe(1);
   });
 
   it("turns owner actions back on when the signer no longer holds the job, as after another tab's acknowledgment", async () => {
     const { p, storage } = await failedFreeze(() => json(404, { error: "no action of unknown outcome has that job id" }), { unresolved: null });
-    expect(await p.owner.acknowledge()).toBe(true);
+    expect(await p.owner.acknowledge(FLEET)).toBe(true);
     expect(p.owner.ready()).toBe(true);
     expect(storage.kept.size).toBe(0);
+  });
+
+  it("keeps owner actions off and shows the job the signer holds now, when another tab let this one go and a later action is held", async () => {
+    const later = "4e2a9c1d07b3f568";
+    const { p, storage } = await failedFreeze(() => json(404, { error: "no action of unknown outcome has that job id" }), { unresolved: later });
+    expect(await p.owner.acknowledge(FLEET)).toBe(false);
+    expect(p.owner.ready()).toBe(false);
+    expect(p.recoveries.at(-1)).toMatchObject({ ack: true });
+    expect(p.recoveries.at(-1)!.text).toContain(`job ${later}`);
+    // This page's own press was let go by the signer.
+    expect(storage.kept.size).toBe(0);
+  });
+
+  it("sends no acknowledgment from a page that shows no fleet the signer acts on", async () => {
+    const { p, storage } = await failedFreeze(() => json(200, { acknowledged: JOB }), { unresolved: null });
+    const sent = p.calls.length;
+    expect(await p.owner.acknowledge(null)).toBe(false);
+    expect(p.calls.length).toBe(sent);
+    expect(p.owner.ready()).toBe(false);
+    expect(storage.kept.size).toBe(1);
+  });
+});
+
+describe("a hold the signer reports while it acts on another fleet than the page shows", () => {
+  it("is shown read-only, and offers the acknowledgment once the signer acts on the page's fleet", async () => {
+    const p = page(siteStorage(), () => json(200, {}));
+    p.owner.held(JOB, false);
+    expect(p.owner.ready()).toBe(false);
+    expect(p.recoveries.at(-1)).toMatchObject({ ack: false });
+    p.owner.held(JOB, true);
+    expect(p.recoveries.at(-1)).toMatchObject({ ack: true });
   });
 });
 

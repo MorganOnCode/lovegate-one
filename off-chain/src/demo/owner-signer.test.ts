@@ -447,8 +447,7 @@ describe("the owner signer", () => {
   });
 
   it("runs nothing for a press made for another fleet than the one it acts on", async () => {
-    // A page still
-    // showing the fleet a redeploy replaced, or one that names none.
+    // A page still showing the fleet a redeploy replaced, or one that names none.
     const s = await start();
     const other = "preprod:4d1e2c3b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f00f#0";
     const answers = [await s.post("/owner/freeze", undefined, ORIGIN, undefined, other), await s.post(`/owner/cosign/${ID}`, undefined, ORIGIN, undefined, null)];
@@ -458,9 +457,9 @@ describe("the owner signer", () => {
   });
 
   it("runs only the first of two presses made on the same reading of it", async () => {
-    // Two tabs, or two
-    // browsers, each read the signer, then press before either sees the
-    // other's press; the second, and a press naming no reading, run nothing.
+    // Two tabs, or two browsers, each read the signer, then press before
+    // either sees the other's press; the second, and a press naming no
+    // reading, run nothing.
     const s = await start();
     const reading = await s.latest();
     const first = await s.post("/owner/freeze", undefined, ORIGIN, undefined, FLEET, reading);
@@ -484,9 +483,14 @@ describe("the owner signer", () => {
       error: `the outcome of "freeze the fleet" (job ${failed}) is not known yet: check the fleet, the queue and the vault on chain and confirm it on the page before acting again`,
       unresolved: failed,
     });
-    const ack = (origin: string) => fetch(`${s.base}/owner/acknowledge/${failed}`, { method: "POST", headers: { origin } });
-    expect((await ack("https://example.com")).status).toBe(403);
-    expect((await ack(ORIGIN)).status).toBe(200);
+    const ack = (origin: string, fleet: string) => fetch(`${s.base}/owner/acknowledge/${failed}`, { method: "POST", headers: { origin, "x-owner-fleet": fleet } });
+    expect((await ack("https://example.com", FLEET)).status).toBe(403);
+    // A page showing another fleet checked another chain: the job stays held.
+    const other = await ack(ORIGIN, "preprod:4d1e2c3b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f00f#0");
+    expect(other.status).toBe(409);
+    expect((await other.json()).unresolved).toBe(failed);
+    expect((await s.post("/owner/unfreeze")).status).toBe(409);
+    expect((await ack(ORIGIN, FLEET)).status).toBe(200);
     expect((await s.post("/owner/unfreeze")).status).toBe(202);
     expect(s.runs).toEqual([["freeze"], ["unfreeze"]]);
   });

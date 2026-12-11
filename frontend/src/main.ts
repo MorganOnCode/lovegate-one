@@ -148,6 +148,8 @@ declare const __OWNER_RELAY__: boolean;
 const hosted = __OWNER_RELAY__;
 let ownerSigner: { connection: string; fleet: string; latest: string | null } | null = null;
 let signerMismatch = "";
+/** The fleet of the deployment this page last drew, which an acknowledgment names. */
+let shownFleet: string | null = null;
 
 async function readOwnerSigner(d: DeploymentRecord): Promise<void> {
   if (!hosted) return;
@@ -158,6 +160,7 @@ async function readOwnerSigner(d: DeploymentRecord): Promise<void> {
   } catch {
     info = null;
   }
+  shownFleet = fleetIdentity(d);
   // Assigned together, after the read, so no click sees a half-updated state.
   if (info?.fleet && info.fleet === fleetIdentity(d) && info.connection?.startsWith(`${network} via `)) {
     ownerSigner = { connection: info.connection, fleet: info.fleet, latest: typeof info.latest === "string" ? info.latest : null };
@@ -170,7 +173,7 @@ async function readOwnerSigner(d: DeploymentRecord): Promise<void> {
   }
   // A job the signer holds as of unknown outcome keeps owner actions off
   // before any control is drawn, though this page never pressed it.
-  if (typeof info?.unresolved === "string") owner.held(info.unresolved);
+  if (typeof info?.unresolved === "string") owner.held(info.unresolved, ownerSigner !== null);
 }
 
 /**
@@ -200,7 +203,7 @@ function showRecovery(text: string, retry: () => void, ack: boolean): void {
     const checked = h("button", { type: "button" }, "I checked the chain: turn owner actions back on");
     checked.addEventListener("click", () => {
       recovery.replaceChildren("Telling the server's signer…");
-      void owner.acknowledge().then((on) => {
+      void owner.acknowledge(shownFleet).then((on) => {
         if (!on) return;
         say("Owner actions are back on.");
         void render().catch((err) => say(`Refresh failed: ${(err as Error).message}`));

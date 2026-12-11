@@ -201,10 +201,12 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
   /** The job started last, which a page must have read to start another. */
   let latest: Job | undefined;
   /**
-   * A job that failed in a way that may follow a submit. No other press runs
-   * until a page acknowledges it, once its operator has read the chain.
+   * A job that failed in a way that may follow a submit, and the fleet it ran
+   * for. No other press runs until a page showing that fleet acknowledges
+   * it, once its operator has read that fleet's chain.
    */
   let unresolved: Job | undefined;
+  let unresolvedFleet: string | null = null;
 
   // The kept step, also held here and read first: every change goes through
   // here, so it is never older than the file, and when the file cannot be
@@ -319,6 +321,9 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
       const ack = /^\/owner\/acknowledge\/([0-9a-f]{16})$/.exec(path);
       if (req.method === "POST" && ack) {
         if (unresolved?.id !== ack[1]) return json(404, { error: "no action of unknown outcome has that job id" });
+        if (req.headers["x-owner-fleet"] !== unresolvedFleet) {
+          return json(409, { error: `job ${unresolved.id} ran for another fleet than the page shows; check that fleet's chain from a page showing it`, unresolved: unresolved.id });
+        }
         unresolved = undefined;
         return json(200, { acknowledged: ack[1] });
       }
@@ -498,7 +503,10 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
         })
         .finally(() => {
           if (job.state === "failed") job.log.push(`failed: ${failureOf(cmd.argv[0]!, raw, exit)}`);
-          if (job.state === "failed" && !stoppedBeforeSigning(job.log)) unresolved = job;
+          if (job.state === "failed" && !stoppedBeforeSigning(job.log)) {
+            unresolved = job;
+            unresolvedFleet = fleet;
+          }
           job.endedAt = Date.now();
           running = undefined;
         });

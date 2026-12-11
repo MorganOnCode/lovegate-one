@@ -87,6 +87,7 @@ await new Promise<void>((r) => koios.listen(0, "127.0.0.1", r));
 let app = new Element("main");
 const JOB = "9b1d4c07e2a85f36";
 let held: string | null = null;
+let signerFleet = fleetIdentity(d);
 const requests: { method: string; url: string }[] = [];
 const g = globalThis as unknown as Record<string, unknown>;
 Object.assign(g, {
@@ -115,7 +116,7 @@ globalThis.fetch = (async (input: string, init?: RequestInit) => {
   if (!url.startsWith("/")) return realFetch(input, init);
   requests.push({ method: init?.method ?? "GET", url });
   if (url === "/api/deployment") return new Response(deployment, { status: 200 });
-  if (url === "/api/owner/info") return json({ connection: "preprod via Koios public API", fleet: fleetIdentity(d), latest: null, unresolved: held });
+  if (url === "/api/owner/info") return json({ connection: "preprod via Koios public API", fleet: signerFleet, latest: null, unresolved: held });
   // The signer cannot answer an acknowledgment now, and keeps holding the job.
   if (url === `/api/owner/acknowledge/${JOB}`) return new Response(JSON.stringify({ error: "busy" }), { status: 503 });
   if (url === "/api/live-agent") return json(["round 7: budget left 12 ADA, float 9 ADA, in the vault 40 ADA"]);
@@ -173,8 +174,20 @@ describe("the hosted console's page while the signer holds an action of unknown 
     await press(freeze);
     expect(requests.filter((r) => r.method !== "GET")).toEqual([]);
     await press(button("I checked the chain: turn owner actions back on")!);
-    await vi.waitFor(() => expect(text(app)).toContain(`The signer did not confirm it let job ${JOB} go (status 503), so owner actions stay off.`));
+    await vi.waitFor(() => expect(text(app)).toContain(`The signer did not confirm it let job ${JOB} go (busy), so owner actions stay off.`));
     expect(text(app)).not.toContain("Owner actions are back on.");
     expect(requests.filter((r) => r.method !== "GET")).toEqual([{ method: "POST", url: `/api/owner/acknowledge/${JOB}` }]);
+  }, 60_000);
+});
+
+describe("the hosted console's page while a signer acting on another fleet holds an action", () => {
+  it("shows the hold read-only, with no acknowledgment to press", async () => {
+    held = JOB;
+    signerFleet = "preprod:4d1e2c3b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f00f#0";
+    await load();
+    expect(text(app)).toContain(`The server's signer holds job ${JOB}, whose outcome is not known yet.`);
+    expect(button("Check again")).toBeDefined();
+    expect(button("I checked the chain: turn owner actions back on")).toBeUndefined();
+    expect(button("Freeze every agent")!.attrs.disabled).toBe("");
   }, 60_000);
 });
