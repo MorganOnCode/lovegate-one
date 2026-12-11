@@ -15,7 +15,7 @@ const FUNDING = "7ebfe491358b8f55175de60b78dd6b7972722623fac658b4ace3dde850610a8
 const VAULT = "addr_test1wrlw8asdqxyadraws5van7x6fjyslfymlrxdnwvltr9nylsdlcvge";
 const OWNER = "addr_test1qqskwgtje6afr6rjcg74lahuju8m6h7m023ujs3xje5qpjfdqfascgs7l3xh40twlklr05t6sz0u7glpz8kwf0axjpsqpnxwut";
 // tx_info's shape with _inputs: the refill paid the vault (#1); the limits change, two blocks on, spent that.
-const block = (height: number) => ({ block_hash: height.toString(16).padStart(64, "3"), block_height: height, tx_timestamp: 1_796_990_000 + height });
+const block = (height: number) => ({ block_hash: height.toString(16).padStart(64, "3"), block_height: height, tx_timestamp: 1_796_990_000 + height, valid_contract: true });
 const info: Record<string, unknown> = {
   [H]: { tx_hash: H, ...block(4_118_230), inputs: [{ tx_hash: BEFORE, tx_index: 0 }], outputs: [{ tx_index: 1, payment_addr: { bech32: VAULT } }] },
   [LIMITS]: {

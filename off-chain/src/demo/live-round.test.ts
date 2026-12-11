@@ -1,10 +1,21 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { absentOrUnknown, journalLine, keepsReserve, reconcileQueue, RefillHold, reserveRefill, roundStep, signCallKeepingReserve } from "./live-round.js";
+import {
+  absentOrUnknown,
+  adoptLegacyJournal,
+  journalLine,
+  keepsReserve,
+  liveRound,
+  reconcileQueue,
+  RefillHold,
+  reserveRefill,
+  roundStep,
+  signCallKeepingReserve,
+} from "./live-round.js";
 
 // The live demo's float drained while the owner left 9 ADA refill requests
 // unanswered: each expired, the agent kept paying 1 ADA calls, and at
@@ -216,17 +227,19 @@ describe("a refill sent but not seen landing", () => {
       hold.dispatching(H, until);
       return { status: "submitted", txHash: H };
     });
-    expect(await hold.check(async () => absentOrUnknown(notFound))).toEqual({ state: "pending", txHash: H });
-    expect(await hold.check(async () => true)).toEqual({ state: "landed", txHash: H });
+    expect(await hold.check(async () => absentOrUnknown(notFound))).toEqual({ state: "pending", txHash: H, details: {} });
+    expect(await hold.check(async () => true)).toEqual({ state: "landed", txHash: H, details: {} });
     expect(await hold.check(async () => true)).toEqual({ state: "none" });
   });
 
-  it("releases a refill as absent only for a 404 read after the tip passed its validity end", async () => {
+  // One 404 can come from an index behind the chain: absence counts once a
+  // second lookup, in a later check, agrees.
+  it("releases a refill as absent only for two 404s read after the tip passed its validity end", async () => {
     chain.slot = sentSlot;
     const hold = newHold();
     expect(await hold.send(lostAfterSend(hold, badGateway))).toEqual({ status: "unknown", txHash: H });
     chain.slot = until;
-    expect(await hold.check(async () => absentOrUnknown(notFound))).toEqual({ state: "pending", txHash: H });
+    expect(await hold.check(async () => absentOrUnknown(notFound))).toEqual({ state: "pending", txHash: H, details: {} });
     // The tip passes the validity end only while the lookup is under way:
     // that 404 was not read after the expiry, so it proves nothing yet.
     expect(
@@ -234,8 +247,12 @@ describe("a refill sent but not seen landing", () => {
         chain.slot = until + 1;
         return absentOrUnknown(notFound);
       }),
-    ).toEqual({ state: "pending", txHash: H });
-    expect(await hold.check(async () => absentOrUnknown(notFound))).toEqual({ state: "lapsed", txHash: H });
+    ).toEqual({ state: "pending", txHash: H, details: {} });
+    expect(await hold.check(async () => absentOrUnknown(notFound))).toEqual({ state: "pending", txHash: H, details: {} });
+    // A failed lookup in between proves nothing and starts the count again.
+    expect(await hold.check(async () => absentOrUnknown(unreachable))).toEqual({ state: "pending", txHash: H, details: {} });
+    expect(await hold.check(async () => absentOrUnknown(notFound))).toEqual({ state: "pending", txHash: H, details: {} });
+    expect(await hold.check(async () => absentOrUnknown(notFound))).toEqual({ state: "lapsed", txHash: H, details: {} });
   });
 
   it("holds nothing for a request that waits for the owner, and passes on a failure before anything was sent", async () => {
@@ -256,8 +273,33 @@ describe("a refill sent but not seen landing", () => {
     await first.send(lostAfterSend(first, unreachable));
     const restarted = newHold(file);
     expect(restarted.open).toEqual({ txHash: H, until });
-    expect(await restarted.check(async () => true)).toEqual({ state: "landed", txHash: H });
+    expect(await restarted.check(async () => true)).toEqual({ state: "landed", txHash: H, details: {} });
     expect(newHold(file).open).toBeUndefined();
+  });
+
+  // The hold is the one outstanding transaction: the submitter it watches
+  // sends nothing else, nor the held transaction's own bytes again, until
+  // the chain settles it.
+  it("refuses every dispatch while a transaction is held, the held one's own included, and keeps its record", async () => {
+    chain.slot = sentSlot;
+    const file = join(mkdtempSync(join(tmpdir(), "live-hold-")), "held.json");
+    const hold = newHold(file);
+    await hold.send(lostAfterSend(hold, unreachable));
+    const kept = readFileSync(file, "utf8");
+    const other = "1c".repeat(32);
+    expect(() => hold.dispatching(H, until)).toThrow(`transaction ${H} is not settled yet; nothing was sent`);
+    expect(() => hold.dispatching(other, until + 5)).toThrow(`transaction ${H} is not settled yet; nothing was sent`);
+    // After a restart too, read back from its file.
+    expect(() => newHold(file).dispatching(H, until)).toThrow(/not settled yet/);
+    expect(readFileSync(file, "utf8")).toBe(kept);
+  });
+
+  it("settles a transaction whose scripts failed on chain at once, without waiting for its validity end", async () => {
+    chain.slot = sentSlot;
+    const hold = newHold();
+    await hold.send(lostAfterSend(hold, unreachable));
+    expect(await hold.check(async () => "failed")).toEqual({ state: "failed", txHash: H, details: {} });
+    expect(hold.open).toBeUndefined();
   });
 
   it("refuses to start from a hold file it cannot read", () => {
@@ -322,5 +364,67 @@ describe("the co-sign queue each round", () => {
       retire: [],
       unresolved: [{ id: mine, why: "unreadable" }],
     });
+  });
+});
+
+// The buyer before this one kept its outstanding transaction in
+// .live-unsettled.json; this buyer's holds read only their own files.
+describe("the previous buyer's journal", () => {
+  const H = "72f95fe34336b7bcecb53daad2515266aa44c6c258abec795e84008f2621a0ab";
+  // A preprod time, and the one-second slot that holds it: preprod's slot
+  // 86,400 began at 1,655,769,600 s, its Shelley era's start.
+  const untilMs = 1_768_834_440_000;
+  const untilSlot = 86_400 + (untilMs - 1_655_769_600_000) / 1000;
+  const files = () => {
+    const dir = mkdtempSync(join(tmpdir(), "live-legacy-"));
+    return { legacy: join(dir, ".live-unsettled.json"), holds: { payment: join(dir, "held-payment.json"), refill: join(dir, "held.json") } };
+  };
+
+  it("is taken over by the matching hold, which then refuses any dispatch until the chain settles it", async () => {
+    const f = files();
+    writeFileSync(f.legacy, JSON.stringify({ txHash: H, until: untilMs, kind: "payment", amount: "1000000", fee: "0", inputs: [], outputs: [] }));
+    expect(adoptLegacyJournal(f.legacy, f.holds)).toBe(H);
+    expect(existsSync(f.legacy)).toBe(false);
+    const hold = new RefillHold(async () => 0, f.holds.payment);
+    expect(hold.open).toEqual({ txHash: H, until: untilSlot, amount: "1000000" });
+    expect(() => hold.dispatching(H, untilSlot)).toThrow(/not settled yet/);
+  });
+
+  it("stops the agent when it cannot be read, has no end, or meets a hold already holding another transaction", () => {
+    const unreadable = files();
+    writeFileSync(unreadable.legacy, `{"txHash":"${H}","un`);
+    expect(() => adoptLegacyJournal(unreadable.legacy, unreadable.holds)).toThrow(/cannot be taken over/);
+    const noEnd = files();
+    writeFileSync(noEnd.legacy, JSON.stringify({ txHash: H, until: null, kind: "refill", amount: "5000000", fee: "50000" }));
+    expect(() => adoptLegacyJournal(noEnd.legacy, noEnd.holds)).toThrow(/cannot be taken over/);
+    const both = files();
+    writeFileSync(both.legacy, JSON.stringify({ txHash: H, until: untilMs, kind: "refill", amount: "5000000", fee: "50000" }));
+    writeFileSync(both.holds.refill, JSON.stringify({ txHash: "1c".repeat(32), until: untilSlot }));
+    expect(() => adoptLegacyJournal(both.legacy, both.holds)).toThrow(/both name an outstanding transaction/);
+    expect(existsSync(both.legacy)).toBe(true);
+    expect(adoptLegacyJournal(files().legacy, files().holds)).toBeNull();
+  });
+});
+
+// The console keeps a loop's vault and pace from its round lines once its
+// start line has left the log's tail.
+describe("a round's status line", () => {
+  it("names the loop's vault and pace", async () => {
+    const lines: string[] = [];
+    const none = new RefillHold(async () => 0);
+    await liveRound(9, {
+      refills: { hold: none, seen: async () => null },
+      payments: { hold: new RefillHold(async () => 0), seen: async () => null },
+      serve: async () => {},
+      waiting: async () => "fb542ff2562590dea70cb5644450cf1a5f4a517fef645cca5267d08d18d0309a",
+      status: async () => ({ budgetLeft: 21_000_000n, float: 9_400_000n, vaultBalance: 258_590_000n, frozen: false }),
+      act: async () => {},
+      pauseFile: join(tmpdir(), "no-such-pause-file"),
+      cosignEvery: 6,
+      price: 1_000_000n,
+      log: (l) => lines.push(l),
+      identity: "agent-3, a round every 30 s",
+    });
+    expect(lines[0]).toBe("round 9: budget left 21.00 ADA, float 9.40 ADA, in the vault 258.59 ADA; agent-3, a round every 30 s");
   });
 });

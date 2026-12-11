@@ -2,6 +2,7 @@ import { KoiosProvider } from "@meshsdk/core";
 import { describe, expect, it } from "vitest";
 
 import { refillSeen, txLookup } from "./live-call.js";
+import type { Seen } from "./live-round.js";
 
 // A held refill is
 // released as landed only once the next decision's reads can see it.
@@ -48,7 +49,7 @@ describe("whether a held refill is seen", () => {
       if (own) {
         const t = Object.values(history).flat().find((r) => r.tx_hash === own);
         if (!t) throw notFound;
-        return { hash: own, block: world.blocks[t.block_height] ?? blockAt(t.block_height), block_height: t.block_height, block_time: t.block_time, index: t.tx_index };
+        return { hash: own, block: world.blocks[t.block_height] ?? blockAt(t.block_height), block_height: t.block_height, block_time: t.block_time, index: t.tx_index, valid_contract: true };
       }
       const m = /^txs\/([0-9a-f]{64})\/utxos$/.exec(url)?.[1];
       if (m) {
@@ -77,13 +78,30 @@ describe("whether a held refill is seen", () => {
   };
   const seen = (c: ReturnType<typeof chain>) => refillSeen(c as never, H, vault);
 
-  it("is seen once the transaction and both addresses list it", async () => {
-    expect(await seen(chain(async () => ({ hash: H }), { [vault.address]: [H], [vault.deployment.float]: [H] }))).toBe(true);
+  it("is seen once the transaction and both addresses list what it left there, and neither lists what it spent", async () => {
+    // The refill spent the vault's earlier continuation and a float output,
+    // and paid the float (#0), the vault (#1) and the treasury (#2).
+    const before = "4d1e2c3b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f00f";
+    const refill: Moves = {
+      hash: H,
+      inputs: [
+        { address: vault.address, tx_hash: before, output_index: 0, collateral: false, reference: false },
+        { address: vault.deployment.float, tx_hash: "e0".repeat(32), output_index: 1, collateral: false, reference: false },
+      ],
+      outputs: [
+        { address: vault.deployment.float, output_index: 0, collateral: false },
+        { address: vault.address, output_index: 1, collateral: false },
+        { address: "addr_test1qq9j9mc7lr4m0cat8gsnwt928j2ur3tc26emnmm8sx5ckz7j2sqsdnph3llu72g9ehwkg7v8pm88yfrphsq5nw6dacds4n4sr3", output_index: 2, collateral: false },
+      ],
+    };
+    expect(await seen(chain(async () => ({ hash: H, valid_contract: true }), { [vault.address]: [`${H}#1`], [vault.deployment.float]: [`${H}#0`] }, {}, { [H]: refill }))).toBe(true);
+    // A vault view that lists the refill's output beside the continuation it spent is from before that spend.
+    expect(await seen(chain(async () => ({ hash: H, valid_contract: true }), { [vault.address]: [`${H}#1`, before], [vault.deployment.float]: [`${H}#0`] }, {}, { [H]: refill }))).toBe(null);
   });
 
   it("is unknown while an address view is still behind the transaction", async () => {
-    expect(await seen(chain(async () => ({ hash: H }), { [vault.deployment.float]: [H] }))).toBe(null);
-    expect(await seen(chain(async () => ({ hash: H }), { [vault.address]: [H] }))).toBe(null);
+    expect(await seen(chain(async () => ({ hash: H, valid_contract: true }), { [vault.deployment.float]: [H] }))).toBe(null);
+    expect(await seen(chain(async () => ({ hash: H, valid_contract: true }), { [vault.address]: [H] }))).toBe(null);
   });
 
   it("is unknown for an answer that does not name the transaction", async () => {
@@ -119,7 +137,7 @@ describe("whether a held refill is seen", () => {
     };
     const row = (tx_hash: string, block_height: number, tx_index = 0) => ({ tx_hash, tx_index, block_height, block_time: 1_796_990_000 + block_height });
     // Preprod block heights near this demo's runs, the limits change two blocks after the refill.
-    const found = async () => ({ hash: H, block: blockAt(4_118_230), block_height: 4_118_230, block_time: 1_796_990_000 + 4_118_230, index: 0 });
+    const found = async () => ({ hash: H, block: blockAt(4_118_230), block_height: 4_118_230, block_time: 1_796_990_000 + 4_118_230, index: 0, valid_contract: true });
     const both = { [vault.address]: [row(limits, 4_118_232), row(H, 4_118_230), row(before, 4_118_190)] };
     const floatListsIt = { [vault.deployment.float]: [H] };
 
@@ -171,7 +189,7 @@ describe("whether a held refill is seen", () => {
       const c = chain(found, { ...floatListsIt, [vault.address]: [spender, ...deposits] }, history, moves);
       const reads: string[] = [];
       const counted = { ...c, get: async (url: string) => (reads.push(url), c.get(url)) };
-      const answers: (boolean | null)[] = [];
+      const answers: Seen[] = [];
       const perCheck: number[] = [];
       while (answers.at(-1) !== true && answers.length < 40) {
         const before = reads.length;
@@ -202,7 +220,7 @@ describe("whether a held refill is seen", () => {
           ...Object.fromEntries(deposits.map((d, i) => [d, { hash: d, inputs: [input(owner, funding, i + 2)], outputs: [out(vault.address, 0)] }])),
         },
       );
-      const answers: (boolean | null)[] = [];
+      const answers: Seen[] = [];
       while (answers.at(-1) !== true && answers.length < 120) answers.push(await seen(c));
       expect(answers.at(-1)).toBe(true);
     });
@@ -228,7 +246,7 @@ describe("whether a held refill is seen", () => {
         moves: { [H]: refill, [spender]: { ...limitsChange, hash: spender } },
         blocks: Object.fromEntries([4_118_231, 4_118_232, 4_118_233, 4_118_234].map((h) => [h, h.toString(16).padStart(64, "c")])),
       });
-      const answers: (boolean | null)[] = [];
+      const answers: Seen[] = [];
       while (answers.at(-1) !== true && answers.length < 5) answers.push(await seen(c));
       expect(answers.at(-1)).toBe(true);
     });
@@ -256,7 +274,7 @@ describe("whether a held refill is seen", () => {
         moves: { [H]: refill, [spender]: { ...limitsChange, hash: spender }, [deposits[2]!]: sent(deposits[2]!, 2) },
         blocks: Object.fromEntries([4_118_231, 4_118_232, 4_118_233].map((h) => [h, h.toString(16).padStart(64, "c")])),
       });
-      const answers: (boolean | null)[] = [];
+      const answers: Seen[] = [];
       while (answers.at(-1) !== true && answers.length < 5) answers.push(await seen(c));
       expect(answers.at(-1)).toBe(true);
     });
@@ -286,7 +304,7 @@ describe("whether a held refill is seen", () => {
           blocks: Object.fromEntries([4_118_231, 4_118_232, 4_118_233].map((h) => [h, h.toString(16).padStart(64, "c")])),
         });
       };
-      const answers: (boolean | null)[] = [];
+      const answers: Seen[] = [];
       while (answers.at(-1) !== true && answers.length < 5) answers.push(await seen(c));
       expect(answers).toEqual([null, true]);
     });
@@ -317,7 +335,7 @@ describe("whether a held refill is seen", () => {
           blocks: Object.fromEntries(Array.from({ length: 12 }, (_, i) => 4_118_232 + i).map((h) => [h, h.toString(16).padStart(64, "c")])),
         });
       };
-      const answers: (boolean | null)[] = [];
+      const answers: Seen[] = [];
       while (answers.at(-1) !== true && answers.length < 10) answers.push(await seen(c));
       // The rollback came during the second check, from past the spender's block.
       expect(from).toBeGreaterThan(4_118_232);
@@ -348,7 +366,7 @@ describe("whether a held refill is seen", () => {
         c.before = () => {};
         Object.assign(c.world, { history: { [vault.address]: [row(H, 4_118_230), ...inBlock(0)] }, blocks: { [4_118_231]: (4_118_231).toString(16).padStart(64, "c") } });
       };
-      const answers: (boolean | null)[] = [];
+      const answers: Seen[] = [];
       while (answers.at(-1) !== true && answers.length < 6) answers.push(await seen(c));
       expect(answers.at(-1)).toBe(true);
     });
@@ -381,7 +399,7 @@ describe("whether a held refill is seen", () => {
         }
         return get(url);
       };
-      const answers: (boolean | null)[] = [];
+      const answers: Seen[] = [];
       while (answers.at(-1) !== true && answers.length < 40) {
         check++;
         answers.push(await seen(c));
@@ -391,7 +409,7 @@ describe("whether a held refill is seen", () => {
   });
 
   it("is unknown when the transaction is found but a later read answers 404", async () => {
-    expect(await seen(chain(async () => ({ hash: H }), { [vault.address]: "404", [vault.deployment.float]: [H] }))).toBe(null);
+    expect(await seen(chain(async () => ({ hash: H, valid_contract: true }), { [vault.address]: "404", [vault.deployment.float]: [H] }))).toBe(null);
   });
 
   it("is absent only for the provider's 404 for the transaction", async () => {
@@ -411,9 +429,13 @@ describe("one transaction's own lookup on Koios", () => {
         return answer();
       },
     });
-  it("is absent for an empty answer, seen for its own row, and unknown for anything else", async () => {
+  // A row's valid_contract says whether its scripts passed: a transaction
+  // whose scripts failed moved only its collateral.
+  it("is absent for an empty answer, seen for its own valid row, failed for its own row whose scripts failed, and unknown for anything else", async () => {
     expect(await txLookup(koios(async () => []), H)).toBe(false);
-    expect(await txLookup(koios(async () => [{ tx_hash: H }]), H)).toBe(true);
+    expect(await txLookup(koios(async () => [{ tx_hash: H, valid_contract: true }]), H)).toBe(true);
+    expect(await txLookup(koios(async () => [{ tx_hash: H, valid_contract: false }]), H)).toBe("failed");
+    expect(await txLookup(koios(async () => [{ tx_hash: H }]), H)).toBe(null);
     expect(await txLookup(koios(async () => ({ error: "x" })), H)).toBe(null);
     expect(await txLookup(koios(() => Promise.reject(JSON.stringify({ code: "ETIMEDOUT" }))), H)).toBe(null);
   });
@@ -439,7 +461,7 @@ describe("a held refill read through Koios", () => {
   const limitsAgain = "1b2f0c3b5e6a7d8e9f00112233445566778899aabbccddeeff00112233445577";
   // tx_info names a transaction's block by hash and height, with tx_timestamp;
   // address_txs gives block_height and block_time, and no block hash.
-  const at = (height: number) => ({ block_hash: height.toString(16).padStart(64, "3"), block_height: height, tx_timestamp: 1_796_990_000 + height });
+  const at = (height: number) => ({ block_hash: height.toString(16).padStart(64, "3"), block_height: height, tx_timestamp: 1_796_990_000 + height, valid_contract: true });
   const listedAt = (height: number) => ({ epoch_no: 155, block_height: height, block_time: 1_796_990_000 + height });
   const toVault = (i: number) => ({ tx_index: i, payment_addr: { bech32: vault.address } });
   // tx_info's shape with _inputs.
@@ -508,7 +530,7 @@ describe("a held refill read through Koios", () => {
     const earlier = Array.from({ length: 20 }, (_, i) => deposit(i, 4_118_231 + i));
     const later = Array.from({ length: 1200 }, (_, i) => deposit(20 + i, 4_118_252 + Math.floor(i / 6)));
     const koios = koiosOver([{ tx_hash: H, ...listedAt(4_118_230) }, ...earlier, { tx_hash: spender, ...listedAt(4_118_251) }, ...later], spender);
-    const answers: (boolean | null)[] = [];
+    const answers: Seen[] = [];
     while (answers.at(-1) !== true && answers.length < 20) answers.push(await refillSeen(koios as never, H, vault));
     expect(answers.at(-1)).toBe(true);
     expect(answers.length).toBeGreaterThan(2);

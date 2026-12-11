@@ -9,16 +9,17 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { type ChainProvider, newMnemonic, walletFromMnemonic } from "../node.js";
 import { CALL_VALIDITY_SLOTS, sendCallPayment } from "./live-call.js";
-import { ADA, finishCall, liveRound, RefillHold, type RoundStatus, serveCall, validityEnd } from "./live-round.js";
+import { ADA, finishCall, liveRound, Receipts, redeemCall, redeemOwed, RefillHold, type RoundStatus, validityEnd } from "./live-round.js";
 
 // A call payment goes out through the
 // live agent's own payment step, held on disk before its bytes reach the
 // submitter. One whose answer is lost is held through a restart, keeps the
 // agent from spending or handing its float to another task, and once the
 // chain shows it, its call is served by its hash without paying again. Either
-// way the payment stays held until its receipt has been asked for. The
-// payment is a real Mesh transaction, built and signed from a disposable
-// wallet; the chain and the seller are stand-ins.
+// way its receipt is owed on disk before the payment stops being held, and
+// stays owed until the seller serves that payment's call. The payment is a
+// real Mesh transaction, built and signed from a disposable wallet; the chain
+// and the seller are stand-ins.
 
 // agent-3's float on preprod when the first live run paid its calls, and its vault.
 const FLOAT_AT_START = 12_070_000n;
@@ -28,12 +29,14 @@ const TIP = 113_064_840;
 // The float's one output: the refill that paid it.
 const FLOAT_INPUT = "72f95fe34336b7bcecb53daad2515266aa44c6c258abec795e84008f2621a0ab";
 
-const seller = { requests: [] as string[], url: "" };
+// Answers as the demo seller (seller.ts) does for a confirmed payment, or,
+// with `unmatched`, a 200 that names no payment.
+const seller = { requests: [] as string[], url: "", unmatched: false };
 const server = createServer((req, res) => {
   const paidWith = String(req.headers["x-payment-tx"] ?? "");
   seller.requests.push(paidWith);
   res.writeHead(paidWith ? 200 : 402, { "content-type": "application/json" });
-  res.end("{}");
+  res.end(JSON.stringify(paidWith && !seller.unmatched ? { quote: "ADA/USD 0.4521", paidWith } : {}));
 });
 beforeAll(async () => {
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -77,15 +80,17 @@ describe("a call payment whose submit answer was lost", () => {
 
     const lines: string[] = [];
     const steps: string[] = [];
-    const heldWhileServed: unknown[] = [];
+    const owedWhileServed: unknown[] = [];
+    const receipts = new Receipts(join(dir, "live-agent-receipts-agent-3.json"));
     const refills = new RefillHold(async () => chain.slot);
     const round = (n: number, payments: RefillHold) =>
       liveRound(n, {
         refills: { hold: refills, seen: async () => null },
         payments: { hold: payments, seen: async () => chain.found },
         serve: async (h) => {
-          heldWhileServed.push(existsSync(holdFile) ? JSON.parse(readFileSync(holdFile, "utf8")).txHash : undefined);
-          lines.push(await serveCall(seller.url, h));
+          receipts.add(h);
+          owedWhileServed.push(receipts.list());
+          await redeemOwed(receipts, h, (x) => redeemCall(seller.url, x), (line) => lines.push(line));
         },
         waiting: async () => undefined,
         status: async () => STATUS,
@@ -108,12 +113,12 @@ describe("a call payment whose submit answer was lost", () => {
     expect(submitted).toHaveLength(1);
     const txHash = resolveTxHash(submitted[0]!);
     // Already saved when the bytes reached the submitter, with the validity end signed into them.
-    expect(heldAtSubmit).toEqual([{ txHash, until: validityEnd(submitted[0]!) }]);
+    expect(heldAtSubmit).toEqual([{ txHash, until: validityEnd(submitted[0]!), amount: ADA.toString() }]);
 
     // The agent restarts: the hold comes back from its file, with the
     // validity end signed into the bytes that were sent.
     const payments = new RefillHold(async () => chain.slot, holdFile);
-    expect(payments.open).toEqual({ txHash, until: validityEnd(submitted[0]!) });
+    expect(payments.open).toEqual({ txHash, until: validityEnd(submitted[0]!), amount: ADA.toString() });
     expect(payments.open!.until).toBe(TIP + CALL_VALIDITY_SLOTS);
 
     // Another task asks for the float while the lookup cannot be read: no
@@ -125,10 +130,11 @@ describe("a call payment whose submit answer was lost", () => {
     // The chain shows it: that round serves the call it paid for, by its hash, and pays nothing.
     chain.found = true;
     await round(5, payments);
-    expect(lines.slice(-2)).toEqual([`payment ${txHash} is on chain`, `payment ${txHash} confirmed; seller receipt served`]);
+    expect(lines.slice(-2)).toEqual([`payment ${txHash} is on chain: 1.00 ADA`, `seller receipt for payment ${txHash}: served`]);
     expect(seller.requests).toEqual([txHash]);
-    // Still held on disk while the receipt was asked for, released after.
-    expect(heldWhileServed).toEqual([txHash]);
+    // Owed on disk while the receipt was asked for, and no longer once it was served.
+    expect(owedWhileServed).toEqual([[txHash]]);
+    expect(receipts.list()).toEqual([]);
     expect(payments.open).toBeUndefined();
     expect(existsSync(holdFile)).toBe(false);
 
@@ -142,29 +148,42 @@ describe("a call payment whose submit answer was lost", () => {
 });
 
 describe("a call payment whose submit was answered", () => {
-  it("stays held until the seller has been asked for its receipt", async () => {
-    const holdFile = join(mkdtempSync(join(tmpdir(), "live-payment-hold-")), "live-agent-held-payment-agent-3.json");
+  it("owes its receipt on disk before it stops being held, and until the seller serves that payment's call", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "live-payment-hold-"));
+    const holdFile = join(dir, "live-agent-held-payment-agent-3.json");
+    const receipts = new Receipts(join(dir, "live-agent-receipts-agent-3.json"));
+    seller.requests = [];
     const { provider, wallet, sellerAddress, submitted, heldAtSubmit } = await float(holdFile, true);
     const payments = new RefillHold(async () => TIP, holdFile);
     const sent = await sendCallPayment(payments, { network: "preprod", provider }, wallet, sellerAddress, ADA, TIP);
     if ("refused" in sent || sent.status !== "submitted") throw new Error(`expected an answered submit, got ${JSON.stringify(sent, (_, v) => (typeof v === "bigint" ? String(v) : v))}`);
     expect(sent.txHash).toBe(resolveTxHash(submitted[0]!));
-    expect(heldAtSubmit).toEqual([{ txHash: sent.txHash, until: TIP + CALL_VALIDITY_SLOTS }]);
+    expect(heldAtSubmit).toEqual([{ txHash: sent.txHash, until: TIP + CALL_VALIDITY_SLOTS, amount: ADA.toString() }]);
 
     const lines: string[] = [];
-    const heldWhileServed: unknown[] = [];
+    const atServe: { held: boolean; owed: string[] }[] = [];
+    const log = (line: string) => void lines.push(line);
+    // The seller's first answer names no payment: the receipt stays owed.
+    seller.unmatched = true;
     await finishCall(payments, sent.txHash, {
       confirm: async () => {},
       serve: async (h) => {
-        heldWhileServed.push(existsSync(holdFile) ? JSON.parse(readFileSync(holdFile, "utf8")).txHash : undefined);
-        lines.push(await serveCall(seller.url, h));
+        atServe.push({ held: existsSync(holdFile), owed: receipts.list() });
+        await redeemOwed(receipts, h, (x) => redeemCall(seller.url, x), log);
       },
-      log: (line) => lines.push(line),
+      receipts,
+      log,
     });
-    expect(heldWhileServed).toEqual([sent.txHash]);
-    expect(lines).toEqual([`payment ${sent.txHash} confirmed; seller receipt served`]);
+    expect(atServe).toEqual([{ held: false, owed: [sent.txHash] }]);
+    expect(lines).toEqual([`payment ${sent.txHash} confirmed`, `seller receipt for payment ${sent.txHash}: refused (200)`]);
+    expect(receipts.list()).toEqual([sent.txHash]);
+    // A later round asks for that receipt again, and only that.
+    seller.unmatched = false;
+    await redeemOwed(receipts, sent.txHash, (x) => redeemCall(seller.url, x), log);
+    expect(lines.at(-1)).toBe(`seller receipt for payment ${sent.txHash}: served`);
+    expect(receipts.list()).toEqual([]);
+    expect(seller.requests).toEqual([sent.txHash, sent.txHash]);
     expect(payments.open).toBeUndefined();
-    expect(existsSync(holdFile)).toBe(false);
     expect(submitted).toHaveLength(1);
   });
 });

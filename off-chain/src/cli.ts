@@ -501,9 +501,43 @@ const commands: Record<string, (c: Ctx, args: string[]) => Promise<void>> = {
     const path = pendingPath(d, id ?? "");
     const p = JSON.parse(readFileSync(path, "utf-8")) as PendingCosign;
     const vault = vaultOf(c, d, p.vault);
-    const answered = await cosignAndSubmit(await ownerWallet(c), vault, p, id!);
-    // The live agent removes a request it sees landed after its expiry.
-    await retireCosigned(id!, answered, (h) => waitForRefill(c.provider, h, vault), () => rmSync(path, { force: true }), console.log);
+    const owner = await ownerWallet(c);
+    console.log("  stage: built");
+    const answered = await cosignAndSubmit(
+      {
+        signTx: async (tx, partial) => {
+          const signed = await owner.signTx(tx, partial);
+          console.log(`  stage: signed ${p.id}`);
+          return signed;
+        },
+        submitTx: (tx) => owner.submitTx(tx),
+      },
+      vault,
+      p,
+      id!,
+    );
+    console.log(`  stage: sent ${id}`);
+    // The live agent removes a request it sees landed after its expiry. The
+    // chain's answer is printed before the queue file is touched, so a failed
+    // removal never hides that the refill landed.
+    await retireCosigned(
+      id!,
+      answered,
+      async (h) => {
+        await waitForRefill(c.provider, h, vault);
+        console.log(`  stage: confirmed ${h}`);
+      },
+      () => {
+        // Removed from the queue of the record as it is now, only while that
+        // is still the fleet (and vault) the command was checked for; the
+        // confirmed hash is already printed either way.
+        const current = loadDeployment(deploymentName(c.env));
+        const off = offTarget(current);
+        if (off) throw new Error(`${off}; the confirmed refill ${id} stays in its queue`);
+        rmSync(pendingPath(current!, id!), { force: true });
+      },
+      console.log,
+    );
     logTx(d, `owner co-signed refill ${p.id}`, id!);
   },
 

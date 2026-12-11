@@ -251,26 +251,32 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
     try {
       const fleet = opts.fleet();
       if (fleet === null) return u;
-      if (u.fleet === null || u.fleet === fleet) {
-        if (!u.confirmed) {
-          // Sent or not, nothing tells: kept until someone checks the vault.
-          if (u.hash === null) return u;
-          // A co-sign's request left the queue: the agent removed it once it
-          // expired by the chain's time, when it can no longer land, or the
-          // command removed it once it landed.
-          if (u.kind === "limits" || opts.queued(u.hash)) {
-            const seen = await opts.onChain(u.hash);
-            // A job started, or the step changed, while the chain was read.
-            if (seenAt !== generation || running) return memo ?? u;
-            if (seen === "absent") return u;
-            if (seen === "landed") {
-              u = { ...u, confirmed: true };
-              keep(u);
-            }
+      // A step kept for a fleet the record no longer holds is still out on
+      // the chain: it stays until the chain settles it, and only this
+      // fleet's files can say its bookkeeping is done.
+      const same = u.fleet === null || u.fleet === fleet;
+      if (!u.confirmed) {
+        // Sent or not, nothing tells: kept until someone checks the vault.
+        if (u.hash === null) return u;
+        // A co-sign's request left the queue: the agent removed it once it
+        // expired by the chain's time, when it can no longer land, or the
+        // command removed it once it landed.
+        if (!same || u.kind === "limits" || opts.queued(u.hash)) {
+          const seen = await opts.onChain(u.hash);
+          // A job started, or the step changed, while the chain was read.
+          if (seenAt !== generation || running) return memo ?? u;
+          if (seen === "absent") return u;
+          if (seen === "landed") {
+            u = { ...u, confirmed: true };
+            keep(u);
           }
         }
         if (u.confirmed && !(u.kind === "limits" ? opts.recorded(u.hash!) : !opts.queued(u.hash!))) return u;
       }
+      // A confirmed step's bookkeeping is owed to the record of its own
+      // fleet: it stays while another fleet is shown, and settles only once
+      // that fleet's record or queue agrees.
+      if (u.confirmed && (!same || !(u.kind === "limits" ? opts.recorded(u.hash!) : !opts.queued(u.hash!)))) return u;
     } catch (err) {
       console.error(`settling the kept owner step ${u.hash ?? ""}: ${quietFailure(err)}`);
       return u;
@@ -353,6 +359,16 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
       if (decline) {
         if (req.method !== "POST") return json(405, { error: "owner actions are POST requests" });
         if (!PENDING_ID.test(decline[1]!)) return json(400, { error: "a request id is a transaction hash" });
+        // The same admission as every owner write but the emergency freeze.
+        if (unresolved) {
+          return json(409, {
+            error: `the outcome of "${unresolved.action}" (job ${unresolved.id}) is not known yet: check the fleet, the queue and the vault on chain and confirm it on the page before acting again`,
+            unresolved: unresolved.id,
+          });
+        }
+        if (req.headers["x-owner-after"] !== (latest?.id ?? "none")) {
+          return json(409, { error: "another owner action started since this page last read the signer; refresh the page and check it before acting" });
+        }
         // A request already co-signed on chain is not declined by removing
         // its file: the removal only clears the queue. One whose co-sign was
         // sent and may still land is not removed at all.

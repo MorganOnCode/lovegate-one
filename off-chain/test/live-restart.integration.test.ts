@@ -6,17 +6,19 @@
 // call exactly once, and only then spend again. Runs only when a devnet is up.
 
 import { existsSync, mkdtempSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { config as loadDotenv } from "dotenv";
 import { YaciProvider } from "@meshsdk/core";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 
 import { waitForTx } from "../src/node.js";
-import { chainSlot, sendCallPayment, txLookup } from "../src/demo/live-call.js";
-import { finishCall, liveRound, RefillHold } from "../src/demo/live-round.js";
-import { devnetNetwork, fundedAccount, poll } from "./devnet.js";
+import { chainSlot, paymentSeen, sendCallPayment } from "../src/demo/live-call.js";
+import { finishCall, liveRound, Receipts, redeemCall, redeemOwed, RefillHold } from "../src/demo/live-round.js";
+import { devnetNetwork, fundedAccount, poll, waitForHash } from "./devnet.js";
 
 for (const path of ["../.env", ".env.local", ".env"]) {
   if (existsSync(path)) loadDotenv({ path, override: false });
@@ -34,6 +36,20 @@ async function paidBy(provider: YaciProvider, seller: string, txHash: string): P
     .map((u) => BigInt(u.output.amount.find((a) => a.unit === "lovelace")!.quantity));
 }
 
+// The demo seller's answers (seller.ts), on loopback: a call served once
+// per payment hash, then "payment already used". Every receipt request is
+// counted by hash.
+const asked: string[] = [];
+const servedOnce = new Set<string>();
+const seller = createServer((req, res) => {
+  const paidWith = String(req.headers["x-payment-tx"] ?? "");
+  asked.push(paidWith);
+  res.writeHead(servedOnce.has(paidWith) ? 402 : 200, { "content-type": "application/json" });
+  res.end(JSON.stringify(servedOnce.has(paidWith) ? { error: "payment already used" } : { quote: "ADA/USD 0.4521", paidWith }));
+  servedOnce.add(paidWith);
+});
+afterAll(() => new Promise<void>((r) => seller.close(() => r())));
+
 (canRun ? describe : describe.skip)("the live agent's call payments on a Yaci devnet, across a restart", () => {
   it(
     "credits the seller once per call, and after a lost answer and a restart sends nothing until that payment is found, then serves it once",
@@ -41,20 +57,28 @@ async function paidBy(provider: YaciProvider, seller: string, txHash: string): P
       const real = new YaciProvider(indexerUrl, adminUrl);
       const network = await devnetNetwork(real, indexerUrl, adminUrl);
       const agent = await fundedAccount(real, ["20"]);
-      const seller = await fundedAccount(real, ["2"]);
-      const file = join(mkdtempSync(join(tmpdir(), "live-hold-")), "held-payment.json");
+      const payee = await fundedAccount(real, ["2"]);
+      await new Promise<void>((r) => seller.listen(0, "127.0.0.1", r));
+      const sellerUrl = `http://127.0.0.1:${(seller.address() as AddressInfo).port}/quote`;
+      const dir = mkdtempSync(join(tmpdir(), "live-hold-"));
+      const file = join(dir, "held-payment.json");
+      const receipts = new Receipts(join(dir, "receipts.json"));
       const lines: string[] = [];
       const log = (l: string) => void lines.push(l);
+      // The agent's own receipt step: owe it on disk, then ask the seller.
+      const serve = async (h: string) => {
+        receipts.add(h);
+        await redeemOwed(receipts, h, (x) => redeemCall(sellerUrl, x), log);
+      };
 
       // A call paid as the agent pays it, and served once it confirms.
       const before = new RefillHold(() => chainSlot(real), file);
-      const first = await sendCallPayment(before, { network, provider: real }, agent.wallet, seller.address, ADA, await chainSlot(real));
+      const first = await sendCallPayment(before, { network, provider: real }, agent.wallet, payee.address, ADA, await chainSlot(real), (h) => log(`signed the payment: ${h}`));
       if ("refused" in first || first.status !== "submitted") throw new Error(`expected an answered submit, got ${JSON.stringify(first)}`);
-      const served: string[] = [];
-      await finishCall(before, first.txHash, { confirm: (h) => waitForTx(real, h, agent.address), serve: async (h) => void served.push(h), log });
-      expect(served).toEqual([first.txHash]);
+      await finishCall(before, first.txHash, { confirm: (h) => waitForTx(real, h, agent.address), serve, receipts, log });
+      expect(lines).toContain(`seller receipt for payment ${first.txHash}: served`);
       expect(before.open).toBeUndefined();
-      expect(await paidBy(real, seller.address, first.txHash)).toEqual([ADA]);
+      expect(await paidBy(real, payee.address, first.txHash)).toEqual([ADA]);
       // The devnet's indexer can show a block before the node that takes
       // submissions has adopted it; a payment built from its change then
       // reads as spending spent inputs. Wait two blocks past it.
@@ -76,10 +100,10 @@ async function paidBy(provider: YaciProvider, seller: string, txHash: string): P
         throw JSON.stringify({ code: "ECONNRESET", message: "socket hang up" });
       };
       const crashed = new RefillHold(() => chainSlot(real), file);
-      const lost = await sendCallPayment(crashed, { network, provider: lossy }, agent.wallet, seller.address, ADA, await chainSlot(real));
+      const lost = await sendCallPayment(crashed, { network, provider: lossy }, agent.wallet, payee.address, ADA, await chainSlot(real));
       if ("refused" in lost || lost.status !== "unknown") throw new Error(`expected an unknown outcome, got ${JSON.stringify(lost)}`);
-      // The bytes did reach the node.
-      expect(lostBytes).not.toBe("");
+      // The node took it: only the answer was lost.
+      await waitForHash(real, lost.txHash);
 
       // A fresh agent process: the hold is read back from its file, and its
       // provider counts every submit it is asked for.
@@ -92,8 +116,11 @@ async function paidBy(provider: YaciProvider, seller: string, txHash: string): P
       };
       const payments = new RefillHold(() => chainSlot(fresh), file);
       expect(payments.open?.txHash).toBe(lost.txHash);
+      // The lost payment's own bytes, delivered again through the agent's
+      // watched submitter, go nowhere while it is held.
+      await expect(payments.watch(fresh).submitTx(lostBytes)).rejects.toThrow(`transaction ${lost.txHash} is not settled yet; nothing was sent`);
+      expect(dispatched).toEqual([]);
       const refills = new RefillHold(() => chainSlot(fresh));
-      const late: string[] = [];
       const acted: number[] = [];
       let round = 0;
       // Each round as the live agent runs it. Its status and its spend are
@@ -102,37 +129,42 @@ async function paidBy(provider: YaciProvider, seller: string, txHash: string): P
       const nextRound = () =>
         liveRound(++round, {
           refills: { hold: refills, seen: async () => true },
-          payments: { hold: payments, seen: (h) => txLookup(fresh, h) },
-          serve: async (h) => void late.push(h),
+          payments: { hold: payments, seen: (h) => paymentSeen(fresh, h, agent.address) },
+          serve,
           waiting: async () => undefined,
           status: async () => ({ budgetLeft: 30n * ADA, float: 10n * ADA, vaultBalance: 100n * ADA, frozen: false }),
           act: async () => void acted.push(round),
-          pauseFile: join(tmpdir(), "no-such-pause-file"),
+          pauseFile: join(dir, "no-pause-file"),
           cosignEvery: 6,
           price: ADA,
           log,
         });
+      const onChain = `payment ${lost.txHash} is on chain: 1.00 ADA`;
       await poll(
-        async () => (await nextRound(), late.length),
+        async () => (await nextRound(), lines.filter((l) => l === onChain).length),
         (n) => n > 0,
         120,
         1000,
-      );
+      ).catch((err: unknown) => {
+        throw new Error(`${String(err)}; last lines: ${lines.slice(-3).join(" | ")}`);
+      });
       const servedAt = round;
       console.log(`lost-answer payment ${lost.txHash}: held ${servedAt - 1} round(s), then served`);
-      expect(late).toEqual([lost.txHash]);
       expect(acted).toEqual([]);
-      // The rounds after it spend again, and serve nothing a second time.
+      // The rounds after it spend again, and confirm and serve nothing a second time.
       await nextRound();
       await nextRound();
-      expect(late).toEqual([lost.txHash]);
       expect(acted).toEqual([servedAt + 1, servedAt + 2]);
+      expect(lines.filter((l) => l === onChain)).toHaveLength(1);
+      expect(lines.filter((l) => l === `seller receipt for payment ${lost.txHash}: served`)).toHaveLength(1);
+      expect(asked).toEqual([first.txHash, lost.txHash]);
+      expect(receipts.list()).toEqual([]);
       expect(payments.open).toBeUndefined();
       expect(existsSync(file)).toBe(false);
       // Nothing was sent again, neither new bytes nor the lost payment's own.
       expect(dispatched).toEqual([]);
-      expect(await paidBy(real, seller.address, lost.txHash)).toEqual([ADA]);
-      expect(lines).toContain(`payment ${lost.txHash} is on chain`);
+      expect(await paidBy(real, payee.address, first.txHash)).toEqual([ADA]);
+      expect(await paidBy(real, payee.address, lost.txHash)).toEqual([ADA]);
     },
     10 * 60_000,
   );

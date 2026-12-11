@@ -1,7 +1,7 @@
 import { KoiosProvider, type NetworkInput, output, type Signer, TxBuilder, validity } from "@meshsdk/core";
 
 import { addressReflects, type ChainProvider } from "../node.js";
-import { absentOrUnknown, type RefillHold, signCallKeepingReserve } from "./live-round.js";
+import { absentOrUnknown, type RefillHold, type Seen, signCallKeepingReserve } from "./live-round.js";
 
 /** How long a call payment stays valid, in one-second slots: as long as a refill (SPEND_TTL_MS). */
 export const CALL_VALIDITY_SLOTS = 600;
@@ -51,31 +51,56 @@ export async function sendCallPayment(
   seller: string,
   price: bigint,
   tipSlot: number,
+  onSigned: (txHash: string) => void = () => {},
 ) {
   const call = await checkedCallPayment({ network: chain.network, provider: hold.watch(chain.provider) }, wallet, seller, price, tipSlot);
   if ("refused" in call) return call;
   const payment = call.signed;
-  return hold.send(() => payment.submit().then(() => ({ status: "submitted" as const, txHash: payment.txHash, fee: BigInt(payment.fee) })));
+  // Signed, not yet sent: the panel's Signed stage is this moment.
+  onSigned(payment.txHash);
+  return hold.send(() => payment.submit().then(() => ({ status: "submitted" as const, txHash: payment.txHash, fee: BigInt(payment.fee) })), {
+    amount: price.toString(),
+  });
 }
 
 /**
- * One transaction's own lookup: true when it answers with that transaction,
- * false only when the provider says plainly that there is none (a 404 for
- * its path; on Koios, an empty answer to tx_info for that one hash), null
- * for anything else. Mesh's fetchTxInfo also reads the outputs path, so its
- * 404 could come from that second read; it is not used.
+ * One transaction's own lookup: true when it answers with that transaction
+ * and its scripts passed, "failed" when it is on chain with failed scripts
+ * (only its collateral moved), false only when the provider says plainly
+ * that there is none (a 404 for its path; on Koios, an empty answer to
+ * tx_info for that one hash), null for anything else, a missing validity
+ * included. Mesh's fetchTxInfo also reads the outputs path, so its 404 could
+ * come from that second read; it is not used.
  */
-export async function txLookup(provider: ChainProvider, txHash: string): Promise<boolean | null> {
+export async function txLookup(provider: ChainProvider, txHash: string): Promise<Seen> {
+  const valid = (v: unknown): Seen => (v === true ? true : v === false ? "failed" : null);
   try {
     if (provider instanceof KoiosProvider) {
-      const rows = (await provider.post("tx_info", { _tx_hashes: [txHash] })) as { tx_hash?: unknown }[];
+      const rows = (await provider.post("tx_info", { _tx_hashes: [txHash] })) as { tx_hash?: unknown; valid_contract?: unknown }[];
       if (!Array.isArray(rows)) return null;
-      return rows.length === 0 ? false : rows.some((r) => r?.tx_hash === txHash) ? true : null;
+      if (rows.length === 0) return false;
+      const row = rows.find((r) => r?.tx_hash === txHash);
+      return row ? valid(row.valid_contract) : null;
     }
-    const tx = (await provider.get(`txs/${txHash}`)) as { hash?: unknown } | undefined;
-    return tx?.hash === txHash ? true : null;
+    const tx = (await provider.get(`txs/${txHash}`)) as { hash?: unknown; valid_contract?: unknown } | undefined;
+    return tx?.hash === txHash ? valid(tx.valid_contract) : null;
   } catch (err) {
     return provider instanceof KoiosProvider ? null : absentOrUnknown(err);
+  }
+}
+
+/**
+ * Whether a held call payment is on chain where the agent's next payment
+ * reads: its own lookup (as txLookup), then the float's spendable outputs
+ * past it (see addressReflects); anything unreadable is null.
+ */
+export async function paymentSeen(provider: ChainProvider, txHash: string, float: string): Promise<Seen> {
+  const found = await txLookup(provider, txHash);
+  if (found !== true) return found;
+  try {
+    return (await addressReflects(provider, float, txHash)) ? true : null;
+  } catch {
+    return null;
   }
 }
 
@@ -89,7 +114,7 @@ export async function refillSeen(
   provider: ChainProvider,
   txHash: string,
   vault: { address: string; deployment: { float: string } },
-): Promise<boolean | null> {
+): Promise<Seen> {
   const found = await txLookup(provider, txHash);
   if (found !== true) return found;
   try {

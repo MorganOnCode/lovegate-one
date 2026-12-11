@@ -421,15 +421,24 @@ relayed for this network:
   request plus any retry of a refused one, so up to 20 such reads a check;
   the next check goes on where it stopped), or until a lookup made after the
   chain's tip passed its validity end shows plainly that there is none (a
-  404; on Koios, an empty answer). Any other answer keeps it held. A call payment found on
-  chain this way is finished then: the agent asks the seller for that call's
-  receipt by the payment's hash and pays nothing more that round. A call
-  payment stays held until the seller has been asked for its receipt, so a
-  restart in between finds the paid call again. The holds
-  are saved to
+  404; on Koios, an empty answer) and a second such lookup, in a later
+  round, agrees. A transaction whose scripts failed on chain settles at
+  once, having moved only its collateral. Any other answer keeps it held.
+  While anything is held, the agent's submitter refuses every other
+  transaction, and the held one's own bytes too. A call payment found on
+  chain this way, which must also be past the float's outputs, is finished
+  then: the agent pays nothing more that round. Each confirmed payment's
+  receipt is owed in `live-agent-receipts-<name>.json` before its hold
+  goes, and the seller is asked for it, by the payment's hash, every round
+  until it serves that payment's call (or says it already did); the payment
+  is never sent again. The holds are saved to
   `live-agent-held-<name>.json` and `live-agent-held-payment-<name>.json`
-  beside the log before the submit, and a hold file that cannot be read
-  stops the agent. Each round reads the co-sign queue before the balances.
+  beside the log before the submit, with what each moves, and a hold or
+  receipts file that cannot be read stops the agent. A transaction an
+  earlier version of the agent left in `.live-unsettled.json` is moved into
+  the matching hold before either opens; if it cannot be, the agent does
+  not start. That earlier version reads only its own journal, so it must not
+  run again while a hold file names a transaction. Each round reads the co-sign queue before the balances.
   An expired request is removed only once the tip's time, read and checked,
   is a slot past its validity end and the chain shows it absent or landed (a
   co-sign sent just in time); an owner co-sign from the CLI or the console

@@ -19,7 +19,7 @@ import { describe, expect, it } from "vitest";
 import { AgentClient, cosignAndSubmit, type PendingCosign } from "../src/agent.js";
 import { hasBundledBlueprint } from "../src/blueprint.js";
 import { chainSlot, refillSeen, sendCallPayment, txLookup } from "../src/demo/live-call.js";
-import { absentOrUnknown, ADA as LIVE_ADA, FLOAT_FEE_RESERVE, RefillHold, reserveRefill, roundStep } from "../src/demo/live-round.js";
+import { absentOrUnknown, ADA as LIVE_ADA, FLOAT_FEE_RESERVE, RefillHold, reserveRefill, roundStep, type Seen } from "../src/demo/live-round.js";
 import {
   ADA_BUDGET,
   type BudgetAsset,
@@ -208,7 +208,7 @@ const lovelaceAt = async (provider: YaciProvider, address: string) =>
       const vaultBefore = (await vault.read())!.lovelace;
       const quote = await watched.refillCost(5n * ADA);
       // Each round as the live agent runs it: behind the hold's gate, a refill.
-      const round = (seen: (h: string) => Promise<boolean | null>) => hold.gate(seen, () => hold.send(() => watched.requestRefill(5n * ADA)));
+      const round = (seen: (h: string) => Promise<Seen>) => hold.gate(seen, () => hold.send(() => watched.requestRefill(5n * ADA)));
 
       // Round 1: the refill goes out and its answer is lost.
       const first = await round((h) => refillSeen(provider, h, vault));

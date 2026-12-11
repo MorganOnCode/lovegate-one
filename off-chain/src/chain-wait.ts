@@ -101,9 +101,9 @@ export function absentOrUnknown(err: unknown): false | null {
  * Koios's tx_info. "absent" only when the provider says plainly there is no
  * such transaction (a 404; on Koios, an empty answer); any other failure throws.
  */
-async function blockOf(provider: ChainProvider, txHash: string): Promise<Block | "absent"> {
+async function blockOf(provider: ChainProvider, txHash: string): Promise<(Block & { valid?: unknown }) | "absent"> {
   const koios = provider instanceof KoiosProvider;
-  let tx: { hash?: unknown; tx_hash?: unknown; block?: unknown; block_hash?: unknown; block_height?: unknown } | undefined;
+  let tx: { hash?: unknown; tx_hash?: unknown; block?: unknown; block_hash?: unknown; block_height?: unknown; valid_contract?: unknown } | undefined;
   try {
     if (koios) {
       const rows = (await provider.post("tx_info", { _tx_hashes: [txHash] })) as unknown[];
@@ -120,7 +120,7 @@ async function blockOf(provider: ChainProvider, txHash: string): Promise<Block |
   if ((koios ? tx?.tx_hash : tx?.hash) !== txHash || typeof hash !== "string" || !/^[0-9a-f]{64}$/.test(hash) || !Number.isSafeInteger(tx?.block_height)) {
     throw new Error(`no block read for ${txHash}`);
   }
-  return { height: tx!.block_height as number, hash };
+  return { height: tx!.block_height as number, hash, valid: tx!.valid_contract };
 }
 
 /** A transaction's spent inputs and its outputs, as `txHash#index`, each output with its address. */
@@ -198,6 +198,18 @@ function follow(s: Search, address: string): void {
 }
 
 /**
+ * Whether an outputs view `listed` is past every transaction the search
+ * followed: it lists each output they left at the address, not one alone (a
+ * listed replacement must not hide a missing sibling), and none of the
+ * inputs they spent (a view that still lists one predates that spend).
+ */
+function reflects(s: Pick<Search, "followed" | "consumed">, listed: Set<string>): boolean {
+  // At least one continuation at the address must be listed: an empty
+  // followed set says nothing of the outputs view beside it.
+  return s.followed.size > 0 && [...s.followed].every((ref) => listed.has(ref)) && ![...s.consumed].some((ref) => listed.has(ref));
+}
+
+/**
  * Whether `address`'s spendable outputs, as the next spend reads them, are
  * past transaction `txHash`: they list an output it made there, or an output
  * of a later transaction that, followed through the address's history from
@@ -240,10 +252,17 @@ export async function addressReflects(provider: ChainProvider, address: string, 
       anchor = { txHash: kept.done.values().next().value!, hash: kept.frontier.hash };
     } else {
       const own = await blockOf(provider, txHash);
-      if (own === "absent") return false;
-      const outputs = (await txMoves(provider, txHash)).outputs;
+      // Only a transaction whose scripts passed moved its outputs.
+      if (own === "absent" || own.valid !== true) return false;
+      const moves = await ownMoves(provider, txHash);
       reads += 2;
-      kept = { followed: new Set(outputs.filter((o) => o.address === address).map((o) => o.ref)), unplaced: [], frontier: own, done: new Set([txHash]) };
+      kept = {
+        followed: new Set(moves.outputs.filter((o) => o.address === address).map((o) => o.ref)),
+        consumed: new Set(moves.spends),
+        unplaced: [],
+        frontier: { height: own.height, hash: own.hash },
+        done: new Set([txHash]),
+      };
       anchor = { txHash, hash: own.hash };
     }
     searches.delete(key);

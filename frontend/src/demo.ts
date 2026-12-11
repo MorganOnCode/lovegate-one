@@ -527,12 +527,16 @@ async function followJob(job: PageJob): Promise<void> {
     await new Promise((r) => setTimeout(r, 3000));
     try {
       const res = await fetch(`/api/owner/jobs/${job.id}`);
-      if (res.status === 404) return lockUnknown(`"${job.action}"`, true, () => void followJob(job));
+      if (res.status === 404) {
+        S.unresolvedJob = job.id ?? null;
+        return lockUnknown(`"${job.action}"`, true, () => void followJob(job));
+      }
       if (!res.ok) throw new Error(`status ${res.status}`);
       done = { ...(await res.json()), place: job.place, kind: job.kind, path: job.path, target: job.target };
       S.job = done;
       draw();
     } catch {
+      S.unresolvedJob = job.id ?? null;
       return lockUnknown(`"${job.action}"`, false, () => void followJob(job));
     }
   }
@@ -548,6 +552,7 @@ async function followJob(job: PageJob): Promise<void> {
   if (done.state === "done") {
     remember(null);
     S.unresolved = null;
+    S.unresolvedJob = null;
     if (here) settled(job.kind, job.path);
     S.receipts[job.place] = { ok: true, text: `${DONE_TEXT[job.kind] ?? "Done"}${elsewhere}`, hashes, at: Date.now() };
     if (here) ownerLanded(done, hashes);
@@ -557,6 +562,7 @@ async function followJob(job: PageJob): Promise<void> {
     // come back, but the receipt says what failed instead of claiming success.
     remember(null);
     S.unresolved = null;
+    S.unresolvedJob = null;
     if (here) settled(job.kind, job.path);
     S.receipts[job.place] = { ok: false, text: `${DONE_TEXT[job.kind] ?? "Done"}${elsewhere}: on chain, but the server's own records were not all updated afterwards`, hashes, at: Date.now() };
     const changed = hashes.filter((x) => x.onChain).at(-1);
@@ -568,6 +574,7 @@ async function followJob(job: PageJob): Promise<void> {
   } else if (failure.startsWith("refused before signing")) {
     remember(null);
     S.unresolved = null;
+    S.unresolvedJob = null;
     S.receipts[job.place] = { ok: false, text: `Not signed: ${failure.replace(/^refused before signing: /, "")}.`, at: Date.now() };
   } else {
     // It may have sent a transaction: owner actions stay off until the
@@ -600,10 +607,14 @@ function settled(kind: string, path: string | undefined): void {
 async function recoverRequest(p: Pressed): Promise<void> {
   try {
     const res = await fetch(`/api/owner/requests/${p.requestId}`);
-    if (res.status === 404) return lockUnknown(`the "${p.kind}" press`, true, () => void recoverRequest(p));
+    if (res.status === 404) {
+      S.unresolvedJob = null;
+      return lockUnknown(`the "${p.kind}" press`, true, () => void recoverRequest(p));
+    }
     if (!res.ok) throw new Error(`status ${res.status}`);
     return await followJob({ ...(await res.json()), place: p.place, kind: p.kind, path: p.path, target: p.target });
   } catch {
+    S.unresolvedJob = null;
     lockUnknown(`the "${p.kind}" press`, false, () => void recoverRequest(p));
   }
 }
@@ -644,6 +655,47 @@ function lockUnknown(what: string, missing: boolean, retry: () => void, failure 
   box.replaceChildren(...parts);
   box.hidden = false;
   draw();
+}
+
+/**
+ * The operator checked the chain: the signer's hold of a job of unknown
+ * outcome ends only by its own word, from a page showing the fleet that job
+ * ran for, before owner actions come back here.
+ */
+async function acknowledge(box: HTMLElement): Promise<void> {
+  if (S.d) await readSignerShared(S.d);
+  const held = S.signerUnresolved;
+  if (held && held.id !== S.unresolvedJob) {
+    // The signer now holds a job this notice did not name: the check the
+    // operator made was not of it, so it stays locked and is named instead.
+    S.unresolvedJob = held.id;
+    lockUnknown(`an earlier owner action (job ${held.id})`, true, () => void (S.d && readSignerShared(S.d)), "it stopped, and a transaction may already be submitted: check the fleet, the queue and the vault on chain");
+    return;
+  }
+  if (held) {
+    if (!S.d || fleetIdentity(S.d) !== held.fleet) {
+      box.replaceChildren(`Job ${held.id} ran for another fleet than this page shows; check it from a page showing that fleet.`);
+      return;
+    }
+    let ok = false;
+    try {
+      const res = await fetch(`/api/owner/acknowledge/${held.id}`, { method: "POST", headers: { "x-owner-fleet": held.fleet } });
+      ok = res.ok;
+    } catch {
+      ok = false;
+    }
+    if (!ok) {
+      box.replaceChildren("The signer did not take the check; owner actions stay off. Reload the page and try again.");
+      return;
+    }
+    S.signerUnresolved = null;
+  }
+  remember(null);
+  S.unresolved = null;
+  S.unresolvedJob = null;
+  box.hidden = true;
+  draw();
+  void refreshAfterOwner();
 }
 
 /**
@@ -1158,6 +1210,7 @@ const PILL: Record<string, [string, string, string]> = {
   between: ["", "Between rounds", "Between rounds"],
   frozen: ["frozen", "Frozen", "Frozen"],
   held: ["held", "Limit held", "Limit held"],
+  paused: ["", "Paused for another task", "Paused"],
   closed: ["", "Closed", "Closed"],
   error: ["wait", "Stopped by an error", "Error"],
   idle: ["", "Idle", "Idle"],
@@ -1419,7 +1472,7 @@ function draw(): void {
           ? "Paused while a refill request waits"
           : st === "waiting" || p
         ? "Paused until you answer"
-        : st === "held"
+        : st === "held" || st === "paused"
           ? (live?.doing ?? "Holding")
           : st === "idle"
             ? "Not running"
@@ -2128,7 +2181,7 @@ async function decline(id: string): Promise<void> {
   draw();
   let answered: { ok: boolean; status: number; error?: string; cleared?: boolean } | null = null;
   try {
-    const res = await fetch(`/api/owner/decline/${id}`, { method: "POST", headers: { "x-owner-fleet": fleet } });
+    const res = await fetch(`/api/owner/decline/${id}`, { method: "POST", headers: { "x-owner-fleet": fleet, "x-owner-after": S.signerLatest ?? "none" } });
     const body = (await res.json().catch(() => ({}))) as { error?: string; cleared?: string; declined?: string };
     // A 5xx is the relay's or the signer's failure, not its answer: the
     // decline may have happened, so it is settled by the queue below. So is

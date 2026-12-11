@@ -98,7 +98,11 @@ async function start(
     if (res.status === 202) await settled(job.id);
     return res.status;
   };
-  return { runs, fleets, post, act, settled, release, base, latest };
+  const info = async () => (await (await fetch(`${base}/owner/info`)).json()) as { unreconciled: Unreconciled | null; unresolved: string | null };
+  const recordGone = (gone: boolean) => void (fleet = gone ? null : FLEET);
+  /** The record now holds fleet `f`, as after a redeploy or a switch back. */
+  const recordHolds = (f: string) => void (fleet = f);
+  return { replaceRecordAtRemoval: (f: string) => void (recordAtRemoval = f), runs, targets, fleets, declined, removals, chain, post, act, settled, release, base, queue, recorded, info, recordGone, recordHolds, latest, kept: () => kept, releaseChain: () => releaseChain(), looked };
 }
 
 describe("the owner signer", () => {
@@ -319,6 +323,26 @@ describe("the owner signer", () => {
     expect(s.runs).toEqual([]);
   });
 
+  // A redeploy between a sent step and its settlement must not drop the
+  // step while its transaction may still land, nor, once it landed, the
+  // bookkeeping owed to its own fleet's record.
+  it("keeps a step sent for a fleet the record no longer holds until that fleet's record lists it", async () => {
+    const before = "preprod:4d1e2c3b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f00f#0";
+    const pending = { fleet: before, kind: "limits" as const, vault: "agent-3", hash: HASH, confirmed: false, signed: true };
+    const s = await start({ kept: pending });
+    expect((await s.info()).unreconciled).toEqual(pending);
+    expect((await s.post("/owner/deposit", { name: "agent-3" })).status).toBe(409);
+    s.chain.set(HASH, "landed");
+    expect((await s.info()).unreconciled).toEqual({ ...pending, confirmed: true });
+    expect(s.kept()).toEqual({ ...pending, confirmed: true });
+    // Back on its own fleet, whose record has not listed it yet, then has.
+    s.recordHolds(before);
+    expect((await s.info()).unreconciled).toEqual({ ...pending, confirmed: true });
+    s.recorded.add(HASH);
+    expect((await s.info()).unreconciled).toBeNull();
+    expect(s.kept()).toBeNull();
+  });
+
   it("lets a step a stopped signer sent go once the chain shows its scripts failed", async () => {
     const s = await start({ kept: { fleet: "preprod:7ebfe491#1", kind: "limits", vault: "agent-3", hash: HASH, confirmed: false } });
     s.chain.set(HASH, "failed");
@@ -428,6 +452,32 @@ describe("the owner signer", () => {
     expect([first.status, again.status]).toEqual([200, 404]);
     expect(s.declined).toEqual([ID, ID]);
     expect(s.runs).toEqual([]);
+  });
+
+  // Only the emergency freeze passes an action of unknown outcome or a
+  // reading older than the latest job; a decline does not.
+  it("declines nothing after an action of unknown outcome, or on an old reading of the signer", async () => {
+    const s = await start({ queued: [ID], lines: [`  fleet frozen (propose): ${HASH}`, "Error: timed out waiting for the transaction"], code: 1 });
+    const reading = await s.latest();
+    const failed = (await (await s.post("/owner/freeze")).json()).id as string;
+    await s.settled(failed);
+    const held = await s.post(`/owner/decline/${ID}`);
+    expect([held.status, (await held.json()).unresolved]).toEqual([409, failed]);
+    await fetch(`${s.base}/owner/acknowledge/${failed}`, { method: "POST", headers: { origin: ORIGIN, "x-owner-fleet": FLEET } });
+    expect((await s.post(`/owner/decline/${ID}`, undefined, ORIGIN, undefined, FLEET, undefined, reading)).status).toBe(409);
+    expect(s.queue.has(ID)).toBe(true);
+    expect((await s.post(`/owner/decline/${ID}`)).status).toBe(200);
+  });
+
+  // A redeploy that replaces the record after a decline was admitted must
+  // not have the new fleet's queue file removed for the old fleet's press.
+  it("removes a declined request only from the record of the fleet the press named", async () => {
+    const s = await start({ queued: [ID] });
+    s.replaceRecordAtRemoval("preprod:4d1e2c3b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f00f#0");
+    const refused = await s.post(`/owner/decline/${ID}`);
+    expect(refused.status).toBe(409);
+    expect(s.queue.has(ID)).toBe(true);
+    expect(s.declined).toEqual([]);
   });
 
   it("refuses a decline that names no request, comes from another page, or lands while a co-sign runs", async () => {

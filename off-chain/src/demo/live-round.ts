@@ -3,7 +3,7 @@
 
 import { existsSync, readFileSync, rmSync } from "node:fs";
 
-import { resolveTxHash } from "@meshsdk/core";
+import { resolveTxHash, SLOT_CONFIG_NETWORK, unixTimeToEnclosingSlot } from "@meshsdk/core";
 import { deserializeTx } from "@meshsdk/core-cst";
 
 import { absentOrUnknown } from "../chain-wait.js";
@@ -74,9 +74,19 @@ export async function signCallKeepingReserve<T extends { fee: bigint | string }>
  * With `file`, the hold outlives the process: a restart picks it up again,
  * and a file that cannot be read stops the agent rather than being ignored.
  */
+/** What a hold knows of the transaction besides its hash: what it moves, for the live panel after a restart. */
+export type HoldDetails = { amount?: string; fee?: string };
+/** A held transaction's lookup: on chain and valid, on chain with failed scripts, plainly absent, or unknown (null). */
+export type Seen = boolean | "failed" | null;
+export type Settled = { state: "landed" | "lapsed" | "failed" | "pending"; txHash: string; details: HoldDetails };
+
 export class RefillHold {
-  private held: { txHash: string; until: number } | undefined;
+  private held: ({ txHash: string; until: number } & HoldDetails) | undefined;
   private dispatched: string | undefined;
+  private sending: HoldDetails = {};
+  // The first lookup after the validity ended that found nothing: absence
+  // counts once a later lookup, in a later check, agrees.
+  private absentOnce: string | undefined;
 
   /** `chainSlot` reads the chain tip's slot, the clock the validity is in. */
   constructor(
@@ -86,7 +96,7 @@ export class RefillHold {
     if (file && existsSync(file)) {
       const h = (() => {
         try {
-          return JSON.parse(readFileSync(file, "utf8")) as { txHash?: unknown; until?: unknown };
+          return JSON.parse(readFileSync(file, "utf8")) as { txHash?: unknown; until?: unknown; amount?: unknown; fee?: unknown };
         } catch {
           return undefined;
         }
@@ -94,20 +104,26 @@ export class RefillHold {
       if (typeof h?.txHash !== "string" || !/^[0-9a-f]{64}$/.test(h.txHash) || !Number.isSafeInteger(h.until)) {
         throw new Error(`the refill hold in ${file} cannot be read; not starting until it is checked`);
       }
-      this.held = { txHash: h.txHash, until: h.until as number };
+      this.held = {
+        txHash: h.txHash,
+        until: h.until as number,
+        ...(typeof h.amount === "string" && /^\d+$/.test(h.amount) ? { amount: h.amount } : {}),
+        ...(typeof h.fee === "string" && /^\d+$/.test(h.fee) ? { fee: h.fee } : {}),
+      };
     }
   }
 
-  get open(): { txHash: string; until: number } | undefined {
+  get open(): ({ txHash: string; until: number } & HoldDetails) | undefined {
     return this.held;
   }
 
-  private set(held: { txHash: string; until: number } | undefined): void {
+  private set(held: ({ txHash: string; until: number } & HoldDetails) | undefined): void {
     if (this.file) {
       if (held) replaceFile(this.file, JSON.stringify(held));
       else rmSync(this.file, { force: true });
     }
     this.held = held;
+    this.absentOnce = undefined;
   }
 
   /**
@@ -115,7 +131,8 @@ export class RefillHold {
    * held by its hash and signed validity end first. A lost answer, a timeout
    * or a 5xx after the bytes left cannot tell whether the transaction reached
    * the node. A refill with no validity end, or a hold that cannot be saved,
-   * is not sent.
+   * is not sent; nor is anything while a transaction is held, the same bytes
+   * included.
    */
   watch<P extends { submitTx(tx: string): Promise<string> }>(provider: P): P {
     return new Proxy(provider, {
@@ -134,22 +151,34 @@ export class RefillHold {
 
   /** A refill's bytes are about to go to the submitter; its validity ends at slot `until`. */
   dispatching(txHash: string, until: number): void {
+    // The hold is the one outstanding operation: a second dispatch, or the
+    // held one's bytes again, waits until the chain settles it.
+    if (this.held) throw new Error(`transaction ${this.held.txHash} is not settled yet; nothing was sent`);
     if (!Number.isSafeInteger(until)) throw new Error("a refill without a validity end is not sent");
-    this.set({ txHash, until });
+    this.set({ txHash, until, ...this.sending });
     this.dispatched = txHash;
+  }
+
+  /** Add what a held transaction moves once it is known, such as its fee from the answer. */
+  note(txHash: string, details: HoldDetails): void {
+    if (this.held?.txHash === txHash) this.set({ ...this.held, ...details });
   }
 
   /**
    * Send one refill through `request`. A failure after its bytes were
    * dispatched is an unknown outcome, already held; one before is rethrown.
+   * `details` are kept with the hold from its dispatch.
    */
-  async send<R>(request: () => Promise<R>): Promise<R | { status: "unknown"; txHash: string }> {
+  async send<R>(request: () => Promise<R>, details: HoldDetails = {}): Promise<R | { status: "unknown"; txHash: string }> {
     this.dispatched = undefined;
+    this.sending = details;
     try {
       return await request();
     } catch (err) {
       if (this.dispatched === undefined) throw err;
       return { status: "unknown", txHash: this.dispatched };
+    } finally {
+      this.sending = {};
     }
   }
 
@@ -160,23 +189,26 @@ export class RefillHold {
 
   /**
    * Read-only reconciliation before a round spends anything: "none" when
-   * nothing is held, "landed" or "lapsed" when the held refill settled (and
-   * is released), "pending" while it may still land or cannot be read.
+   * nothing is held, "landed", "lapsed" or "failed" when the held refill
+   * settled (and is released), "pending" while it may still land or cannot
+   * be read.
    */
-  async check(
-    seen: (txHash: string) => Promise<boolean | null>,
-  ): Promise<{ state: "none" } | { state: "landed" | "lapsed" | "pending"; txHash: string }> {
+  async check(seen: (txHash: string) => Promise<Seen>): Promise<{ state: "none" } | Settled> {
     const settled = await this.settle(seen);
     if (settled.state === "landed") this.release(settled.txHash);
     return settled;
   }
 
-  /** As `check`, but a landed transaction stays held until `release`. */
-  private async settle(
-    seen: (txHash: string) => Promise<boolean | null>,
-  ): Promise<{ state: "none" } | { state: "landed" | "lapsed" | "pending"; txHash: string }> {
+  /**
+   * As `check`, but a landed transaction stays held until `release`. Absence
+   * is final only once the chain's tip is past the validity end and two
+   * lookups made after that, in two checks, found nothing; scripts that
+   * failed on chain settle it at once, with only its collateral moved.
+   */
+  private async settle(seen: (txHash: string) => Promise<Seen>): Promise<{ state: "none" } | Settled> {
     if (!this.held) return { state: "none" };
-    const { txHash, until } = this.held;
+    const { txHash, until, amount, fee } = this.held;
+    const details = { ...(amount ? { amount } : {}), ...(fee ? { fee } : {}) };
     // The tip is read first: a 404 counts as absence only when the lookup
     // came after the validity had ended.
     const expired = await this.chainSlot().then(
@@ -184,9 +216,21 @@ export class RefillHold {
       () => false,
     );
     const shown = await seen(txHash);
-    const state = shown === true ? "landed" : shown === false && expired ? "lapsed" : "pending";
-    if (state === "lapsed") this.set(undefined);
-    return { state, txHash };
+    if (shown === true) return { state: "landed", txHash, details };
+    if (shown === "failed") {
+      this.set(undefined);
+      return { state: "failed", txHash, details };
+    }
+    if (shown === false && expired) {
+      if (this.absentOnce === txHash) {
+        this.set(undefined);
+        return { state: "lapsed", txHash, details };
+      }
+      this.absentOnce = txHash;
+    } else {
+      this.absentOnce = undefined;
+    }
+    return { state: "pending", txHash, details };
   }
 
   /** Stop holding `txHash`, unless another transaction was sent since. */
@@ -198,17 +242,17 @@ export class RefillHold {
    * One round's spending, behind the hold: while a refill is held, `spend`
    * is not called and the round only reports it. One that landed is released
    * then, unless `keepThroughSpend`: a paid call stays held until `spend` has
-   * asked for its receipt, so a restart in between finds it again rather
+   * recorded its receipt work, so a restart in between finds it again rather
    * than forgetting it.
    */
   async gate<T>(
-    seen: (txHash: string) => Promise<boolean | null>,
-    spend: (settled: { state: "none" | "landed" | "lapsed"; txHash?: string }) => Promise<T>,
+    seen: (txHash: string) => Promise<Seen>,
+    spend: (settled: { state: "none" } | Exclude<Settled, { state: "pending" }>) => Promise<T>,
     keepThroughSpend = false,
   ): Promise<{ state: "pending"; txHash: string } | { state: "spent"; value: T }> {
     const held = await (keepThroughSpend ? this.settle(seen) : this.check(seen));
     if (held.state === "pending") return { state: "pending", txHash: held.txHash };
-    const value = await spend(held as { state: "none" | "landed" | "lapsed"; txHash?: string });
+    const value = await spend(held);
     if (keepThroughSpend && held.state === "landed") this.release(held.txHash);
     return { state: "spent", value };
   }
@@ -233,6 +277,41 @@ export async function reserveRefill(
   // The float also pays the refill's own network fee, so less than the least
   // refill could leave it unable to pay a call while spending the last budget.
   return most >= least && (await outflowOf(most)) <= s.budgetLeft ? most : null;
+}
+
+/**
+ * Before either hold opens: a transaction the previous buyer left in its
+ * journal (`legacy`, its `.live-unsettled.json`) is still outstanding, and
+ * this buyer's holds would not see it. It is moved into the matching hold's
+ * file, as the hold reads it, and the journal is removed only then. A
+ * journal that cannot be read, has no end of validity, or meets a hold
+ * already holding something else stops the agent: nothing is sent until
+ * someone checks it.
+ */
+export function adoptLegacyJournal(legacy: string, holds: { payment: string; refill: string }): string | null {
+  if (!existsSync(legacy)) return null;
+  const j = (() => {
+    try {
+      return JSON.parse(readFileSync(legacy, "utf8")) as { txHash?: unknown; until?: unknown; kind?: unknown; amount?: unknown; fee?: unknown };
+    } catch {
+      return undefined;
+    }
+  })();
+  const kind = j?.kind === "payment" || j?.kind === "refill" ? j.kind : null;
+  if (!j || kind === null || typeof j.txHash !== "string" || !/^[0-9a-f]{64}$/.test(j.txHash) || typeof j.until !== "number" || !Number.isFinite(j.until)) {
+    throw new Error(`the previous buyer's journal ${legacy} cannot be taken over; not starting until it is checked`);
+  }
+  const file = holds[kind];
+  if (existsSync(file)) {
+    throw new Error(`the previous buyer's journal ${legacy} and the hold ${file} both name an outstanding transaction; not starting until they are checked`);
+  }
+  // The journal's end is a preprod time; the hold's is the slot holding it.
+  const until = unixTimeToEnclosingSlot(j.until, SLOT_CONFIG_NETWORK.preprod);
+  const amount = typeof j.amount === "string" && /^\d+$/.test(j.amount) ? { amount: j.amount } : {};
+  const fee = typeof j.fee === "string" && /^\d+$/.test(j.fee) && j.fee !== "0" ? { fee: j.fee } : {};
+  replaceFile(file, JSON.stringify({ txHash: j.txHash, until, ...amount, ...fee }));
+  rmSync(legacy);
+  return j.txHash;
 }
 
 /** The slot a signed transaction's validity ends at (its ttl), or NaN when it has none. */
@@ -281,31 +360,76 @@ export function journalLine(stage: string, err: unknown): string {
   return parts.join(", ");
 }
 
+/** How the seller answered a paid call's receipt request. */
+export type Redeemed = "served" | "already redeemed" | `refused (${number})` | "unavailable";
+
 /**
- * Ask the seller to serve the call that payment `txHash` paid for, and say how
- * it answered. The payment is already confirmed when this is asked, so the
- * line reports the receipt apart from it; a failed request is never paid again.
+ * Ask the seller to serve the call that payment `txHash` paid for. Only a
+ * 200 naming that payment is the call served; the seller's own "payment
+ * already used" says it served it before (an answer lost on the way). Any
+ * other answer leaves the receipt to ask for again; the payment is never
+ * sent again.
  */
-export async function serveCall(sellerUrl: string, txHash: string): Promise<string> {
+export async function redeemCall(sellerUrl: string, txHash: string): Promise<Redeemed> {
   try {
     const answer = await fetch(sellerUrl, { headers: { "x-payment-tx": txHash } });
-    return `payment ${txHash} confirmed; seller receipt ${answer.status === 200 ? "served" : `refused (${answer.status})`}`;
+    const body = (await answer.json().catch(() => ({}))) as { paidWith?: unknown; error?: unknown };
+    if (answer.status === 200 && body.paidWith === txHash) return "served";
+    if (answer.status === 402 && body.error === "payment already used") return "already redeemed";
+    return `refused (${answer.status})`;
   } catch (err) {
     console.error(journalLine("seller receipt", err));
-    return `payment ${txHash} confirmed; the seller's receipt could not be read`;
+    return "unavailable";
   }
 }
 
 /**
+ * Calls paid and confirmed on chain whose seller receipt is not matched
+ * yet, kept on disk by payment hash so a restart asks for them again.
+ */
+export class Receipts {
+  constructor(private readonly file: string) {}
+
+  /** The payments still owed a receipt; a file that cannot be read stops the agent rather than forgetting them. */
+  list(): string[] {
+    if (!existsSync(this.file)) return [];
+    const list = JSON.parse(readFileSync(this.file, "utf8")) as unknown;
+    if (!Array.isArray(list) || !list.every((h) => typeof h === "string" && /^[0-9a-f]{64}$/.test(h))) {
+      throw new Error(`the receipts kept in ${this.file} cannot be read; not starting until they are checked`);
+    }
+    return list as string[];
+  }
+
+  add(txHash: string): void {
+    const list = this.list();
+    if (!list.includes(txHash)) replaceFile(this.file, JSON.stringify([...list, txHash]));
+  }
+
+  drop(txHash: string): void {
+    const list = this.list().filter((h) => h !== txHash);
+    if (list.length === 0) rmSync(this.file, { force: true });
+    else replaceFile(this.file, JSON.stringify(list));
+  }
+}
+
+/** Ask for one owed receipt and keep it owed unless the seller served it. */
+export async function redeemOwed(receipts: Receipts, txHash: string, redeem: (txHash: string) => Promise<Redeemed>, log: (line: string) => void): Promise<void> {
+  const answer = await redeem(txHash);
+  log(`seller receipt for payment ${txHash}: ${answer}`);
+  if (answer === "served" || answer === "already redeemed") receipts.drop(txHash);
+}
+
+/**
  * The end of a call whose payment's submit was answered: wait for the
- * payment, ask the seller for the call's receipt, and only then stop holding
- * it, so a restart in between finds the paid call again. A payment not seen
- * in time stays held, and the round that finds it on chain serves it.
+ * payment, say it is confirmed, owe its receipt on disk, and only then stop
+ * holding it, so a restart in between finds the paid call again; then ask
+ * the seller for the receipt. A payment not seen in time stays held, and the
+ * round that finds it on chain owes and asks for its receipt the same way.
  */
 export async function finishCall(
   hold: RefillHold,
   txHash: string,
-  w: { confirm: (txHash: string) => Promise<void>; serve: (txHash: string) => Promise<void>; log: (line: string) => void },
+  w: { confirm: (txHash: string) => Promise<void>; serve: (txHash: string) => Promise<void>; receipts: Receipts; log: (line: string) => void },
 ): Promise<void> {
   try {
     await w.confirm(txHash);
@@ -313,8 +437,16 @@ export async function finishCall(
     console.error(journalLine("payment confirmation", err));
     return w.log(`payment ${txHash} submitted; its confirmation could not be read yet; nothing more is spent until the chain shows it or its validity ends`);
   }
-  await w.serve(txHash);
+  w.log(`payment ${txHash} confirmed`);
+  w.receipts.add(txHash);
   hold.landed();
+  await w.serve(txHash);
+}
+
+/** What a held transaction moved, for its landed line: ": 5.00 ADA, fee 0.05 ADA", or "". */
+function moved(d: HoldDetails): string {
+  if (!d.amount) return "";
+  return `: ${adaText(BigInt(d.amount))}${d.fee ? `, fee ${adaText(BigInt(d.fee))}` : ""}`;
 }
 
 export type RoundStatus = { budgetLeft: bigint; float: bigint; vaultBalance: bigint; frozen: boolean };
@@ -332,8 +464,9 @@ export type RoundStatus = { budgetLeft: bigint; float: bigint; vaultBalance: big
 export async function liveRound(
   round: number,
   w: {
-    refills: { hold: RefillHold; seen: (txHash: string) => Promise<boolean | null> };
-    payments: { hold: RefillHold; seen: (txHash: string) => Promise<boolean | null> };
+    refills: { hold: RefillHold; seen: (txHash: string) => Promise<Seen> };
+    payments: { hold: RefillHold; seen: (txHash: string) => Promise<Seen> };
+    /** Owe a landed payment's receipt and ask for it. */
     serve: (txHash: string) => Promise<void>;
     waiting: () => Promise<string | undefined>;
     status: () => Promise<RoundStatus>;
@@ -342,23 +475,27 @@ export async function liveRound(
     cosignEvery: number;
     price: bigint;
     log: (line: string) => void;
+    /** Named on every round line, such as "agent-3, a round every 30 s": the panel keeps the loop's identity once its start line leaves the log's tail. */
+    identity?: string;
   },
 ): Promise<void> {
   const { log } = w;
   const r = await w.refills.hold.gate(w.refills.seen, (refill) =>
     w.payments.hold.gate(w.payments.seen, async (payment) => {
-      if (refill.state === "landed") log(`refill ${refill.txHash} landed`);
+      if (refill.state === "landed") log(`refill ${refill.txHash} landed${moved(refill.details)}`);
       if (refill.state === "lapsed") log(`refill ${refill.txHash} did not land before its validity ended; it can no longer land`);
+      if (refill.state === "failed") log(`transaction ${refill.txHash} reached the chain but its scripts failed; only its collateral moved`);
       if (payment.state === "lapsed") log(`payment ${payment.txHash} did not land before its validity ended; it can no longer land`);
+      if (payment.state === "failed") log(`transaction ${payment.txHash} reached the chain but its scripts failed; only its collateral moved`);
       if (payment.state === "landed") {
-        log(`payment ${payment.txHash} is on chain`);
-        return w.serve(payment.txHash!);
+        log(`payment ${payment.txHash} is on chain${moved(payment.details)}`);
+        return w.serve(payment.txHash);
       }
       // The queue first: a co-sign that finishes after this read is still
       // seen as waiting, so the balances below never predate its refill.
       const waiting = await w.waiting();
       const s = await w.status();
-      log(`round ${round}: budget left ${adaText(s.budgetLeft)}, float ${adaText(s.float)}, in the vault ${adaText(s.vaultBalance)}${s.frozen ? ", fleet FROZEN" : ""}`);
+      log(`round ${round}: budget left ${adaText(s.budgetLeft)}, float ${adaText(s.float)}, in the vault ${adaText(s.vaultBalance)}${s.frozen ? ", fleet FROZEN" : ""}${w.identity ? `; ${w.identity}` : ""}`);
       if (existsSync(w.pauseFile) && waiting === undefined) {
         return log(`paused for another task: nothing of mine is held, unconfirmed or waits for the owner; spending nothing until ${w.pauseFile} is removed`);
       }

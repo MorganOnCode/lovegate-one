@@ -18,6 +18,21 @@ function laggingIndexer(indexed: Set<string>): ChainProvider {
   return {
     fetchUTxOs: async (hash: string) => (hash === REFILL ? [utxo(FLOAT, 1), utxo(VAULT, 3)] : []),
     fetchAddressUTxOs: async (address: string) => (indexed.has(address) ? [utxo(address, address === FLOAT ? 1 : 3)] : []),
+    // Blockfrost's txs/<hash> and txs/<hash>/utxos for the refill: it spent the vault's earlier output.
+    get: async (url: string) => {
+      if (url === `txs/${REFILL}`) return { hash: REFILL, block: "b".repeat(64), block_height: 4_118_230, block_time: 1_796_990_000, valid_contract: true };
+      if (url === `txs/${REFILL}/utxos`) {
+        return {
+          hash: REFILL,
+          inputs: [{ address: VAULT, tx_hash: "4d".repeat(32), output_index: 0, collateral: false, reference: false }],
+          outputs: [
+            { address: FLOAT, output_index: 1, collateral: false },
+            { address: VAULT, output_index: 3, collateral: false },
+          ],
+        };
+      }
+      throw JSON.stringify({ data: { status_code: 404, error: "Not Found" }, headers: {}, status: 404 });
+    },
   } as unknown as ChainProvider;
 }
 
@@ -79,7 +94,7 @@ describe("waiting for a refill whose vault output an owner's limits change spent
         }
         // Blockfrost's txs/<hash>: the block holding it, by hash and height.
         const placed = { [REFILL]: 4_118_230, [LIMITS]: 4_118_232 }[/^txs\/([0-9a-f]{64})$/.exec(url)?.[1] ?? ""];
-        if (placed) return { hash: url.slice(4), block: placed.toString(16).padStart(64, "b"), block_height: placed, block_time: 1_796_990_000 };
+        if (placed) return { hash: url.slice(4), block: placed.toString(16).padStart(64, "b"), block_height: placed, block_time: 1_796_990_000, valid_contract: true };
         const tx = /^txs\/([0-9a-f]{64})\/utxos$/.exec(url)?.[1];
         if (tx && moves[tx]) return moves[tx];
         throw JSON.stringify({ data: { status_code: 404, error: "Not Found" }, headers: {}, status: 404 });

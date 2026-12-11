@@ -17,6 +17,8 @@ export type LiveState =
   | "frozen"
   /** The vault refused a spend: the budget or another rule held. */
   | "held"
+  /** Paused on purpose: its float is handed to another task. */
+  | "paused"
   /** Its vault is closed. */
   | "closed"
   /** Its last round failed before any rule was checked. */
@@ -127,7 +129,7 @@ export function liveStatus(lines: string[], now: number): LiveStatus {
   const did = (at: number, text: string, hash?: string) => (s.last = { at, text, hash });
   // The seller's answer to a confirmed payment, told on that payment's event.
   const receipt = (hash: string, answer: string, status: string | undefined) => {
-    const told = answer === "served" ? "The seller sent the data." : answer === "unavailable" ? "The seller's answer could not be read." : `The seller did not serve the data (HTTP ${status}).`;
+    const told = answer === "served" ? "The seller sent the data." : answer === "already redeemed" ? "The seller had already sent the data." : answer === "unavailable" ? "The seller's answer could not be read." : `The seller did not serve the data (HTTP ${status}).`;
     const paid = s.events.find((e) => e.kind === "pay" && e.hash === hash);
     if (paid && !paid.text.includes(" The seller")) paid.text += ` ${told}`;
   };
@@ -194,8 +196,12 @@ export function liveStatus(lines: string[], now: number): LiveStatus {
       s.state = "refilling";
       s.doing = `Refilling its wallet with ${x[1]} ADA from the vault`;
       reach(2, at, x[3], "refill");
-    } else if ((x = new RegExp(`^refilled the float from the vault: (${HASH})$`).exec(text))) {
-      const landed = refill?.hash === x[1] ? refill : null;
+    } else if ((x = new RegExp(`^(?:refilled the float from the vault: (${HASH})|refill (${HASH}) landed(?:: ${NUM} ADA(?:, fee ${NUM} ADA)?)?)$`).exec(text))) {
+      x[1] ??= x[2]!;
+      // Its amount and fee from this line when the agent kept them across a
+      // restart, else from its "refilling" line.
+      const told = x[3] ? { hash: x[1], amount: Number(x[3]), fee: Number(x[4] ?? 0) } : null;
+      const landed = refill?.hash === x[1] ? refill : told;
       refill = null;
       reach(4, at, x[1], "refill");
       s.state = refillAlone ? "between" : "paying";
@@ -226,7 +232,9 @@ export function liveStatus(lines: string[], now: number): LiveStatus {
       s.state = "paying";
       s.doing = `Paying the seller ${paying} ADA for a call`;
       reach(2, at, x[2]);
-    } else if ((x = new RegExp(`^payment (${HASH}) confirmed(?:; seller receipt (served|unavailable|refused \\((\\d+)\\)))?$`).exec(text))) {
+    } else if ((x = new RegExp(`^payment (${HASH}) (?:confirmed(?:; seller receipt (served|unavailable|refused \\((\\d+)\\))|; the seller's receipt could not be read)?|is on chain(?:: ${NUM} ADA)?)$`).exec(text))) {
+      if (text.endsWith("could not be read")) x[2] = "unavailable";
+      if (x[4]) paying = Number(x[4]);
       // A payment confirmed again after a restart (its journal kept) counts once.
       const hash = x[1]!;
       const amount = paying || 1;
@@ -240,7 +248,7 @@ export function liveStatus(lines: string[], now: number): LiveStatus {
         event({ at, kind: "pay", text: `Paid the seller ${amount} ADA for a call.`, hash, amount });
       }
       if (x[2]) receipt(hash, x[2], x[3]);
-    } else if ((x = new RegExp(`^seller receipt for payment (${HASH}): (served|unavailable|refused \\((\\d+)\\))$`).exec(text))) {
+    } else if ((x = new RegExp(`^seller receipt for payment (${HASH}): (served|already redeemed|unavailable|refused \\((\\d+)\\))$`).exec(text))) {
       receipt(x[1]!, x[2]!, x[3]);
     } else if ((x = new RegExp(`^payment (${HASH}) submitted; its confirmation (?:or seller receipt )?could not be checked$`).exec(text))) {
       s.payment = null;
@@ -288,6 +296,37 @@ export function liveStatus(lines: string[], now: number): LiveStatus {
         text: x[2]!.startsWith("sent earlier") ? `Its transaction ${short(x[1]!)} never landed and can no longer: nothing moved.` : `Its transaction ${short(x[1]!)} was refused by the vault's on-chain rules: only its collateral moved.`,
         hash: x[1]!,
       });
+    } else if ((x = new RegExp(`^my co-sign request (${HASH}) was co-signed and landed$`).exec(text))) {
+      s.waitingFor = null;
+      s.state = "between";
+      event({ at, kind: "ask", text: `Your approved refill ${short(x[1]!)} landed in its wallet.`, hash: x[1]! });
+    } else if ((x = new RegExp(`^(?:co-sign queue file (${HASH}) cannot be read|my expired co-sign request (${HASH}) cannot be checked on chain yet); spending nothing until`).exec(text))) {
+      s.state = "confirming";
+      s.payment = null;
+      s.doing = x[1] ? "Holding: one of its approval requests cannot be read" : `Checking the chain for its expired approval request ${short(x[2]!)}`;
+    } else if ((x = new RegExp(`^round \\d+: (refill|payment) (${HASH}) is not seen on chain yet; spending nothing until it lands or its validity ends$`).exec(text))) {
+      s.state = "confirming";
+      s.payment = null;
+      s.doing = `Checking the chain for its ${x[1]} ${short(x[2]!)}`;
+    } else if ((x = new RegExp(`^(refill|payment) (${HASH}) did not land before its validity ended; it can no longer land$`).exec(text))) {
+      s.state = "between";
+      event({ at, kind: "info", text: `Its ${x[1]} ${short(x[2]!)} never landed and can no longer: nothing moved.`, hash: x[2]! });
+    } else if ((x = new RegExp(`^(?:a ${NUM} ADA payment for a call was|a refill of ${NUM} ADA(?: \\(the float, ${NUM} ADA, is near its fee reserve\\))?:) sent as (${HASH}), outcome unknown; nothing more is (?:spent|sent) until the chain shows it or its validity ends$`).exec(text))) {
+      const what = x[1] ? "payment" : "refill";
+      refill = null;
+      s.state = "confirming";
+      s.payment = null;
+      s.doing = `Checking the chain for its ${what} ${short(x[4]!)}`;
+      did(at, `sent a ${what} it has not heard back about`, x[4]);
+      event({ at, kind: "info", text: `It sent ${what} ${short(x[4]!)} but did not hear back; it spends nothing until the chain shows it or its validity ends.`, hash: x[4] });
+    } else if ((x = new RegExp(`^took over transaction (${HASH}) from the previous buyer's journal`).exec(text))) {
+      s.state = "confirming";
+      s.payment = null;
+      s.doing = `Checking the chain for its transaction ${short(x[1]!)}`;
+    } else if (text.startsWith("paused for another task")) {
+      s.state = "paused";
+      s.payment = null;
+      s.doing = "Paused: its wallet is lent to another task";
     } else if ((x = new RegExp(`^removed my expired co-sign request (${HASH})$`).exec(text))) {
       s.waitingFor = null;
       s.state = "between";
@@ -376,7 +415,7 @@ export function liveStatus(lines: string[], now: number): LiveStatus {
   // A payment waits up to a few minutes for the chain, so silence counts as
   // stopped only well past that and past a round.
   s.running = s.lastLineAt !== null && now - s.lastLineAt < Math.max(10 * 60_000, 3 * (s.roundSeconds ?? 0) * 1000);
-  const resting = s.state === "between" || s.state === "held" || s.state === "error" || s.state === "waiting" || s.state === "confirming" || s.state === "frozen";
+  const resting = s.state === "between" || s.state === "held" || s.state === "error" || s.state === "waiting" || s.state === "confirming" || s.state === "frozen" || s.state === "paused";
   s.nextRoundAt = s.running && resting && s.roundSeconds !== null && s.lastLineAt !== null ? s.lastLineAt + s.roundSeconds * 1000 : null;
   s.events = s.events.slice(-40);
   return s;

@@ -285,6 +285,81 @@ describe("the live agent's status, read from its log", () => {
     expect([s.running, s.nextRoundAt]).toEqual([false, null]);
   });
 
+  // The buyer holds a payment or refill whose answer was lost until the chain
+  // settles it (live-round.ts, live-agent.ts): the console must say it is
+  // checking the chain, count a held payment once it is found on chain, and
+  // say a lapsed one moved nothing. Lines in the format those files write.
+  it("follows a held payment or refill through the recovering buyer's own lines", () => {
+    const lines = [
+      ...start,
+      "2026-12-11T10:14:00Z building a 1.00 ADA payment for a call",
+      `2026-12-11T10:14:03Z a 1.00 ADA payment for a call was sent as ${PAY}, outcome unknown; nothing more is spent until the chain shows it or its validity ends`,
+    ];
+    const held = liveStatus(lines, T("2026-12-11T10:14:04Z"));
+    expect([held.state, held.doing, held.payments]).toEqual(["confirming", "Checking the chain for its payment ced65af9…", []]);
+
+    lines.push(`2026-12-11T10:14:30Z round 32: payment ${PAY} is not seen on chain yet; spending nothing until it lands or its validity ends`);
+    expect(liveStatus(lines, T("2026-12-11T10:14:31Z")).state).toBe("confirming");
+
+    lines.push(`2026-12-11T10:15:00Z payment ${PAY} is on chain`, `2026-12-11T10:15:01Z payment ${PAY} confirmed; the seller's receipt could not be read`);
+    const paid = liveStatus(lines, T("2026-12-11T10:15:02Z"));
+    expect(paid.payments).toEqual([{ at: T("2026-12-11T10:15:00Z"), hash: PAY, amount: 1 }]);
+    expect(paid.events.at(-1)?.text).toBe("Paid the seller 1 ADA for a call. The seller's answer could not be read.");
+
+    lines.push(
+      "2026-12-11T10:15:30Z building a refill of 5.00 ADA from the vault",
+      `2026-12-11T10:15:33Z refilling the float with 5.00 ADA from the vault, fee 0.05 ADA: ${REFILL}`,
+      `2026-12-11T10:18:33Z refill ${REFILL} was sent but not seen landing in time; outcome unknown, not sent again`,
+      `2026-12-11T10:19:00Z refill ${REFILL} did not land before its validity ended; it can no longer land`,
+    );
+    const lapsed = liveStatus(lines, T("2026-12-11T10:19:01Z"));
+    expect(lapsed.events.filter((e) => e.kind === "refill")).toEqual([]);
+    expect(lapsed.events.at(-1)?.text).toBe("Its refill 72f95fe3… never landed and can no longer: nothing moved.");
+  });
+
+  it("reads a refill that landed and an approved request that landed, in the recovering buyer's words", () => {
+    const lines = [
+      ...start,
+      `2026-12-11T10:14:00Z asked the owner to co-sign a refill of 13.00 ADA (the float, 1.20 ADA, is near its fee reserve): ${ASK}`,
+    ];
+    const asked = liveStatus(lines, T("2026-12-11T10:14:01Z"));
+    expect([asked.state, asked.waitingFor]).toEqual(["waiting", ASK]);
+    lines.push(`2026-12-11T10:16:00Z my co-sign request ${ASK} was co-signed and landed`);
+    expect(liveStatus(lines, T("2026-12-11T10:16:01Z")).waitingFor).toBeNull();
+
+    lines.push(
+      "2026-12-11T10:16:30Z building a refill of 5.00 ADA from the vault",
+      `2026-12-11T10:16:33Z refilling the float with 5.00 ADA from the vault, fee 0.05 ADA: ${REFILL}`,
+      `2026-12-11T10:16:50Z refill ${REFILL} landed`,
+    );
+    const landed = liveStatus(lines, T("2026-12-11T10:16:51Z"));
+    expect(landed.events.filter((e) => e.kind === "refill")).toEqual([
+      { at: T("2026-12-11T10:16:50Z"), kind: "refill", text: "Its refill of 5 ADA from the vault landed in its wallet, under the approval limit; 0.05 ADA fee to the protocol.", hash: REFILL, amount: 5, fee: 0.05 },
+    ]);
+  });
+
+  // After a restart the log's tail can lack the lines that built a held
+  // transaction: the buyer says what it moved on the line that settles it.
+  it("moves a refill or a payment found after a restart by the amounts on its own line, once", () => {
+    const lines = [
+      ...start,
+      `2026-12-11T10:14:00Z refill ${REFILL} landed: 5.00 ADA, fee 0.05 ADA`,
+      `2026-12-11T10:14:30Z refill ${REFILL} landed: 5.00 ADA, fee 0.05 ADA`,
+      `2026-12-11T10:15:00Z payment ${PAY} is on chain: 1.00 ADA`,
+      `2026-12-11T10:15:01Z seller receipt for payment ${PAY}: already redeemed`,
+    ];
+    const s = liveStatus(lines, T("2026-12-11T10:15:02Z"));
+    expect(s.events.filter((e) => e.kind === "refill").map((e) => [e.amount, e.fee])).toEqual([[5, 0.05]]);
+    expect(s.payments).toEqual([{ at: T("2026-12-11T10:15:00Z"), hash: PAY, amount: 1 }]);
+    expect(s.events.at(-1)?.text).toBe("Paid the seller 1 ADA for a call. The seller had already sent the data.");
+  });
+
+  // A handover pause is the agent's own choice, not a limit the vault held.
+  it("reads a handover pause as paused, not as a limit held", () => {
+    const s = liveStatus([...start, "2026-12-11T10:14:00Z paused for another task: nothing of mine is held, unconfirmed or waits for the owner; spending nothing until live-agent-pause-agent-3 is removed"], T("2026-12-11T10:14:01Z"));
+    expect([s.state, s.doing]).toEqual(["paused", "Paused: its wallet is lent to another task"]);
+  });
+
   it("skips lines it does not know, such as a key's text, rather than show them", () => {
     const s = liveStatus([...start, "2026-12-11T10:14:00Z OWNER_MNEMONIC=abandon ability able"], T("2026-12-11T10:14:01Z"));
     expect(JSON.stringify(s)).not.toContain("abandon");
