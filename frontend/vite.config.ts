@@ -3,6 +3,7 @@ import { networkInterfaces } from "node:os";
 import { resolve } from "node:path";
 
 import { answerInertly, blockfrostRelay, consoleProvider } from "agentic-defi-off-chain/blockfrost-relay";
+import { liveStatus } from "agentic-defi-off-chain/live-status";
 import { mergeEnvSources, providerEnvFile, readEnvFile, viteEnvSources } from "agentic-defi-off-chain/provider-env";
 
 import { defineConfig, type Plugin, type ProxyOptions } from "vite";
@@ -35,6 +36,20 @@ function networkOf(value: string | undefined): Network {
 // Authorization of the local page leaves the machine. Koios gets an
 // Authorization header only from the configured KOIOS_API_KEY.
 const KOIOS_REQUEST_HEADERS = new Set(["accept", "accept-encoding", "content-length", "content-type", "host"]);
+
+/** The last `bytes` of a growing log as whole lines: a cut-off first line is dropped. */
+function logTail(path: string, bytes: number): string[] {
+  const size = statSync(path).size;
+  const tail = Buffer.alloc(Math.min(size, bytes));
+  const fd = openSync(path, "r");
+  try {
+    readSync(fd, tail, 0, tail.length, size - tail.length);
+  } finally {
+    closeSync(fd);
+  }
+  const lines = tail.toString("utf-8").trimEnd().split("\n");
+  return size > tail.length ? lines.slice(1) : lines;
+}
 
 function localFiles(network: Network): Plugin {
   // The CLI queues refills per deployment; ids are transaction hashes only.
@@ -71,23 +86,15 @@ function localFiles(network: Network): Plugin {
             });
           return json(200, items);
         }
-        if (req.url === "/api/live-agent" && req.method === "GET") {
+        if ((req.url === "/api/live-agent" || req.url === "/api/live-agent/status") && req.method === "GET") {
           // The live demo agent's own log (live-agent.ts): rounds, payments,
           // refills and refusals, never a key. Absent outside the live demo.
           const path = resolve(dataRoot, "off-chain", "live-agent.log");
           if (!existsSync(path)) return json(404, { error: "no live agent here" });
-          // Only the file's last 16 KiB: the log grows for as long as the demo runs.
-          const size = statSync(path).size;
-          const tail = Buffer.alloc(Math.min(size, 16_384));
-          const fd = openSync(path, "r");
-          try {
-            readSync(fd, tail, 0, tail.length, size - tail.length);
-          } finally {
-            closeSync(fd);
-          }
-          const lines = tail.toString("utf-8").trimEnd().split("\n");
-          // A cut-off first line is dropped.
-          return json(200, (size > tail.length ? lines.slice(1) : lines).slice(-40));
+          const lines = logTail(path, req.url === "/api/live-agent" ? 16_384 : 262_144);
+          // The status reads about an hour of rounds at a 30 s pace, so its
+          // payment count covers the budget period; the raw panel shows 40 lines.
+          return req.url === "/api/live-agent" ? json(200, lines.slice(-40)) : json(200, liveStatus(lines, Date.now()));
         }
         const done = /^\/api\/pending\/([0-9a-f]{64})$/.exec(req.url ?? "");
         if (done && req.method === "DELETE") {
@@ -184,6 +191,11 @@ export default defineConfig(({ command, mode, isPreview }) => {
     server: {
       port: Number(process.env.FRONTEND_PORT ?? 5173),
       host: "127.0.0.1",
+      // The hosted demo is also reached through an HTTPS name in front of it
+      // (tailscale serve), which the dev server refuses unless it is named.
+      ...(relay && process.env.CONSOLE_PUBLIC_HOST ? { allowedHosts: [process.env.CONSOLE_PUBLIC_HOST.trim()] } : {}),
+      // The hosted page does not reload itself on file changes.
+      ...(relay ? { hmr: false } : {}),
       // Vite already refuses .env files; the CLI's agent key file and its
       // temporary copies are refused too, wherever they sit.
       fs: { deny: [".env", ".env.*", "*.{crt,pem}", "**/.git/**", "**/.agent-keys.json*"] },

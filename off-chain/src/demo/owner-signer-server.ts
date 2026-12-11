@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
+import { existsSync, rmSync } from "node:fs";
 import { createInterface } from "node:readline";
 
-import { createProvider, deploymentName, describeConnection, loadDeployment, loadEnv, providerEnvFile, resolveNetwork } from "../node.js";
+import { createProvider, deploymentName, describeConnection, loadDeployment, loadEnv, pendingPath, providerEnvFile, resolveNetwork } from "../node.js";
 import { fleetIdentity, requirePublicPreprod } from "./live-boundary.js";
 import { createOwnerSigner } from "./owner-signer.js";
 
@@ -33,6 +34,15 @@ const server = createOwnerSigner({
   origins,
   fleet: () => fleetIdentity(loadDeployment(record)),
   vaults: () => (loadDeployment(record)?.vaults ?? []).map((v) => ({ name: v.name, ada: v.budget.policyId === "" })),
+  decline: (id) => {
+    const d = loadDeployment(record);
+    if (!d) return false;
+    const path = pendingPath(d, id);
+    if (!existsSync(path)) return false;
+    rmSync(path);
+    console.log(`declined ${id}`);
+    return true;
+  },
   run: (argv, line) =>
     new Promise((resolve, reject) => {
       // The arguments are checked words, passed as a list: no shell reads them.

@@ -1,0 +1,1152 @@
+import "./globals";
+import "./demo.css";
+
+import { BlockfrostProvider, KoiosProvider, type IFetcher } from "@meshsdk/core";
+import {
+  blockfrostThrough,
+  budgetLeft,
+  contextOf,
+  type DeploymentRecord,
+  Fleet,
+  fleetIdentity,
+  fleetOf,
+  floatHoldings,
+  parseDeployment,
+  type PendingCosign,
+  periodEnd,
+  ProtocolFee,
+  queueRow,
+  trailCsv,
+  trailFileName,
+  trailRows,
+  Vault,
+  type VaultDeployment,
+  type VaultHistory,
+  vaultHistory,
+} from "agentic-defi-off-chain";
+import type { LiveEvent, LiveStatus } from "agentic-defi-off-chain/live-status";
+
+import { connectWallet, installedWallets } from "./wallet";
+
+// The hosted live demo's console (entry.ts loads it when the dev server
+// relays an owner signer). It tells the demo as three steps - the owner funds
+// a vault, the agent spends inside its limits, the owner approves anything
+// bigger - and shows money moving as each step lands on chain.
+//
+// Where each figure comes from:
+// - the live agent's log, parsed by the dev server (/api/live-agent/status)
+//   every 5 seconds: what the agent is doing, its payment's stage, the
+//   figures it read at the start of its round, and its confirmed payments;
+// - the co-sign queue (/api/pending) every 5 seconds;
+// - the chain, through the dev server's relay, every 90 seconds and after
+//   each owner action: the fleet's freeze, each vault's balance and budget,
+//   the protocol fee, and the hero vault's spends this period.
+// Motion runs only when a reading changes: a payment or refill the page has
+// not seen before moves a coin; the first reading only draws.
+
+declare const __NETWORK__: "preprod" | "preview" | "mainnet";
+declare const __BLOCKFROST_RELAY__: boolean;
+const network = __NETWORK__;
+
+/** Koios through the dev server's relay, as main.ts does: Koios sends no CORS header. */
+function koiosThroughDevServer(koios: KoiosProvider): KoiosProvider {
+  (koios as unknown as { _axiosInstance: { defaults: { baseURL: string } } })._axiosInstance.defaults.baseURL = `${location.origin}/koios/api/v1`;
+  return koios;
+}
+// The hosted demo never holds a provider key: it reads through the server's
+// Blockfrost relay when the server has one, else Koios through the server.
+const provider = __BLOCKFROST_RELAY__
+  ? blockfrostThrough(`${location.origin}/blockfrost`, 1)
+  : koiosThroughDevServer(new KoiosProvider(network === "mainnet" ? "api" : network));
+const input = { provider: provider as unknown as IFetcher & BlockfrostProvider, network };
+
+const ADA = 1_000_000;
+const toAda = (l: bigint) => Number(l) / ADA;
+const fmt = (n: number) => n.toFixed(2);
+const fmtShort = (n: number) => (Number.isInteger(n) ? String(n) : fmt(n));
+const hhmm = (t: number) => new Date(t).toISOString().slice(11, 16);
+const mmss = (ms: number) => {
+  const s = Math.max(0, Math.ceil(ms / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+};
+const shortHash = (h: string) => `${h.slice(0, 4)}…${h.slice(-4)}`;
+const explorer = (hash: string) => `https://${network === "mainnet" ? "" : `${network}.`}cardanoscan.io/transaction/${hash}`;
+const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const per = (interval: number) => (interval === 3_600_000 ? "hour" : interval === 86_400_000 ? "day" : `${interval / 3_600_000} h`);
+const thisPer = (interval: number) => (interval === 3_600_000 ? "this hour" : interval === 86_400_000 ? "today" : "this period");
+
+function h(tag: string, attrs: Record<string, string> = {}, ...children: (Node | string)[]): HTMLElement {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+  for (const c of children) el.append(c);
+  return el;
+}
+const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector(sel) as T;
+
+// ---------------------------------------------------------------- state
+
+type ChainVault = { open: boolean; balance: number; used: number; at: number };
+type Job = {
+  id?: string;
+  action?: string;
+  state?: string;
+  log?: string[];
+  error?: string;
+};
+type OwnerPlace = "s1" | "s3" | "stop" | "limits";
+
+const S = {
+  d: null as DeploymentRecord | null,
+  hero: null as VaultDeployment | null,
+  live: null as LiveStatus | null,
+  pending: [] as { file: string; request: PendingCosign }[],
+  frozen: null as boolean | null,
+  vaults: new Map<string, ChainVault>(),
+  wallet: null as { ada: number; at: number } | null,
+  feeFloor: null as number | null,
+  feeRate: null as number | null,
+  history: null as VaultHistory | null,
+  /** The owner signer answers and acts on this page's deployment. */
+  signer: false,
+  signerWhy: "",
+  job: null as (Job & { place: OwnerPlace; kind: string }) | null,
+  /** An owner action whose outcome the page could not read: owner controls stay off. */
+  unresolved: null as string | null,
+  note: "",
+  /** Hashes already drawn, so each payment or refill moves a coin once. */
+  seen: new Set<string>(),
+  /** Spends the hero's history has read; a refill it has not read asks for a new reading. */
+  seenHistory: new Set<string>(),
+  firstLive: true,
+  liveError: false,
+};
+
+// ---------------------------------------------------------------- skeleton
+
+function skeleton(): void {
+  $("#app").outerHTML = `
+<div class="wrap" id="app">
+  <header class="top">
+    <div class="brand">
+      <div class="mark" aria-hidden="true">dx</div>
+      <div>
+        <h1>devex-hackathon</h1>
+        <p>Give your AI agent a budget, not your wallet.</p>
+      </div>
+    </div>
+    <div class="chips">
+      <span class="chip">Network <b>${network === "mainnet" ? "Mainnet" : `${network[0]!.toUpperCase()}${network.slice(1)}, test ADA`}</b></span>
+      <span class="chip">Owner <b>demo key on this server</b> · no wallet needed</span>
+    </div>
+  </header>
+  <p class="lede">You put test ADA in a vault for each AI agent. The agent can take only its budget each period, and any single refill over your approval limit waits for you. The Cardano chain enforces both.</p>
+  <p class="notice" id="notice" role="alert" hidden></p>
+
+  <div class="banner" id="banner" hidden role="status">
+    <span class="ico" aria-hidden="true">!</span>
+    <p id="banner-text"></p>
+    <span class="count" id="banner-count"></span>
+  </div>
+
+  <section class="steps" aria-label="How the demo goes">
+    <article class="card step" id="step1">
+      <div class="k"><span class="num">1</span> You</div>
+      <h3 id="s1-title">Fund the agent's vault</h3>
+      <p class="say">The money stays in a vault on chain. Only you can take it all back.</p>
+      <p class="state" id="s1-state">Reading the vault…</p>
+      <div class="act" id="s1-act"></div>
+    </article>
+    <article class="card step now" id="step2">
+      <div class="k"><span class="num">2</span> The agent</div>
+      <h3>Watch it spend inside its limits</h3>
+      <p class="say" id="s2-say"></p>
+      <p class="state" id="s2-state">Reading the agent…</p>
+      <div class="act"><span class="muted" id="s2-sub">Nothing to press: it runs by itself.</span></div>
+    </article>
+    <article class="card step" id="step3">
+      <div class="k"><span class="num">3</span> You</div>
+      <h3>Approve anything bigger</h3>
+      <p class="say" id="s3-say"></p>
+      <div id="s3-body"><p class="state">Nothing to approve yet</p></div>
+      <div class="act" id="s3-act"></div>
+    </article>
+  </section>
+
+  <div class="grid">
+    <div class="col">
+      <section class="card" id="hero" aria-labelledby="hero-name">
+        <div class="body">
+          <div class="who" style="justify-content: space-between; flex-wrap: wrap">
+            <div class="who">
+              <div class="av" aria-hidden="true" id="hero-av"></div>
+              <div>
+                <h2 id="hero-name"></h2>
+                <p>Buys data from a paid API, one call at a time. Runs on this server.</p>
+              </div>
+            </div>
+            <span class="pill" id="hero-pill"></span>
+          </div>
+
+          <div class="doing">
+            <div>
+              <div class="lbl">Doing now</div>
+              <div class="what" id="now-what">Reading its log…</div>
+              <div id="now-track"></div>
+            </div>
+            <div class="ringwrap">
+              <div class="ring" aria-hidden="true">
+                <svg viewBox="0 0 44 44"><circle cx="22" cy="22" r="19" fill="none" stroke="var(--line)" stroke-width="4"/><circle id="ring-arc" cx="22" cy="22" r="19" fill="none" stroke="var(--accent)" stroke-width="4" stroke-linecap="round" stroke-dasharray="119.4" stroke-dashoffset="0"/></svg>
+                <span class="t" id="ring-t">–</span>
+              </div>
+              <span>Next<br>round</span>
+            </div>
+            <div class="last" id="now-last"></div>
+          </div>
+
+          <div class="flow" id="flow" aria-label="Where the money goes">
+            <div class="node" id="n-owner"><div class="nl">You</div><div class="nv" style="font-size:var(--t-md)">Owner</div><div class="ns">demo key</div></div>
+            <div class="edge" aria-hidden="true"></div>
+            <div class="node vault" id="n-vault"><div class="nl" id="l-vault">The vault</div><div class="nv"><span id="v-vault">–</span> <small>ADA</small></div><div class="ns">yours to take back</div></div>
+            <div class="edge gate" aria-hidden="true"><span class="gatebox" id="gate"></span></div>
+            <div class="node" id="n-wallet"><div class="nl" id="l-wallet">Its wallet</div><div class="nv"><span id="v-wallet">–</span> <small>ADA</small></div><div class="ns">it pays from here</div></div>
+            <div class="edge" aria-hidden="true"></div>
+            <div class="node" id="n-seller"><div class="nl">Data seller</div><div class="nv"><span id="v-calls">–</span> <small>calls</small></div><div class="ns" id="l-calls"></div></div>
+            <div class="feeline"><div class="node" id="n-fee"><span class="nl">Protocol fee per refill</span><span class="nv" id="v-fee">–</span><span class="ns" id="v-fees"></span></div></div>
+            <div class="coins" id="coins"></div>
+          </div>
+
+          <div class="meter">
+            <div class="mhead">
+              <h3 id="b-title">Budget this period</h3>
+              <span class="big"><span id="b-left">–</span> <small id="b-of"></small></span>
+            </div>
+            <div class="bar" id="bar" role="meter" aria-label="Budget used this period" aria-valuemin="0"></div>
+            <div class="mfoot"><span id="b-used"></span><span id="b-reset"></span></div>
+          </div>
+
+          <div class="meter">
+            <div class="mhead">
+              <h3 id="p-title">Paid to the seller this period</h3>
+              <span class="muted" style="font-size:var(--t-sm)"><b id="p-paid" style="color:var(--fg)">–</b> · one block per paid call</span>
+            </div>
+            <div class="ticks" id="ticks" aria-hidden="true"></div>
+          </div>
+
+          <div class="facts">
+            <div>Approval needed above<b id="f-cosign">–</b></div>
+            <div>Agent key valid until<b id="f-expiry">–</b></div>
+            <div>Most it can lose this period<b id="f-loss">–</b></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card" id="feedcard" aria-labelledby="feed-h">
+        <header><h2 id="feed-h">What happened</h2><span class="muted" style="font-size:var(--t-xs)">newest first · times in UTC</span></header>
+        <div class="body" style="padding: var(--s2) 0 var(--s2)">
+          <ul class="feed" id="feed"></ul>
+        </div>
+      </section>
+    </div>
+
+    <div class="col">
+      <section class="card" id="rostercard" aria-labelledby="roster-h">
+        <header><h2 id="roster-h">Your agents</h2><span class="muted" style="font-size:var(--t-xs)" id="roster-count"></span></header>
+        <div class="body" style="padding: var(--s3) 0 var(--s2)">
+          <ul class="roster" id="roster"></ul>
+        </div>
+      </section>
+
+      <section class="card stopbox" id="stopbox" aria-labelledby="stop-h">
+        <h2 id="stop-h">Emergency stop</h2>
+        <p id="stop-say">If something looks wrong, stop every agent taking money from its vault. Money already in an agent's wallet stays spendable.</p>
+        <div id="stop-job"></div>
+        <div><button class="btn stop" type="button" id="btn-freeze">Freeze all agents</button></div>
+      </section>
+
+      <section class="card" id="morecard" aria-label="More">
+        <details class="more"><summary>Fees the protocol earned</summary><div class="in kv" id="m-fees"></div></details>
+        <details class="more"><summary id="m-limits-h">Change the agent's limits</summary><div class="in" id="m-limits"></div></details>
+        <details class="more" id="m-log-d"><summary>The agent's raw log</summary><div class="in"><pre id="rawlog">Opening…</pre></div></details>
+        <details class="more"><summary>Download the spending trail</summary><div class="in" id="m-trail">Reading the vault's history…</div></details>
+        <details class="more"><summary>Check my wallet</summary><div class="in" id="m-wallet"></div></details>
+      </section>
+    </div>
+  </div>
+</div>
+<dialog id="dlg-freeze" aria-labelledby="dlg-h">
+  <h2 id="dlg-h">Freeze all agents?</h2>
+  <p>Every agent stops taking money from its vault until you unfreeze. Money already in an agent's wallet stays spendable.</p>
+  <p>It takes two transactions on chain: a proposal, then the change after the fleet's waiting time. Allow a few minutes.</p>
+  <div class="row"><button class="btn" type="button" id="dlg-cancel">Cancel</button><button class="btn danger" type="button" id="dlg-ok">Freeze all agents</button></div>
+</dialog>`;
+}
+
+// ---------------------------------------------------------------- owner actions
+
+/** Owner actions go to the server's signer only, and only while it acts on this page's deployment. */
+function ownerOff(): string {
+  if (S.unresolved) return `Owner actions are off until the outcome of ${S.unresolved} is known.`;
+  if (!S.signer) return S.signerWhy || "Reaching the owner signer…";
+  return "";
+}
+
+async function readSigner(d: DeploymentRecord): Promise<void> {
+  let info: { connection?: string; fleet?: string | null } | null = null;
+  try {
+    const res = await fetch("/api/owner/info");
+    info = res.ok && (res.headers.get("content-type") ?? "").includes("json") ? await res.json() : null;
+  } catch {
+    info = null;
+  }
+  S.signer = Boolean(info?.fleet && info.fleet === fleetIdentity(d) && info.connection?.startsWith(`${network} via `));
+  S.signerWhy = S.signer
+    ? ""
+    : info
+      ? "This server's owner signer acts on another deployment or network than this page shows, so owner actions are off."
+      : "This server's owner signer is not answering, so owner actions are off until it does.";
+}
+
+const randomId = () => [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("");
+
+/**
+ * Start one owner action and follow it to its end. A request whose answer
+ * was lost, or a job whose status stops answering, is never sent again: the
+ * owner controls stay off until the server's record or the operator's own
+ * check of the chain settles it.
+ */
+async function runOwner(place: OwnerPlace, kind: string, path: string, body?: unknown): Promise<void> {
+  if (S.job || ownerOff()) return;
+  S.job = { place, kind, state: "starting", log: [] };
+  S.note = "";
+  draw();
+  const requestId = randomId();
+  let res: Response;
+  let job: Job;
+  try {
+    res = await fetch(`/api/owner${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-owner-request": requestId },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    job = await res.json();
+  } catch {
+    return recoverRequest(requestId, kind, place);
+  }
+  if (res.status >= 400 && res.status < 500 && job.error) {
+    S.job = null;
+    S.note = `Not started: ${job.error}.`;
+    draw();
+    return;
+  }
+  if (!res.ok || !job.id) return recoverRequest(requestId, kind, place);
+  await followJob({ ...job, place, kind });
+}
+
+async function followJob(job: Job & { place: OwnerPlace; kind: string }): Promise<void> {
+  let done = job;
+  S.job = done;
+  draw();
+  while (done.state === "running") {
+    await new Promise((r) => setTimeout(r, 3000));
+    try {
+      const res = await fetch(`/api/owner/jobs/${job.id}`);
+      if (res.status === 404) return lockUnknown(`"${job.action}"`, true, () => void followJob(job));
+      if (!res.ok) throw new Error(`status ${res.status}`);
+      done = { ...(await res.json()), place: job.place, kind: job.kind };
+      S.job = done;
+      draw();
+    } catch {
+      return lockUnknown(`"${job.action}"`, false, () => void followJob(job));
+    }
+  }
+  S.unresolved = null;
+  S.note =
+    done.state === "done"
+      ? ""
+      : `Stopped: ${done.action}. ${(done.log ?? []).filter((l) => l.startsWith("failed: ")).map((l) => l.slice(8)).join(" ")}`;
+  if (done.state === "done") ownerLanded(done);
+  S.job = null;
+  draw();
+  void readChain();
+}
+
+async function recoverRequest(requestId: string, kind: string, place: OwnerPlace): Promise<void> {
+  try {
+    const res = await fetch(`/api/owner/requests/${requestId}`);
+    if (res.status === 404) return lockUnknown(`the "${kind}" press`, true, () => void recoverRequest(requestId, kind, place));
+    if (!res.ok) throw new Error(`status ${res.status}`);
+    return await followJob({ ...(await res.json()), place, kind });
+  } catch {
+    lockUnknown(`the "${kind}" press`, false, () => void recoverRequest(requestId, kind, place));
+  }
+}
+
+/** Turn owner actions off and say what is known; `missing` offers the operator's own chain check as the way out. */
+function lockUnknown(what: string, missing: boolean, retry: () => void): void {
+  S.job = null;
+  S.unresolved = what;
+  const box = $("#notice");
+  const again = h("button", { class: "btn", type: "button" }, "Check again");
+  again.addEventListener("click", () => {
+    box.replaceChildren("Checking its status…");
+    retry();
+  });
+  const parts: (Node | string)[] = [
+    missing
+      ? `The server keeps no record of ${what}; it may have restarted, so whether it ran is unknown. Check the vault and the fleet on chain before pressing again. `
+      : `The status of ${what} could not be read; it may still finish. Do not start it again. `,
+    again,
+  ];
+  if (missing) {
+    const ok = h("button", { class: "btn quiet", type: "button" }, "I checked the chain: turn owner actions back on");
+    ok.addEventListener("click", () => {
+      S.unresolved = null;
+      box.hidden = true;
+      draw();
+    });
+    parts.push(" ", ok);
+  }
+  box.replaceChildren(...parts);
+  box.hidden = false;
+  draw();
+}
+
+/** A finished owner action's money, drawn moving once. */
+function ownerLanded(job: Job & { kind: string }): void {
+  const hash = (job.log ?? []).map((l) => /([0-9a-f]{64})$/.exec(l)?.[1]).filter(Boolean).at(-1);
+  if (hash) S.seen.add(hash);
+  if (job.kind === "deposit") {
+    coin("#n-owner", "#n-vault", "50");
+    flash("#n-vault");
+  } else if (job.kind === "approve") {
+    coin("#n-vault", "#n-wallet", "refill");
+    coin("#n-vault", "#n-fee", "fee", true);
+    flash("#n-wallet");
+  }
+}
+
+/** The receipt's stages as a track: which of `labels` are done. */
+function jobStage(job: Job & { kind: string }): { labels: string[]; i: number } {
+  const log = job.log ?? [];
+  if (job.kind === "freeze" || job.kind === "unfreeze") {
+    const labels = ["Proposed", "Waiting to apply", "Applied"];
+    const i = log.some((l) => /\(apply\)/.test(l)) ? 3 : log.some((l) => l.startsWith("waiting until")) ? 1 : log.some((l) => /\(propose\)/.test(l)) ? 1 : 0;
+    return { labels, i };
+  }
+  // The signer reports a deposit or co-sign once it is on chain; until then
+  // the server is signing and sending it, which the page cannot see apart.
+  return { labels: ["Asked", "Signing", "On chain"], i: job.state === "done" ? 3 : job.state === "starting" ? 0 : 1 };
+}
+
+// ---------------------------------------------------------------- reading
+
+async function readDeployment(): Promise<void> {
+  const res = await fetch("/api/deployment");
+  if (!res.ok) throw new Error(`No deployment for ${network} on this server.`);
+  const d = parseDeployment(await res.text());
+  S.d = d;
+  const name = S.live?.vault;
+  S.hero = d.vaults.find((v) => v.name === name) ?? S.hero ?? d.vaults.find((v) => v.budget.policyId === "") ?? null;
+}
+
+async function readLive(): Promise<void> {
+  const [live, pending] = await Promise.all([
+    fetch("/api/live-agent/status").then((r) => (r.ok ? (r.json() as Promise<LiveStatus>) : null)).catch(() => null),
+    fetch("/api/pending").then((r) => (r.ok ? r.json() : [])).catch(() => []) as Promise<{ file: string; request?: PendingCosign }[]>,
+  ]);
+  const before = S.live;
+  // A failed read keeps the last status; the page says the log is not answering.
+  S.liveError = live === null;
+  if (live) S.live = live;
+  S.pending = pending.flatMap((item) => {
+    // The same per-row check the CLI applies; a malformed row is not offered for signing.
+    const row = item.request === undefined ? undefined : queueRow(item.file, JSON.stringify(item.request));
+    return row?.request && item.file === row.request.id ? [{ file: item.file, request: row.request }] : [];
+  });
+  if (live?.vault && S.d && S.hero?.name !== live.vault) await readDeployment();
+  if (live) animateLive(before, live);
+  if (live?.events.some((e) => e.kind === "refill" && e.hash && !S.seenHistory.has(e.hash))) scheduleHistory();
+  draw();
+}
+
+/** The chain's own figures: fleet, each vault, the fee, and the hero's wallet. */
+async function readChain(): Promise<void> {
+  const d = S.d;
+  if (!d) return;
+  await readSigner(d);
+  const now = Date.now();
+  try {
+    S.frozen = (await new Fleet(input, fleetOf(d)).read()).frozen;
+  } catch {
+    // Left as last read: the stop panel says so through the agent's own log too.
+  }
+  for (const v of d.vaults) {
+    try {
+      const vault = new Vault(input, v, contextOf(d));
+      const state = await vault.read();
+      S.vaults.set(v.name, state ? { open: true, balance: toAda(state.balance), used: toAda(v.maxSpend - budgetLeft(v, state.state, now)), at: now } : { open: false, balance: 0, used: 0, at: now });
+      if (state && v.name === S.hero?.name) S.wallet = { ada: toAda((await floatHoldings(vault)).lovelace), at: now };
+    } catch {
+      // One unreadable vault keeps its last reading.
+    }
+  }
+  try {
+    const fee = await new ProtocolFee(input, d.protocol).read();
+    S.feeFloor = toAda(fee.current.floor);
+    S.feeRate = fee.current.rateBps / 100;
+  } catch {
+    // The fee line keeps its last reading.
+  }
+  draw();
+}
+
+let historyTimer: ReturnType<typeof setTimeout> | undefined;
+/** The hero's spends: the budget bar's segments. The heaviest read, so at most once a minute. */
+function scheduleHistory(delay = 15_000): void {
+  if (historyTimer) return;
+  historyTimer = setTimeout(() => {
+    void readHistory().finally(() => (historyTimer = undefined));
+  }, delay);
+}
+async function readHistory(): Promise<void> {
+  const d = S.d;
+  const v = S.hero;
+  if (!d || !v) return;
+  try {
+    S.history = await vaultHistory(new Vault(input, v, contextOf(d)), d.protocol.treasury);
+    for (const sp of S.history.spends) S.seenHistory.add(sp.txHash);
+  } catch {
+    // The bar keeps its last segments, or one segment of what the chain says is used.
+  }
+  draw();
+}
+
+// ---------------------------------------------------------------- motion
+
+/** New payments and refills in the log move a coin, once each; the first reading only draws. */
+function animateLive(before: LiveStatus | null, live: LiveStatus): void {
+  const fresh = (hash: string | undefined): boolean => {
+    if (!hash || S.seen.has(hash)) return false;
+    S.seen.add(hash);
+    return true;
+  };
+  if (S.firstLive) {
+    for (const p of live.payments) S.seen.add(p.hash);
+    for (const e of live.events) if (e.hash) S.seen.add(e.hash);
+    S.firstLive = false;
+    return;
+  }
+  for (const e of live.events) {
+    if (e.kind === "refill" && e.amount !== undefined && fresh(e.hash)) {
+      coin("#n-vault", "#n-wallet", fmtShort(e.amount));
+      if (e.fee) coin("#n-vault", "#n-fee", "fee", true);
+      flash("#n-wallet");
+    }
+  }
+  for (const p of live.payments) {
+    if (fresh(p.hash)) {
+      coin("#n-wallet", "#n-seller", fmtShort(p.amount));
+      flash("#n-seller");
+      popBlock = true;
+    }
+  }
+  if (before?.state !== "held" && live.state === "held") {
+    const b = $("#bar");
+    b.classList.remove("held");
+    void b.offsetWidth;
+    b.classList.add("held");
+  }
+}
+let popBlock = false;
+
+function centre(sel: string): [number, number] {
+  const f = $("#flow").getBoundingClientRect();
+  const r = $(sel).getBoundingClientRect();
+  return [r.left - f.left + r.width / 2, r.top - f.top + r.height / 2];
+}
+function coin(from: string, to: string, label: string, fee = false): void {
+  if (reduceMotion || document.hidden) return;
+  const [x1, y1] = centre(from);
+  const [x2, y2] = centre(to);
+  const c = h("div", { class: `coin${fee ? " fee" : ""}` }, label);
+  $("#coins").append(c);
+  const a = c.animate(
+    [
+      { transform: `translate(${x1}px, ${y1}px) scale(.6)`, opacity: 0 },
+      { transform: `translate(${x1 + (x2 - x1) * 0.15}px, ${y1 + (y2 - y1) * 0.15}px) scale(1)`, opacity: 1, offset: 0.15 },
+      { transform: `translate(${x2}px, ${y2}px) scale(1)`, opacity: 1, offset: 0.9 },
+      { transform: `translate(${x2}px, ${y2}px) scale(.6)`, opacity: 0 },
+    ],
+    { duration: 1300, easing: "cubic-bezier(.4,0,.2,1)" },
+  );
+  a.onfinish = () => c.remove();
+}
+function flash(sel: string): void {
+  const n = $(sel);
+  n.classList.remove("flash");
+  void n.offsetWidth;
+  n.classList.add("flash");
+}
+const shown: Record<string, number> = {};
+/** A figure counts to its new value instead of jumping. */
+function tween(id: string, to: number | null): void {
+  const el = $(id);
+  if (to === null) {
+    el.textContent = "–";
+    return;
+  }
+  const from = shown[id] ?? to;
+  shown[id] = to;
+  if (reduceMotion || from === to) {
+    el.textContent = fmt(to);
+    return;
+  }
+  const t0 = performance.now();
+  const step = (t: number) => {
+    const k = Math.min(1, (t - t0) / 900);
+    el.textContent = fmt(from + (to - from) * (1 - Math.pow(1 - k, 3)));
+    if (k < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+// ---------------------------------------------------------------- drawing
+
+function trackEl(labels: readonly string[], i: number, running: boolean): HTMLElement {
+  const cols = { style: `grid-template-columns:repeat(${labels.length},minmax(0,1fr))` };
+  return h(
+    "div",
+    {},
+    h("div", { class: "track", ...cols }, ...labels.map((_, k) => h("span", { class: `seg ${k < i ? "on" : k === i && running ? "run" : ""}` }, h("i")))),
+    h("div", { class: "tlab", ...cols }, ...labels.map((l, k) => h("span", { class: k < i || (k === i && running) ? "on" : "" }, l))),
+  );
+}
+
+const PILL: Record<string, [string, string, string]> = {
+  paying: ["live", "Paying the seller", "Paying"],
+  refilling: ["live", "Refilling its wallet", "Refilling"],
+  waiting: ["wait", "Waiting for you", "Waiting for you"],
+  between: ["", "Between rounds", "Between rounds"],
+  frozen: ["frozen", "Frozen", "Frozen"],
+  held: ["held", "Limit held", "Limit held"],
+  closed: ["", "Closed", "Closed"],
+  error: ["wait", "Stopped by an error", "Error"],
+  idle: ["", "Idle", "Idle"],
+};
+function pill(el: HTMLElement, st: string, short = false): void {
+  const [cls, long, brief] = PILL[st] ?? PILL.idle!;
+  el.className = `pill ${cls}`;
+  el.replaceChildren(h("span", { class: "dot" }), h("span", {}, short ? brief : long));
+}
+
+/** What the hero agent is doing, all things read together. */
+function heroState(): string {
+  const live = S.live;
+  if (S.hero && S.vaults.get(S.hero.name)?.open === false) return "closed";
+  if (!live || !live.running) return "idle";
+  if (S.frozen && live.state !== "paying") return "frozen";
+  return live.state;
+}
+
+function waitingRequest(): { file: string; request: PendingCosign } | null {
+  const now = Date.now();
+  return S.pending.find((p) => p.request.vault === S.hero?.name && p.request.validUntil > now) ?? S.pending.find((p) => p.request.validUntil > now) ?? null;
+}
+
+/** Budget figures for the hero: the newer of the agent's round and the chain's reading. */
+function heroFigures(): { vault: number | null; wallet: number | null; left: number | null; used: number | null } {
+  const v = S.hero;
+  if (!v) return { vault: null, wallet: null, left: null, used: null };
+  const max = toAda(v.maxSpend);
+  const chain = S.vaults.get(v.name);
+  const f = S.live?.vault === v.name ? S.live.figures : null;
+  const period0 = periodEnd(Date.now(), v.interval) - v.interval;
+  // A round read in an earlier period says nothing of this one's budget.
+  const fUsable = f && f.at >= period0 ? f : null;
+  const useChain = chain?.open && (!fUsable || chain.at > fUsable.at);
+  const left = useChain ? max - chain.used : fUsable ? fUsable.budgetLeft : f ? max : null;
+  const vaultAda = useChain ? chain.balance : f ? f.vault : (chain?.balance ?? null);
+  const wallet = S.wallet && (!f || S.wallet.at > f.at) ? S.wallet.ada : f ? f.wallet : null;
+  return { vault: vaultAda, wallet, left, used: left === null ? null : max - left };
+}
+
+function draw(): void {
+  const d = S.d;
+  const v = S.hero;
+  if (!d || !v) return;
+  const now = Date.now();
+  const live = S.live?.vault === v.name ? S.live : null;
+  const st = heroState();
+  const fig = heroFigures();
+  const max = toAda(v.maxSpend);
+  const cosign = toAda(v.cosignAbove);
+  const p = waitingRequest();
+  const j = S.job;
+  const off = ownerOff();
+  const name = v.name;
+
+  // Header notice: what stops owner actions, and the last refusal.
+  if (!S.unresolved) {
+    const msg = [off && off !== "Reaching the owner signer…" ? off : "", S.note].filter(Boolean).join(" ");
+    $("#notice").hidden = !msg;
+    if (msg) $("#notice").textContent = msg;
+  }
+
+  // Waiting line, only while a request waits.
+  $("#banner").hidden = !p;
+  if (p) {
+    const amt = toAda(BigInt(p.request.amount));
+    $("#banner-text").textContent = `Waiting on you: ${p.request.vault} asks for a ${fmtShort(amt)} ADA refill, over your ${fmtShort(cosign)} ADA approval limit. Approve or decline it in step 3.`;
+  }
+
+  // Step 1
+  $("#s1-title").textContent = `Fund ${name}'s vault`;
+  $("#s1-state").textContent = fig.vault === null ? "Reading the vault…" : `${fmt(fig.vault)} ADA in the vault`;
+  if (j?.place === "s1") {
+    const t = jobStage(j);
+    $("#s1-act").replaceChildren(h("div", { style: "width:100%" }, h("div", { class: "jobline" }, "Adding 50 test ADA…"), trackEl(t.labels, t.i, true)));
+  } else {
+    const b = h("button", { class: "btn", type: "button", id: "btn-fund" }, "Add 50 test ADA") as HTMLButtonElement;
+    b.disabled = Boolean(j || off || v.budget.policyId !== "");
+    if (off) b.title = off;
+    $("#s1-act").replaceChildren(b);
+  }
+
+  // Step 2
+  $("#s2-say").textContent = `${name} pays a data seller per call from its wallet, and refills that wallet from the vault, up to ${fmtShort(max)} ADA a ${per(v.interval)}.`;
+  $("#s2-state").textContent =
+    st === "frozen"
+      ? "Paused: all agents frozen"
+      : st === "waiting" || p
+        ? "Paused until you answer"
+        : st === "held"
+          ? "Stopped by its budget, as designed"
+          : st === "idle"
+            ? "Not running"
+            : st === "closed"
+              ? "Its vault is closed"
+              : (live?.doing ?? "");
+  if (S.liveError) $("#s2-state").textContent = "Cannot read the agent's log right now";
+  $("#s2-sub").textContent =
+    st === "frozen"
+      ? "Unfreeze in Emergency stop to resume."
+      : st === "waiting" || p
+        ? "It spends nothing while a request waits."
+        : st === "idle"
+          ? "No agent loop runs on this server right now."
+          : "Nothing to press: it runs by itself.";
+
+  // Step 3
+  $("#s3-say").textContent = `A refill over ${fmtShort(cosign)} ADA needs your signature. The agent spends nothing until you answer.`;
+  if (p) {
+    const amt = toAda(BigInt(p.request.amount));
+    const fee = toAda(BigInt(p.request.fee));
+    const fits = fig.left === null || amt + fee <= fig.left + 1e-9;
+    const dl = h(
+      "dl",
+      { class: "req" },
+      h("dt", {}, "Refill"),
+      h("dd", {}, `${fmtShort(amt)} ADA → ${p.request.vault}'s wallet`),
+      h("dt", {}, "Fee"),
+      h("dd", {}, `${fmt(fee)} ADA`),
+      h("dt", {}, "Leaves the vault"),
+      h("dd", {}, `${fmt(amt + fee)} ADA`),
+      h("dt", {}, "Budget left"),
+      h("dd", fits ? {} : { style: "color:var(--danger)" }, fig.left === null ? "–" : `${fmt(fig.left)} ADA${fits ? "" : " · too little"}`),
+    );
+    $("#s3-body").replaceChildren(dl);
+  } else if (j?.place !== "s3") {
+    const every = live ? "It asks every few rounds." : "";
+    $("#s3-body").replaceChildren(h("p", { class: "state" }, "Nothing to approve"), h("p", { class: "say", style: "color:var(--muted);font-size:var(--t-sm)" }, every));
+  }
+  if (j?.place === "s3") {
+    const t = jobStage(j);
+    $("#s3-act").replaceChildren(h("div", { style: "width:100%" }, h("div", { class: "jobline" }, "Signing on the server…"), trackEl(t.labels, t.i, true)));
+  } else if (p) {
+    const ok = h("button", { class: "btn primary", type: "button", id: "btn-approve", "data-id": p.file }, "Approve and sign") as HTMLButtonElement;
+    const no = h("button", { class: "btn quiet", type: "button", id: "btn-decline", "data-id": p.file }, "Decline") as HTMLButtonElement;
+    ok.disabled = no.disabled = Boolean(j || off);
+    if (off) ok.title = no.title = off;
+    $("#s3-act").replaceChildren(ok, no);
+  } else {
+    $("#s3-act").replaceChildren();
+  }
+  const cur = j?.place === "s1" ? 1 : p || j?.place === "s3" ? 3 : 2;
+  ["#step1", "#step2", "#step3"].forEach((sel, i) => {
+    const el = $(sel);
+    el.classList.toggle("now", cur === i + 1 && cur !== 3);
+    el.classList.toggle("waiting", cur === 3 && i === 2);
+    el.classList.toggle("done", i === 0 && cur !== 1 && (fig.vault ?? 0) > 0);
+  });
+  $("#step1 .num").textContent = cur !== 1 && (fig.vault ?? 0) > 0 ? "✓" : "1";
+
+  // Hero
+  $("#hero-av").textContent = initials(name);
+  $("#hero-name").replaceChildren(name, " ", h("span", { class: "muted", style: "font-weight:400" }, "· the live agent"));
+  pill($("#hero-pill"), st);
+  const nowText =
+    st === "idle" ? "Nothing: no agent loop runs on this server" : st === "closed" ? "Nothing: its vault is closed" : st === "frozen" ? "Paused: all agents are frozen" : (live?.doing ?? "");
+  $("#now-what").textContent = nowText;
+  const pay = live?.payment;
+  if (pay && st === "paying") {
+    $("#now-track").replaceChildren(
+      trackEl(["Built", "Signed", "Sent", "On chain"], pay.stage, pay.stage < 4),
+      ...(pay.hash ? [h("div", { class: "mono muted", style: "margin-top:4px" }, `${shortHash(pay.hash)} · ${pay.stage >= 4 ? "on chain" : pay.stage === 2 ? "waiting for the chain" : "signed by the agent"}`)] : []),
+    );
+  } else if (pay && pay.stage >= 4 && st === "between") {
+    $("#now-track").replaceChildren(trackEl(["Built", "Signed", "Sent", "On chain"], 4, false));
+  } else {
+    $("#now-track").replaceChildren();
+  }
+  $("#now-last").textContent = live?.last ? `Last: ${live.last.text} · ${hhmm(live.last.at)}` : "";
+  $("#l-vault").textContent = `${name}'s vault`;
+  $("#l-wallet").textContent = `${name}'s wallet`;
+  $("#gate").replaceChildren(`${fmtShort(max)} ADA a ${per(v.interval)}`, h("br"), h("span", { style: "color:var(--warn)" }, `over ${fmtShort(cosign)} asks you`));
+  tween("#v-vault", fig.vault);
+  tween("#v-wallet", fig.wallet);
+  tween("#b-left", fig.left === null ? null : Math.max(0, fig.left));
+
+  const period1 = periodEnd(now, v.interval);
+  const period0 = period1 - v.interval;
+  const paid = (live?.payments ?? []).filter((x) => x.at >= period0);
+  const paidAda = paid.reduce((a, x) => a + x.amount, 0);
+  $("#v-calls").textContent = String(paid.length);
+  $("#l-calls").textContent = `${thisPer(v.interval)}, paid per call`;
+  $("#v-fee").replaceChildren(S.feeFloor === null ? "–" : `${S.feeRate}%, at least ${fmt(S.feeFloor)} `, h("small", {}, "ADA"));
+
+  // Budget bar: one segment per spend from the vault this period, newest glowing as it lands.
+  const spends = (S.history?.spends ?? []).filter((sp) => sp.time !== undefined && sp.time >= period0 && sp.outflow !== undefined);
+  const segs = spends.map((sp) => ({ v: toAda(sp.outflow!), key: sp.txHash }));
+  const fromHistory = segs.reduce((a, s) => a + s.v, 0);
+  // Spends the history has not read yet still count: the chain's own figure is the total.
+  if (fig.used !== null && fig.used - fromHistory > 0.005) segs.push({ v: fig.used - fromHistory, key: `rest-${period0}` });
+  const fees = spends.reduce((a, sp) => a + toAda(sp.fee), 0);
+  const bar = $("#bar");
+  const keep = new Set(segs.map((s) => s.key));
+  for (const el of [...bar.children] as HTMLElement[]) if (!keep.has(el.dataset.key ?? "")) el.remove();
+  segs.forEach((s, i) => {
+    let el = [...bar.children].find((c) => (c as HTMLElement).dataset.key === s.key) as HTMLElement | undefined;
+    if (!el) {
+      el = h("span", { class: "fill new", style: "width:0%", "data-key": s.key });
+      bar.insertBefore(el, bar.children[i] ?? null);
+      void el.offsetWidth;
+    }
+    el.style.width = `${Math.min(100, (s.v / max) * 100)}%`;
+    el.title = `${fmt(s.v)} ADA`;
+  });
+  bar.setAttribute("aria-valuemax", String(max));
+  bar.setAttribute("aria-valuenow", fig.used === null ? "0" : fmt(fig.used));
+  bar.classList.toggle("held", st === "held");
+  $("#b-title").textContent = `Budget ${thisPer(v.interval)}`;
+  $("#b-of").textContent = `ADA left of ${fmtShort(max)}`;
+  $("#b-used").textContent = fig.used === null ? "" : `${fmt(fig.used)} ADA taken from the vault ${thisPer(v.interval)} (refills and their fees)`;
+  $("#b-reset").textContent = `Resets at ${hhmm(period1)}, in ${Math.ceil((period1 - now) / 60000)} min`;
+  $("#p-title").textContent = `Paid to the seller ${thisPer(v.interval)}`;
+  $("#p-paid").textContent = `${fmtShort(paidAda)} ADA`;
+  ticks(Math.round(max), paid.length);
+  $("#f-cosign").textContent = `${fmtShort(cosign)} ADA per refill`;
+  $("#f-expiry").textContent = new Date(v.expiresAt).toUTCString().slice(5, 16);
+  $("#f-loss").textContent = fig.left === null ? "–" : `${fmt(Math.max(0, fig.left))} ADA more + its wallet`;
+  $("#v-fees").textContent = S.history ? `· ${fmt(fees)} ADA ${thisPer(v.interval)}` : "";
+
+  drawRoster(d, st, live);
+  drawStop();
+  drawFeed(d, live);
+  drawMore(d, v, fees);
+}
+
+const initials = (name: string) => (/(\d+)$/.exec(name) ? `A${/(\d+)$/.exec(name)![1]}` : name.slice(0, 2).toUpperCase());
+
+function ticks(n: number, on: number): void {
+  const box = $("#ticks");
+  const count = Math.max(1, Math.min(60, n));
+  box.style.gridTemplateColumns = `repeat(${count}, minmax(0,1fr))`;
+  if (box.children.length !== count) box.replaceChildren(...Array.from({ length: count }, () => h("i")));
+  [...box.children].forEach((t, i) => {
+    const lit = i < on;
+    if (lit && !t.classList.contains("on") && popBlock) t.classList.add("pop");
+    t.classList.toggle("on", lit);
+  });
+  popBlock = false;
+}
+
+/** The record's latest owner transaction about a vault, as a sentence. */
+function lastRecorded(d: DeploymentRecord, name: string): { text: string; at: number } | null {
+  const tx = [...d.txs].reverse().find((t) => t.label.startsWith(`vault ${name} `));
+  return tx ? { text: tx.label.slice(`vault ${name} `.length), at: Date.parse(tx.at) } : null;
+}
+
+function drawRoster(d: DeploymentRecord, heroSt: string, live: LiveStatus | null): void {
+  // The live agent first: it is the one the page follows.
+  const ordered = [...d.vaults].sort((a, b) => Number(b.name === S.hero?.name) - Number(a.name === S.hero?.name));
+  const rows = ordered.map((v) => {
+    const isHero = v.name === S.hero?.name;
+    const chain = S.vaults.get(v.name);
+    const st = isHero ? heroSt : chain?.open === false ? "closed" : S.frozen ? "frozen" : "idle";
+    const pillEl = h("span", {});
+    pill(pillEl, st, true);
+    const nowLine = isHero
+      ? ($("#now-what").textContent ?? "").replace(/^./, (c) => c.toLowerCase())
+      : st === "closed"
+        ? "nothing; its vault is closed"
+        : st === "frozen"
+          ? "nothing; all agents are frozen"
+          : "nothing; it acts only when started";
+    const last = isHero && live?.last ? live.last : lastRecorded(d, v.name);
+    const max = toAda(v.maxSpend);
+    const li = h(
+      "li",
+      isHero ? { class: "sel" } : {},
+      h("div", { class: `av${isHero ? "" : " grey"}`, "aria-hidden": "true" }, initials(v.name)),
+      h("div", { class: "nm" }, h("b", {}, v.name), pillEl),
+      h(
+        "div",
+        { class: "role" },
+        `${fmtShort(max)} ADA a ${per(v.interval)}, approval above ${fmtShort(toAda(v.cosignAbove))} ADA · ${isHero ? "runs on this server, shown at left" : "no loop running"}`,
+      ),
+      h("div", { class: "line" }, h("span", {}, "Now:"), " ", nowLine),
+      h("div", { class: "line" }, h("span", {}, "Last:"), " ", last ? `${last.text} · ${hhmm(last.at)}` : "nothing recorded"),
+    );
+    if (chain?.open) {
+      li.append(
+        h("div", { class: "mini" }, h("i", { style: `width:${Math.min(100, (chain.used / max) * 100)}%` })),
+        h("div", { class: "minil" }, `${fmt(chain.used)} of ${fmtShort(max)} ADA ${thisPer(v.interval)} · ${fmt(chain.balance)} ADA in its vault`),
+      );
+    }
+    return li;
+  });
+  $("#roster").replaceChildren(...rows);
+  const running = live?.running ? 1 : 0;
+  $("#roster-count").textContent = `${d.vaults.length} agents · ${running} running`;
+}
+
+function drawStop(): void {
+  const j = S.job;
+  const frozen = Boolean(S.frozen);
+  $("#stopbox").classList.toggle("frozen", frozen);
+  $("#stop-say").textContent =
+    S.frozen === null
+      ? "Reading the fleet…"
+      : frozen
+        ? "All agents are frozen. None can take money from its vault. Money already in their wallets stays spendable."
+        : "If something looks wrong, stop every agent taking money from its vault. Money already in an agent's wallet stays spendable.";
+  if (j?.place === "stop") {
+    const t = jobStage(j);
+    $("#stop-job").replaceChildren(h("div", { class: "jobline" }, j.kind === "freeze" ? "Freezing all agents…" : "Unfreezing all agents…"), trackEl(t.labels, t.i, true));
+  } else {
+    $("#stop-job").replaceChildren();
+  }
+  const fb = $<HTMLButtonElement>("#btn-freeze");
+  fb.textContent = frozen ? "Unfreeze all agents" : "Freeze all agents";
+  fb.className = frozen ? "btn" : "btn stop";
+  const off = ownerOff();
+  fb.disabled = Boolean(j || off || S.frozen === null);
+  fb.title = off;
+}
+
+const FEED_ICON: Record<string, [string, string]> = {
+  pay: ["→", "pay"],
+  refill: ["→", "pay"],
+  ask: ["?", "ask"],
+  held: ["✓", "held"],
+  stop: ["■", "stop"],
+  info: ["·", ""],
+  owner: ["✓", "held"],
+};
+
+/** The owner's recorded transactions, as events beside the agent's. */
+function ownerEvents(d: DeploymentRecord): LiveEvent[] {
+  return d.txs.slice(-30).flatMap((t): (LiveEvent & { kind: LiveEvent["kind"] })[] => {
+    const at = Date.parse(t.at);
+    let m: RegExpExecArray | null;
+    if ((m = /^owner co-signed refill /.exec(t.label))) return [{ at, kind: "info", text: "You approved a refill. It moved into the agent's wallet, with its fee to the protocol.", hash: t.txHash }];
+    if ((m = /^vault (\S+) deposit of (\d+) ADA$/.exec(t.label))) return [{ at, kind: "info", text: `You added ${m[2]} test ADA to ${m[1]}'s vault.`, hash: t.txHash }];
+    if ((m = /^fleet (frozen|unfrozen) \(apply\)$/.exec(t.label)))
+      return [{ at, kind: "stop", text: m[1] === "frozen" ? "You froze all agents. No agent can take money from its vault." : "You unfroze all agents. They go back to work on their next round.", hash: t.txHash }];
+    if ((m = /^vault (\S+) limits changed$/.exec(t.label))) return [{ at, kind: "info", text: `You changed ${m[1]}'s limits.`, hash: t.txHash }];
+    return [];
+  });
+}
+
+let feedKeys = "";
+function drawFeed(d: DeploymentRecord, live: LiveStatus | null): void {
+  const events = [...(live?.events ?? []), ...ownerEvents(d).map((e) => ({ ...e, owner: true }))].sort((a, b) => b.at - a.at).slice(0, 10);
+  const keys = events.map((e) => `${e.at}${e.hash ?? e.text}`).join("|");
+  if (keys === feedKeys) return;
+  const old = new Set(feedKeys.split("|"));
+  const firstDraw = feedKeys === "";
+  feedKeys = keys;
+  $("#feed").replaceChildren(
+    ...events.map((e) => {
+      const [icon, cls] = "owner" in e ? FEED_ICON.owner! : (FEED_ICON[e.kind] ?? FEED_ICON.info!);
+      const li = h(
+        "li",
+        !firstDraw && !old.has(`${e.at}${e.hash ?? e.text}`) ? { class: "enter" } : {},
+        h("time", {}, hhmm(e.at)),
+        h("span", { class: `fi ${cls}`, "aria-hidden": "true" }, icon),
+        h("span", {}, e.text),
+        e.hash ? h("a", { class: "tx mono", href: explorer(e.hash), target: "_blank", rel: "noreferrer", title: "Opens the transaction on a preprod explorer" }, `${shortHash(e.hash)} ↗`) : h("span"),
+      );
+      return li;
+    }),
+  );
+  if (events.length === 0) $("#feed").replaceChildren(h("li", {}, h("span"), h("span"), h("span", { class: "muted" }, "Nothing yet.")));
+}
+
+let moreDrawn = "";
+function drawMore(d: DeploymentRecord, v: VaultDeployment, fees: number): void {
+  $("#m-fees").replaceChildren(
+    h("span", {}, `${v.name}, ${thisPer(v.interval)}`),
+    h("b", {}, S.history ? `${fmt(fees)} ADA` : "reading…"),
+    h("span", {}, "Fee rule"),
+    h("b", {}, S.feeFloor === null ? "reading…" : `${S.feeRate}%, at least ${fmt(S.feeFloor)} ADA`),
+  );
+  const key = `${v.name}:${v.maxSpend}:${v.cosignAbove}:${S.history?.spends.length ?? -1}:${ownerOff()}:${S.job?.place ?? ""}:${S.job?.state ?? ""}`;
+  if (key === moreDrawn) return;
+  moreDrawn = key;
+  // Limits
+  $("#m-limits-h").textContent = `Change ${v.name}'s limits`;
+  const field = (label: string, name: string, value: bigint) =>
+    h("label", { class: "field" }, `${label} `, h("input", { name, type: "number", min: "0", step: "any", value: String(toAda(value)), required: "" }), " ADA");
+  const submit = h("button", { class: "btn", type: "submit" }, "Sign the change on the server") as HTMLButtonElement;
+  submit.disabled = Boolean(S.job || ownerOff());
+  const form = h(
+    "form",
+    { class: "limits" },
+    h("p", {}, `Budget ${fmtShort(toAda(v.maxSpend))} ADA a ${per(v.interval)}, approval above ${fmtShort(toAda(v.cosignAbove))} ADA. A change is signed on the server and starts a fresh budget count.`),
+    field(`Budget per ${per(v.interval)}`, "budget", v.maxSpend),
+    field("Approval above", "cosign", v.cosignAbove),
+    h("p", { style: "margin-top:8px" }, submit),
+  ) as HTMLFormElement;
+  if (S.job?.place === "limits") {
+    const t = jobStage(S.job);
+    form.append(h("div", { class: "jobline" }, "Changing the limits…"), trackEl(t.labels, t.i, true));
+  }
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const data = new FormData(form);
+    void runOwner("limits", "limits", "/limits", { name: v.name, budget: String(data.get("budget")), cosign: String(data.get("cosign")) });
+  });
+  $("#m-limits").replaceChildren(form);
+  // Trail
+  if (S.history) {
+    const history = S.history;
+    const b = h("button", { class: "btn", type: "button" }, "Download the trail (CSV)") as HTMLButtonElement;
+    b.disabled = history.spends.length === 0;
+    b.addEventListener("click", () => {
+      const url = URL.createObjectURL(new Blob([trailCsv(trailRows(v.name, history))], { type: "text/csv" }));
+      h("a", { href: url, download: `${trailFileName(v.name)}.csv` }).click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
+    $("#m-trail").replaceChildren(
+      h("p", {}, `Every spend from ${v.name}'s vault with its transaction hash, ${history.spends.length} in all.`),
+      h("p", { style: "margin-top:8px" }, b),
+      history.complete ? "" : h("p", {}, `Not checked as complete: ${history.gaps.join("; ")}.`),
+    );
+  }
+}
+
+function drawWalletCheck(): void {
+  const box = $("#m-wallet");
+  const names = installedWallets();
+  const result = h("p", { style: "margin-top:8px", role: "status" });
+  const buttons = names.map((name) => {
+    const b = h("button", { class: "btn", type: "button" }, `Check ${name}`);
+    b.addEventListener("click", async () => {
+      result.textContent = `Asking ${name} to connect…`;
+      try {
+        await connectWallet(name);
+        result.textContent = `${name} connected. This page does not use it: the owner key on this server signs.`;
+      } catch (err) {
+        const e = err as { info?: string; message?: string; code?: number };
+        result.textContent = `${name} refused: ${e.info ?? e.message ?? String(err)}${e.code !== undefined ? ` (code ${e.code})` : ""}.`;
+      }
+    });
+    return b;
+  });
+  box.replaceChildren(
+    h("p", {}, "Not needed for this demo: the owner key on this server signs. This check tells you whether your browser wallet would connect, and shows its exact answer if it refuses."),
+    names.length === 0 ? h("p", { style: "margin-top:8px" }, "No Cardano browser wallet is installed in this browser.") : h("p", { style: "margin-top:8px;display:flex;gap:8px;flex-wrap:wrap" }, ...buttons),
+    result,
+  );
+}
+
+async function readRawLog(): Promise<void> {
+  const res = await fetch("/api/live-agent").catch(() => null);
+  $("#rawlog").textContent = res?.ok ? ((await res.json()) as string[]).join("\n") || "No rounds yet." : "No live agent runs on this server.";
+}
+
+/** The next-round ring and the request's countdown, every second. */
+function clock(): void {
+  const live = S.live;
+  const p = waitingRequest();
+  if (p) $("#banner-count").textContent = `expires in ${mmss(p.request.validUntil - Date.now())}`;
+  const roundMs = (live?.roundSeconds ?? 30) * 1000;
+  const next = live?.nextRoundAt ?? null;
+  const st = heroState();
+  const busy = st === "paying" || st === "refilling";
+  const rem = next === null ? null : Math.max(0, next - Date.now());
+  $("#ring-t").textContent = busy ? "now" : rem === null ? "–" : rem === 0 ? "due" : mmss(rem);
+  $("#ring-arc").setAttribute("stroke-dashoffset", busy || rem === null ? "0" : String(119.4 * (1 - rem / roundMs)));
+  const v = S.hero;
+  if (v) {
+    const end = periodEnd(Date.now(), v.interval);
+    $("#b-reset").textContent = `Resets at ${hhmm(end)}, in ${Math.ceil((end - Date.now()) / 60000)} min`;
+  }
+}
+
+// ---------------------------------------------------------------- wiring
+
+function wire(): void {
+  document.addEventListener("click", (e) => {
+    const t = (e.target as HTMLElement).closest("button");
+    if (!t) return;
+    const v = S.hero;
+    if (t.id === "btn-fund" && v) void runOwner("s1", "deposit", "/deposit", { name: v.name });
+    else if (t.id === "btn-approve" && t.dataset.id) void runOwner("s3", "approve", `/cosign/${t.dataset.id}`);
+    else if (t.id === "btn-decline" && t.dataset.id) void decline(t.dataset.id);
+    else if (t.id === "btn-freeze") {
+      if (S.frozen) void runOwner("stop", "unfreeze", "/unfreeze");
+      else $<HTMLDialogElement>("#dlg-freeze").showModal();
+    } else if (t.id === "dlg-ok") {
+      $<HTMLDialogElement>("#dlg-freeze").close();
+      void runOwner("stop", "freeze", "/freeze");
+    } else if (t.id === "dlg-cancel") $<HTMLDialogElement>("#dlg-freeze").close();
+  });
+  $("#m-log-d").addEventListener("toggle", () => void readRawLog());
+}
+
+/** Decline: the server removes the request; nothing is signed or sent. */
+async function decline(id: string): Promise<void> {
+  if (S.job || ownerOff()) return;
+  try {
+    const res = await fetch(`/api/owner/decline/${id}`, { method: "POST" });
+    const body = await res.json().catch(() => ({}));
+    S.note = res.ok ? "" : `Not declined: ${body.error ?? `status ${res.status}`}.`;
+  } catch {
+    S.note = "Not declined: the server did not answer. The request may still be waiting.";
+  }
+  await readLive();
+}
+
+async function start(): Promise<void> {
+  skeleton();
+  wire();
+  drawWalletCheck();
+  await readDeployment();
+  await readLive();
+  await readChain();
+  scheduleHistory(0);
+  setInterval(() => void readLive(), 5_000);
+  setInterval(() => {
+    if (!S.job) void readDeployment().then(readChain);
+  }, 90_000);
+  setInterval(() => scheduleHistory(0), 5 * 60_000);
+  setInterval(clock, 1_000);
+  clock();
+}
+
+start().catch((err) => {
+  const app = document.getElementById("app");
+  if (app) app.textContent = `Could not load: ${(err as Error).message}`;
+});

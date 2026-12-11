@@ -230,9 +230,16 @@ export class AgentClient {
    * one read of the fee Settings, within the budget left and what the vault
    * can pay above its own minimum ADA. A refill that needs the owner's
    * co-sign is queued through `onCosign` and returned; call `pay` again once
-   * the owner has co-signed it.
+   * the owner has co-signed it. `wait` gets the refill it waits for;
+   * `signed`, when given, hears the payment's hash once the agent has signed
+   * it, before it is submitted.
    */
-  async pay(to: string, amount: bigint, wait: (txHash: string) => Promise<void>): Promise<PayResult> {
+  async pay(
+    to: string,
+    amount: bigint,
+    wait: (txHash: string, refill: Extract<RefillResult, { status: "submitted" }>) => Promise<void>,
+    signed?: (txHash: string) => void,
+  ): Promise<PayResult> {
     const d = this.vault.deployment;
     const net = networkConfig(this.vault.input.network);
     if (!to.startsWith(net.networkId === 0 ? "addr_test1" : "addr1")) throw new ClientRefusal("network", `${to} is not an address on this network`);
@@ -306,7 +313,7 @@ export class AgentClient {
       }
       if (refill.status === "needs-cosign") return { status: "needs-cosign", pending: refill.pending };
       try {
-        await wait(refill.txHash);
+        await wait(refill.txHash, refill);
       } catch (err) {
         // The refill may still land: a payment now could spend the input it
         // spent, and a second refill would pay the fee twice. Hand back its
@@ -316,6 +323,7 @@ export class AgentClient {
     }
     const built: BuiltTx = await builder().build(payParts, { payer: this.wallet });
     await built.sign();
+    signed?.(built.txHash);
     await built.submit();
     return { status: "paid", txHash: built.txHash, refill };
   }

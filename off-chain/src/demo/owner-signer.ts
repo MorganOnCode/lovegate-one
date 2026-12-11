@@ -2,8 +2,9 @@ import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 
 // The live demo's owner signer: it lets the hosted console run the owner's
-// four commands (co-sign a queued refill, freeze, unfreeze, change a vault's
-// limits) without a browser wallet. It never holds a key: each action runs
+// five commands (co-sign a queued refill, freeze, unfreeze, change a vault's
+// limits, add 50 test ADA to a vault) and decline a queued refill without a
+// browser wallet. It never holds a key: each action runs
 // the operator CLI as a child process, and the CLI reads the test owner key
 // from its .env.local as it does on the command line. Demo only, for public
 // preprod: anyone who can reach it can act as the owner.
@@ -11,7 +12,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 // The boundary is here, not in the console:
 // - it listens on 127.0.0.1 only; the console's dev server relays /api/owner
 //   to it, so it is reachable from elsewhere only where that server is;
-// - it runs only the four commands below, with arguments it checked;
+// - it runs only the five commands below, with arguments it checked, and
+//   a decline only removes a queue file it names by transaction hash;
 // - a POST must come from one of the console's own origins, so another page
 //   the operator has open cannot make the browser call it;
 // - one action runs at a time;
@@ -31,6 +33,8 @@ export type OwnerSignerOptions = {
   origins: string[];
   /** Shown by GET /owner/info. */
   connection: string;
+  /** Removes a queued refill's file; false when no such request waits. */
+  decline: (id: string) => boolean;
 };
 
 export type Job = {
@@ -50,6 +54,8 @@ const PENDING_ID = /^[0-9a-f]{64}$/;
 // ADA as people type it: up to 1,000 ADA, to the lovelace.
 const ADA_TEXT = /^\d{1,4}(\.\d{1,6})?$/;
 const MAX_ADA = 1000;
+/** What "Add 50 test ADA" deposits: fixed here, so no page can choose another amount. */
+export const DEPOSIT_ADA = "50";
 
 /**
  * What the page may see of one CLI output line: a confirmed step with its
@@ -58,7 +64,7 @@ const MAX_ADA = 1000;
  * this process.
  */
 export function receiptOf(line: string): string | null {
-  const step = /^\s*(fleet (?:un)?frozen \((?:propose|apply)\)|owner co-signed refill|vault [A-Za-z0-9_-]+ limits changed)(?: [0-9a-f]{64})?: ([0-9a-f]{64})$/.exec(line);
+  const step = /^\s*(fleet (?:un)?frozen \((?:propose|apply)\)|owner co-signed refill|vault [A-Za-z0-9_-]+ (?:limits changed|deposit of \d+ ADA))(?: [0-9a-f]{64})?: ([0-9a-f]{64})$/.exec(line);
   if (step) return `${step[1]}: ${step[2]}`;
   const wait = /waiting until (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z) to apply/.exec(line);
   if (wait) return `waiting until ${wait[1]} to apply`;
@@ -95,6 +101,19 @@ export function ownerCommand(
   if (cosign) {
     if (!PENDING_ID.test(cosign[1]!)) return { error: "a co-sign id is a transaction hash", status: 400 };
     return { argv: ["cosign", cosign[1]!], action: `co-sign refill ${cosign[1]!.slice(0, 8)}…` };
+  }
+  if (path === "/owner/deposit") {
+    const b = (body ?? {}) as { name?: unknown };
+    let known: VaultInfo[];
+    try {
+      known = vaults();
+    } catch {
+      return { error: "the deployment record cannot be read", status: 503 };
+    }
+    const vault = typeof b.name === "string" ? known.find((v) => v.name === b.name) : undefined;
+    if (!vault) return { error: "name must be a vault in the deployment record", status: 400 };
+    if (!vault.ada) return { error: "the console adds test ADA to ADA vaults only", status: 400 };
+    return { argv: ["deposit", vault.name, DEPOSIT_ADA], action: `add ${DEPOSIT_ADA} test ADA to ${vault.name}'s vault` };
   }
   if (path === "/owner/limits") {
     const b = (body ?? {}) as { name?: unknown; budget?: unknown; cosign?: unknown };
@@ -145,7 +164,7 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
         } catch {
           fleet = null;
         }
-        return json(200, { connection: opts.connection, fleet, actions: ["cosign", "freeze", "unfreeze", "limits"], running: running?.id ?? null });
+        return json(200, { connection: opts.connection, fleet, actions: ["cosign", "freeze", "unfreeze", "limits", "deposit", "decline"], running: running?.id ?? null });
       }
       const jobRead = /^\/owner\/jobs\/([0-9a-f]{16})$/.exec(path);
       if (req.method === "GET" && jobRead) {
@@ -165,6 +184,15 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
         body = req.method === "POST" ? await readJson(req) : undefined;
       } catch {
         return json(400, { error: "the body must be a small JSON object" });
+      }
+      const decline = /^\/owner\/decline\/([^/]+)$/.exec(path);
+      if (decline) {
+        if (req.method !== "POST") return json(405, { error: "owner actions are POST requests" });
+        if (!PENDING_ID.test(decline[1]!)) return json(400, { error: "a request id is a transaction hash" });
+        // A co-sign of this request may be running: removing its file then
+        // would not stop the signature, only hide it.
+        if (running) return json(409, { error: `busy: ${running.action}`, job: running.id });
+        return opts.decline(decline[1]!) ? json(200, { declined: decline[1] }) : json(404, { error: "no such request is waiting" });
       }
       const cmd = ownerCommand(req.method ?? "", path, body, opts.vaults);
       if ("error" in cmd) return json(cmd.status, { error: cmd.error });

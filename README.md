@@ -312,9 +312,10 @@ CIP-30 browser wallet.
 
 #### Private hosted demo mode (demo branch only)
 
-A hosted demo can instead sign the owner's four console actions (co-sign,
-freeze, unfreeze, change an ADA vault's limits) on the server with a test
-owner key. Anyone who can open that page acts as the owner, so it runs on
+A hosted demo can instead sign the owner's console actions (co-sign,
+freeze, unfreeze, change an ADA vault's limits, add 50 test ADA to an ADA
+vault) on the server with a test owner key, and decline a waiting refill by
+removing its queue file, which sends nothing. Anyone who can open that page acts as the owner, so it runs on
 public preprod only, and on a private network address only. Its chain
 connection is Koios's preprod API, or a Blockfrost-compatible API at
 `BLOCKFROST_URL` (such as a Demeter endpoint, from the provider file) whose
@@ -332,7 +333,8 @@ relayed for this network:
 - `just -f off-chain/Justfile owner-signer` starts the signer on 127.0.0.1
   (`OWNER_SIGNER_PORT`, default 4403; `OWNER_SIGNER_ORIGINS` names the page's
   origin). It holds no key: each action runs the CLI's `cosign`, `freeze`,
-  `unfreeze` or `vault-limits`, which reads `off-chain/.env.local`. It refuses
+  `unfreeze`, `vault-limits` or `deposit` (always 50 ADA), which reads
+  `off-chain/.env.local`. It refuses
   to start on a devnet, on another network, or through an API that does not
   show preprod's genesis, and
   returns only a receipt (steps and transaction hashes), never the command's
@@ -353,6 +355,18 @@ relayed for this network:
   then a refill above the co-sign amount for the owner. It pauses purchases
   while the fleet is frozen (the freeze blocks vault withdrawals; the float is
   the agent's own wallet) and while one of its refills waits for the owner.
+- In this mode the console shows the demo page (`frontend/src/demo.ts`)
+  instead of the operator console: three numbered steps (fund the vault,
+  watch the agent spend, approve a bigger refill), the live agent's money
+  moving between vault, wallet and seller, each payment's stages (built,
+  signed, sent, on chain), a status for every agent, and freeze as a
+  secondary emergency stop. It reads the live agent's log as parsed state at
+  `/api/live-agent/status` every 5 seconds, and the chain every 90 seconds.
+  It shows no wallet button; More holds a check of whether a browser wallet
+  would connect. To serve it under an HTTPS name in front of the dev server
+  (for example with `tailscale serve`), set `CONSOLE_PUBLIC_HOST` to that name
+  and add its origin to `OWNER_SIGNER_ORIGINS`.
+- The live agent acts every `LIVE_ROUND_S` seconds (default 30).
 - To stop the mode, stop the signer and the live agent and start the console
   without `OWNER_SIGNER_PORT`.
 

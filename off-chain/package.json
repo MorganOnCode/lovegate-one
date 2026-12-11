@@ -22,6 +22,10 @@
     "./blockfrost-relay": {
       "types": "./dist/blockfrost-relay.d.ts",
       "import": "./dist/blockfrost-relay.js"
+    },
+    "./live-status": {
+      "types": "./dist/demo/live-status.d.ts",
+      "import": "./dist/demo/live-status.js"
     }
   },
   "files": [

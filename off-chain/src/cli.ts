@@ -342,6 +342,19 @@ const commands: Record<string, (c: Ctx, args: string[]) => Promise<void>> = {
   },
 
   /**
+   * deposit <name> <ada>: the owner adds whole ADA to an ADA vault. The vault
+   * takes deposits from anyone; this one is signed with the owner's key.
+   */
+  async deposit(c, [name, amount]) {
+    if (!name || !amount || !/^\d{1,4}$/.test(amount)) throw new Error("usage: deposit <name> <whole ADA>");
+    const d = record(c);
+    const vault = vaultOf(c, d, name);
+    if (vault.deployment.budget.policyId !== "") throw new Error(`${name} budgets a token; deposit adds ADA to ADA vaults only`);
+    const built = await vault.deposit(await ownerWallet(c), [{ unit: "lovelace", quantity: toLovelace(amount).toString() }]);
+    logTx(d, `vault ${name} deposit of ${amount} ADA`, await send(c, built, vault.address));
+  },
+
+  /**
    * trail <name> [dir]: the vault's disbursement trail, every confirmed
    * disbursement from the vault read from the chain, written as CSV and JSON
    * (default directory: trails/<network>). A refill names the float as its

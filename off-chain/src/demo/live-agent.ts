@@ -43,7 +43,7 @@ import { requirePublicPreprod } from "./live-boundary.js";
 //
 //   AGENT_MNEMONIC     this agent's key, and no other (see the live-agent recipe)
 //   SELLER_ADDRESS     the only address it pays
-//   LIVE_ROUND_S       seconds between rounds, default 120
+//   LIVE_ROUND_S       seconds between rounds, default 30
 //   LIVE_COSIGN_EVERY  rounds between co-sign requests, default 6
 
 const [name, sellerUrl = "http://localhost:4402/quote"] = process.argv.slice(2);
@@ -56,7 +56,7 @@ delete process.env.AGENT_MNEMONIC;
 if (!mnemonic) throw new Error(`AGENT_MNEMONIC is not set: start it with just live-agent ${name}`);
 const seller = (process.env.SELLER_ADDRESS ?? "").trim();
 if (!seller) throw new Error("SELLER_ADDRESS is not set: the agent pays only the seller it is told to");
-const roundMs = Number(process.env.LIVE_ROUND_S ?? "120") * 1000;
+const roundMs = Number(process.env.LIVE_ROUND_S ?? "30") * 1000;
 const cosignEvery = Number(process.env.LIVE_COSIGN_EVERY ?? "6");
 
 const provider = createProvider(env.provider);
@@ -131,13 +131,24 @@ async function buyOne(agent: AgentClient): Promise<void> {
   if (!/^\d{1,15}$/.test(invoice.price) || BigInt(invoice.price) !== CALL_PRICE) {
     return log(`the seller asks for a price other than ${ada(CALL_PRICE)}; not paying`);
   }
-  const payment = await agent.pay(seller, BigInt(invoice.price), (h) => waitForRefill(provider, h, agent.vault));
+  // The console's status feed (live-status.ts) reads these lines as the
+  // payment's stages: building, signed, submitted, confirmed.
+  log(`building a ${ada(BigInt(invoice.price))} payment for a call`);
+  const payment = await agent.pay(
+    seller,
+    BigInt(invoice.price),
+    async (h, r) => {
+      log(`refilling the float with ${ada(r.amount)} from the vault, fee ${ada(r.fee)}: ${h}`);
+      await waitForRefill(provider, h, agent.vault);
+      log(`refilled the float from the vault: ${h}`);
+    },
+    (h) => log(`signed the payment: ${h}`),
+  );
   if (payment.status === "needs-cosign") return log(`the float's refill needs the owner: queued ${payment.pending.id}`);
   if (payment.status === "refill-unconfirmed") {
     console.error(payment.reason);
     return log(`refilled the float from the vault (${payment.refill.txHash}) but did not see it land in time; no payment this round`);
   }
-  if (payment.refill?.status === "submitted") log(`refilled the float from the vault: ${payment.refill.txHash}`);
   log(`submitted a ${ada(BigInt(invoice.price))} payment for a call: ${payment.txHash}`);
   // The payment is already sent: a failed read below leaves it unverified,
   // never reported as a failure before any rule ran, and never paid again.

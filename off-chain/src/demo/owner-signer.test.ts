@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { createOwnerSigner, type VaultInfo } from "./owner-signer.js";
 
-// The live demo's owner signer must run only the owner's four commands, with
+// The live demo's owner signer must run only the owner's commands, with
 // checked arguments, from the console's own page, one at a time, and must
 // send the page only a receipt it composed (the brief's constraints: owner
 // actions only, Tailscale and loopback only, never expose the key).
@@ -20,8 +20,10 @@ const VAULTS: VaultInfo[] = [
 let close: () => void = () => {};
 afterEach(() => close());
 
-async function start(opts: { lines?: string[]; code?: number; vaults?: () => VaultInfo[]; hold?: boolean } = {}) {
+async function start(opts: { lines?: string[]; code?: number; vaults?: () => VaultInfo[]; hold?: boolean; queued?: string[] } = {}) {
   const runs: string[][] = [];
+  const queue = new Set(opts.queued ?? []);
+  const declined: string[] = [];
   let release: () => void = () => {};
   const gate = opts.hold ? new Promise<void>((r) => (release = r)) : Promise.resolve();
   const server = createOwnerSigner({
@@ -29,6 +31,10 @@ async function start(opts: { lines?: string[]; code?: number; vaults?: () => Vau
     origins: [ORIGIN],
     fleet: () => "preprod:7ebfe491#1",
     vaults: opts.vaults ?? (() => VAULTS),
+    decline: (id) => {
+      declined.push(id);
+      return queue.delete(id);
+    },
     run: async (argv, line) => {
       runs.push(argv);
       await gate;
@@ -62,7 +68,7 @@ async function start(opts: { lines?: string[]; code?: number; vaults?: () => Vau
     if (res.status === 202) await settled(job.id);
     return res.status;
   };
-  return { runs, post, act, settled, release, base };
+  return { runs, declined, post, act, settled, release, base };
 }
 
 describe("the owner signer", () => {
@@ -89,6 +95,45 @@ describe("the owner signer", () => {
     ];
     expect(statuses).toEqual([404, 400, 400, 400, 400, 400, 400, 400]);
     expect(s.runs).toEqual([]);
+  });
+
+  // HACK-34's approved plan: "Add 50 test ADA" is a fixed 50 ADA, ADA vaults
+  // only, signed with the owner key; whatever the page sends, the amount is 50.
+  it("adds exactly 50 test ADA to a named ADA vault, and nothing else", async () => {
+    const s = await start();
+    expect(await s.act("/owner/deposit", { name: "agent-3", amount: "5000" })).toBe(202);
+    const refused = [
+      await s.act("/owner/deposit", { name: "tokens" }),
+      await s.act("/owner/deposit", { name: "agent-9" }),
+      await s.act("/owner/deposit", {}),
+    ];
+    expect(refused).toEqual([400, 400, 400]);
+    expect(s.runs).toEqual([["deposit", "agent-3", "50"]]);
+  });
+
+  it("passes the deposit's step and hash to the page as its receipt", async () => {
+    const s = await start({ lines: [`  vault agent-3 deposit of 50 ADA: ${HASH}`] });
+    const { id } = await (await s.post("/owner/deposit", { name: "agent-3" })).json();
+    expect((await s.settled(id)).log).toEqual([`vault agent-3 deposit of 50 ADA: ${HASH}`]);
+  });
+
+  // The approved plan's Decline: the server deletes the waiting request; no transaction.
+  it("declines a waiting request by removing it, without running a command", async () => {
+    const s = await start({ queued: [ID] });
+    const first = await s.post(`/owner/decline/${ID}`);
+    const again = await s.post(`/owner/decline/${ID}`);
+    expect([first.status, again.status]).toEqual([200, 404]);
+    expect(s.declined).toEqual([ID, ID]);
+    expect(s.runs).toEqual([]);
+  });
+
+  it("refuses a decline that names no request, comes from another page, or lands while a co-sign runs", async () => {
+    const s = await start({ queued: [ID], hold: true });
+    const statuses = [(await s.post("/owner/decline/ABC")).status, (await s.post(`/owner/decline/${ID}`, undefined, "https://example.com")).status];
+    expect((await s.post(`/owner/cosign/${ID}`)).status).toBe(202);
+    statuses.push((await s.post(`/owner/decline/${ID}`)).status);
+    expect(statuses).toEqual([400, 403, 409]);
+    expect(s.declined).toEqual([]);
   });
 
   it("refuses an owner action from any page but the console's", async () => {
