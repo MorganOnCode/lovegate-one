@@ -175,9 +175,15 @@ describe("a transaction the agent sent and has not settled", () => {
   const reads = (
     made: { address: string; lovelace: string }[] | null,
     at: Record<string, string[]> = {},
-    opts: { valid?: boolean; consumed?: number[]; now?: number } = {},
+    opts: { valid?: boolean; consumed?: number[]; now?: number; inputShown?: boolean } = {},
   ): SettleReads => ({
-    tx: async () => made && { valid: opts.valid ?? true, outputs: made.map((o, index) => ({ index, address: o.address, consumed: (opts.consumed ?? []).includes(index) })) },
+    tx: async (h) =>
+      made
+        ? { valid: opts.valid ?? true, outputs: made.map((o, index) => ({ index, address: o.address, consumed: (opts.consumed ?? []).includes(index) })) }
+        : // The transaction its input came from, which the chain does show.
+          h === "5e".repeat(32) && opts.inputShown !== false
+          ? { valid: true, outputs: [] }
+          : null,
     utxosAt: async (address) => at[address] ?? [],
     now: async () => opts.now ?? 0,
   });
@@ -230,6 +236,16 @@ describe("a transaction the agent sent and has not settled", () => {
     expect(await settle(u, reads(outputs, { [float]: [] }, { consumed: [changeOf(outputs, float)] }), [float])).toBe("landed");
   });
 
+  it("stays unsettled when the chain lists other outputs than the ones it was signed with", async () => {
+    const { built, outputs, float } = await sent();
+    const u = unsettledOf(built.signedTx!, { kind: "payment", amount: ADA, fee: 0n });
+    const change = { [float]: [`${built.txHash}#${changeOf(outputs, float)}`] };
+    const mismatch = "the chain's outputs for the transaction do not match the ones it was signed with";
+    await expect(settle(u, reads([], change), [float])).rejects.toThrow(mismatch);
+    await expect(settle(u, reads(outputs.slice(1), change), [float])).rejects.toThrow(mismatch);
+    await expect(settle(u, reads(outputs.map((o) => ({ ...o, address: "addr_test1other" })), change), [float])).rejects.toThrow(mismatch);
+  });
+
   it("has failed when the chain shows its scripts failed", async () => {
     const { built, outputs, float } = await sent();
     const u = unsettledOf(built.signedTx!, { kind: "refill", amount: 8n * ADA, fee: ADA });
@@ -244,6 +260,8 @@ describe("a transaction the agent sent and has not settled", () => {
     expect(await settle(u, reads(null, {}, { now: until + LAPSE_MARGIN_MS - 1 }), [float])).toBe("open");
     expect(await settle(u, reads(null, {}, { now: until + LAPSE_MARGIN_MS }), [float])).toBe("lapsed");
     expect(await settle({ ...u, until: null }, reads(null, {}, { now: until + 2 * LAPSE_MARGIN_MS }), [float])).toBe("open");
+    // A lookup that does not show the transaction its input came from cannot tell absent from unsupported.
+    await expect(settle(u, reads(null, {}, { now: until + LAPSE_MARGIN_MS, inputShown: false }), [float])).rejects.toThrow("does not show the transaction its input came from either");
     // A tip that cannot be read keeps it unsettled.
     await expect(settle(u, { ...reads(null), now: async () => Number.NaN }, [float])).rejects.toThrow("the chain's time could not be read");
   });
@@ -367,6 +385,29 @@ describe("the chain reads that settle a transaction", () => {
     expect(await reads.tx(hash)).toEqual({ valid: false, outputs: [{ index: 1, address: "addr_test1a", consumed: false }] });
   });
 
+  it("refuses an output listed without an address rather than reading it as one", async () => {
+    const reads = provider({
+      [`txs/${hash}`]: async () => ({ hash, valid_contract: true }),
+      [`txs/${hash}/utxos`]: async () => ({ outputs: [{ output_index: 0, collateral: false }] }),
+    });
+    await expect(reads.tx(hash)).rejects.toThrow("the transaction's outputs had no address");
+  });
+
+  // Public preprod Koios, which the agent and the signer may be pointed at.
+  it("reads a transaction through Koios: shown, or an empty list when it is not", async () => {
+    const asked: unknown[] = [];
+    const koios = (answer: unknown[]) =>
+      chainReads({
+        _axiosInstance: { defaults: { baseURL: "https://preprod.koios.rest/api/v1/" } },
+        post: async (url: string, body: unknown) => (asked.push([url, body]), answer),
+      } as never);
+    expect(await koios([]).tx(hash)).toBeNull();
+    expect(
+      await koios([{ tx_hash: hash, valid_contract: true, outputs: [{ tx_index: 0, payment_addr: { bech32: "addr_test1a" }, is_spent: false }] }]).tx(hash),
+    ).toEqual({ valid: true, outputs: [{ index: 0, address: "addr_test1a", consumed: false }] });
+    expect(asked[0]).toMatchObject(["tx_info", { _tx_hashes: [hash] }]);
+  });
+
   it("names in fixed words an answer that does not say whether its scripts passed", async () => {
     const reads = provider({ [`txs/${hash}`]: async () => ({ hash }) });
     const err = await reads.tx(hash).catch((e: unknown) => e);
@@ -381,6 +422,16 @@ describe("the chain reads that settle a transaction", () => {
   it("throws when an address listing fails, rather than reading it as empty", async () => {
     // Mesh's provider answers [] when its request fails; the listing behind it fails too.
     await expect(provider({}, []).utxosAt("addr_test1")).rejects.toThrow("Could not read addr_test1");
+  });
+});
+
+describe("a failure as a service log names it", () => {
+  it("names only known kinds and codes, never whatever text an error carries", () => {
+    const marker = "disposable-marker-55d0";
+    const odd = Object.assign(new Error(marker), { name: marker, code: marker });
+    expect(quietFailure(odd)).toBe("other");
+    expect(quietFailure(Object.assign(new Error(marker), { code: "ECONNRESET" }))).toBe("Error ECONNRESET");
+    expect(quietFailure(JSON.stringify({ status: 503, data: { message: marker } }))).toBe("HTTP 503");
   });
 });
 

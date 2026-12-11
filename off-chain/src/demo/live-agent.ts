@@ -56,7 +56,8 @@ import {
 //
 // Its standard output is the console's Live agent panel, so it prints only
 // lines it composed: counts, amounts, transaction hashes and a fixed word
-// for a failure. An error's own text goes to standard error.
+// for a failure. Standard error gets only a failure's HTTP status or its known
+// kind and code (quietFailure), never its own text.
 //
 //   AGENT_MNEMONIC     this agent's key, and no other (see the live-agent recipe)
 //   SELLER_ADDRESS     the only address it pays
