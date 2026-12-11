@@ -178,7 +178,7 @@ const S = {
   /** The request a decline is under way for: its controls stay off until it answers. */
   declining: null as string | null,
   /** Requests declined from this page: a decline leaves no record on chain. */
-  declined: [] as { vault: string; at: number }[],
+  declined: [] as { vault: string; at: number; cleared?: boolean }[],
   /**
    * A limits change that is on chain but missing from the server's record,
    * as the owner signer keeps it for every page: the record's budget and
@@ -192,6 +192,11 @@ const S = {
   limitsStaleAt: 0,
   /** A request the owner signer reports co-signed on chain while its queue file stays. */
   cosignOnChain: null as string | null,
+  /**
+   * An owner step the signer sent whose outcome the chain has not settled,
+   * or one it cannot read its record of: its words for the held controls.
+   */
+  ownerUnsettled: "",
 };
 
 // ---------------------------------------------------------------- skeleton
@@ -594,7 +599,7 @@ function ownerOff(): string {
 }
 
 async function readSigner(d: DeploymentRecord): Promise<void> {
-  type Unreconciled = { kind: "limits" | "cosign"; vault: string | null; hash: string };
+  type Unreconciled = { kind: "limits" | "cosign" | "unreadable"; vault: string | null; hash: string | null; confirmed: boolean };
   let info: { connection?: string; fleet?: string | null; depositVault?: string | null; unreconciled?: Unreconciled | null } | null = null;
   const asked = Date.now();
   try {
@@ -607,12 +612,22 @@ async function readSigner(d: DeploymentRecord): Promise<void> {
   S.depositVault = S.signer ? (info?.depositVault ?? null) : null;
   // The signer's word on a confirmed step its files missed holds for every
   // page and survives a reload; without the signer, the last word stands.
-  const open = S.signer ? (info?.unreconciled ?? null) : undefined;
+  const kept = S.signer ? (info?.unreconciled ?? null) : undefined;
+  // Only a step the chain confirmed says the record or the queue is behind.
+  const open = kept?.confirmed && kept.hash ? { ...kept, hash: kept.hash } : kept === undefined ? undefined : null;
   if (open !== undefined && asked >= S.limitsStaleAt) S.limitsStale = open?.kind === "limits" && open.vault ? { vault: open.vault, hash: open.hash } : null;
   if (open !== undefined) S.cosignOnChain = open?.kind === "cosign" ? open.hash : null;
   if (open?.kind === "cosign") {
     S.consumed.add(open.hash);
     S.pending = S.pending.filter((p) => p.file !== open.hash);
+  }
+  if (kept !== undefined) {
+    S.ownerUnsettled =
+      kept?.kind === "unreadable"
+        ? "This server cannot read its record of an earlier owner step, so funding, approving and limits changes wait until it can."
+        : kept && !kept.confirmed
+          ? `An earlier ${kept.kind === "limits" ? "limits change" : "approval"} was sent and the chain has not settled it yet, so funding, approving and limits changes wait until it does.`
+          : "";
   }
   S.signerWhy = S.signer
     ? ""
@@ -1195,7 +1210,7 @@ function animateLive(before: LiveStatus | null, live: LiveStatus): void {
   };
   if (S.firstLive) {
     for (const p of live.payments) S.seen.add(p.hash);
-    for (const e of live.events) if (e.hash) S.seen.add(e.hash);
+    for (const e of live.events) if (e.hash && (e.kind === "refill" || e.kind === "pay")) S.seen.add(e.hash);
     S.firstLive = false;
     return;
   }
@@ -1337,6 +1352,7 @@ function heroFigures(d: DeploymentRecord): { vault: number | null; wallet: numbe
  */
 function ownerHeld(): string {
   if (staleLimits()) return staleLimits();
+  if (S.ownerUnsettled) return S.ownerUnsettled;
   return S.cosignOnChain ? "A refill you approved is on chain, but this server's queue still lists it, so funding, approving and limits changes wait until it is cleared." : "";
 }
 
@@ -2080,13 +2096,16 @@ async function decline(id: string): Promise<void> {
   S.declining = id;
   S.receipts.s3 = undefined;
   draw();
-  let answered: { ok: boolean; status: number; error?: string } | null = null;
+  let answered: { ok: boolean; status: number; error?: string; cleared: boolean } | null = null;
   try {
     const res = await fetch(`/api/owner/decline/${id}`, { method: "POST" });
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    // A 5xx is the relay's or the signer's failure, not its answer: the
-    // decline may have happened, so it is settled by the queue below.
-    answered = res.status >= 500 ? null : { ok: res.ok, status: res.status, error: body.error };
+    const body = (await res.json().catch(() => ({}))) as { error?: string; declined?: unknown; cleared?: unknown };
+    // Declined (nothing signed) and cleared (already co-signed on chain, only
+    // its queue entry removed) mean opposite things, so only an answer naming
+    // this request as one of them settles it. A 5xx, or a success that names
+    // neither, may have happened either way: the queue below settles it.
+    const named = body.declined === id || body.cleared === id;
+    answered = res.status >= 500 || (res.ok && !named) ? null : { ok: res.ok, status: res.status, error: body.error, cleared: body.cleared === id };
   } catch {
     answered = null;
   }
@@ -2098,16 +2117,18 @@ async function decline(id: string): Promise<void> {
     // Gone from the queue whatever the read after it said.
     S.consumed.add(id);
     S.pending = S.pending.filter((p) => p.file !== id);
-    S.receipts.s3 = { ok: true, text: "Declined: nothing was signed or sent", at: Date.now() };
-    S.declined.push({ vault, at: Date.now() });
+    S.receipts.s3 = answered.cleared
+      ? { ok: true, text: "Cleared: you had already approved this refill, so only its queue entry was removed", hashes: [{ label: "co-sign, on chain", hash: id }], at: Date.now() }
+      : { ok: true, text: "Declined: nothing was signed or sent", at: Date.now() };
+    S.declined.push({ vault, at: Date.now(), cleared: answered.cleared });
   } else if (answered) {
     S.receipts.s3 = { ok: false, text: `Not declined: ${answered.error ?? `status ${answered.status}`}.`, at: Date.now() };
   } else if (still === true) {
-    S.receipts.s3 = { ok: false, text: "Not declined: the server did not answer, and the request is still waiting.", at: Date.now() };
+    S.receipts.s3 = { ok: false, text: "Not declined: the server gave no clear answer, and the request is still waiting.", at: Date.now() };
   } else {
     S.receipts.s3 = {
       ok: false,
-      text: `Unknown: the server did not answer, and the request ${still === false ? "no longer waits" : "could not be read again"}; it may have been declined`,
+      text: `Unknown: the server gave no clear answer, and the request ${still === false ? "no longer waits" : "could not be read again"}; it may have been declined, or cleared after an approval already on chain`,
       at: Date.now(),
     };
   }
