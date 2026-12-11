@@ -96,6 +96,9 @@ describe("a co-sign submit whose answer was lost", () => {
     const c = cleanup(ok);
     await settleWalletCosign(HASH, undefined, () => Promise.reject(new Error(`tx ${HASH} was not confirmed in time`)), c.remove, c.say);
     expect(c.removed).toEqual([]);
-    expect(c.says.at(-1)).toBe("Submitted c6eddfe0…7ab1f9, not yet readable at the float and the vault, so it stays in the queue. Do not co-sign it again; the agent retires it once the chain settles it.");
+    // Review finding retain-wallet-unknown-after-timeout: still unknown, never "Submitted".
+    expect(c.says.at(-1)).toBe(
+      "The submit of c6eddfe0…7ab1f9 got no answer and the float and the vault do not show it yet, so whether it went is unknown and it stays in the queue. Do not co-sign it again; the agent retires it once the chain settles it.",
+    );
   });
 });

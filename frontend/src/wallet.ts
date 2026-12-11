@@ -75,7 +75,11 @@ export async function settleWalletCosign(
   try {
     await ready();
   } catch {
-    return say(`Submitted ${short(request)}, not yet readable at the float and the vault, so it stays in the queue. Do not co-sign it again; the agent retires it once the chain settles it.`);
+    return say(
+      answered === undefined
+        ? `The submit of ${short(request)} got no answer and the float and the vault do not show it yet, so whether it went is unknown and it stays in the queue. Do not co-sign it again; the agent retires it once the chain settles it.`
+        : `Submitted ${short(request)}, not yet readable at the float and the vault, so it stays in the queue. Do not co-sign it again; the agent retires it once the chain settles it.`,
+    );
   }
   let removed: Response;
   try {
