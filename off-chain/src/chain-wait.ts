@@ -38,103 +38,148 @@ export async function waitForTx(provider: ChainProvider, txHash: string, address
   );
 }
 
-/** Most history pages and later transactions one readiness check reads, to bound its requests; the next check goes on from there. */
-const MAX_FOLLOWED = 10;
-/** Blockfrost's largest page of an address's transactions. */
-const HISTORY_PAGE = 100;
+/**
+ * Most reads one check of an address makes besides the address's outputs:
+ * the frontier block's identity (on a search's first check, the
+ * transaction's own block and outputs instead), history pages, later
+ * transactions, and, when the frontier moves, the new frontier block's
+ * identity and the same history pages again. The next check goes on from there.
+ */
+const MAX_READS = 10;
+/** The largest page of an address's transactions: Blockfrost's, and Koios's per response. */
+const PAGE = { blockfrost: 100, koios: 1000 };
 
 type Moves = { spends: string[]; outputs: { ref: string; address: string }[] };
-type Place = { height: number; index: number };
+type Block = { height: number; hash: string };
 
-// What a check has read that no later block changes: a transaction's place,
-// its inputs and outputs, and a full page of an address's history counted
-// from a fixed block. Kept for the process's life, so a check that stopped
-// at its read bound goes on where it stopped instead of reading the same
-// transactions again; a size cap starts it over.
-const known = new Map<string, unknown>();
-const KNOWN_MAX = 2000;
+/**
+ * One address's search for outputs descended from a transaction's there,
+ * kept between checks so each goes on where the last stopped. It has read
+ * the address's history up to block `frontier`, and `done` names what it read
+ * in that block. Each check first reads which block holds one of `done`: a
+ * rollback that reached back to `frontier` or before took that block off the
+ * chain, so a hash other than the frontier's (or none) starts the search over
+ * from the transaction's own block.
+ */
+type Search = {
+  followed: Set<string>;
+  /** Transactions of the frontier block that spent nothing followed yet: Koios gives no order within a block. */
+  unplaced: Moves[];
+  frontier: Block;
+  done: Set<string>;
+};
+// Searches still under way, per provider, by address and transaction; one
+// that finds its answer is dropped, and past the cap the least recently
+// checked goes.
+const searchesOf = new WeakMap<object, Map<string, Search>>();
+const SEARCHES_MAX = 64;
 
-async function remembered<T>(
-  key: string,
-  read: () => Promise<T>,
-  keep: (value: T) => boolean = () => true,
-): Promise<{ value: T; fresh: boolean }> {
-  const hit = known.get(key) as T | undefined;
-  if (hit) return { value: hit, fresh: false };
-  const value = await read();
-  if (keep(value)) {
-    if (known.size >= KNOWN_MAX) known.clear();
-    known.set(key, value);
+/**
+ * Whether a lookup of a transaction that failed says it is not on chain:
+ * only a 404 does. Any other failure leaves it unknown (null).
+ */
+export function absentOrUnknown(err: unknown): false | null {
+  let status = Number.NaN;
+  try {
+    status = Number(JSON.parse(String(err))?.status);
+  } catch {
+    // not Mesh's JSON error text: unknown
   }
-  return { value, fresh: true };
+  return status === 404 ? false : null;
 }
 
-/** Where transaction `txHash` sits in the chain: its block's height and its place in that block (0 where Koios gives none). */
-function txPlace(provider: ChainProvider, txHash: string): Promise<{ value: Place; fresh: boolean }> {
-  return remembered(`place ${txHash}`, async () => {
-    const tx = (
-      provider instanceof KoiosProvider
-        ? ((await provider.post("tx_info", { _tx_hashes: [txHash] })) as unknown[])?.[0]
-        : await provider.get(`txs/${txHash}`)
-    ) as { hash?: unknown; tx_hash?: unknown; block_height?: unknown; index?: unknown; tx_block_index?: unknown } | undefined;
-    const index = provider instanceof KoiosProvider ? (tx?.tx_block_index ?? 0) : tx?.index;
-    if ((tx?.hash ?? tx?.tx_hash) !== txHash || !Number.isSafeInteger(tx?.block_height) || !Number.isSafeInteger(index)) {
-      throw new Error(`no block read for ${txHash}`);
+/**
+ * The block transaction `txHash` is in, by its hash: Blockfrost's txs/<hash>,
+ * Koios's tx_info. "absent" only when the provider says plainly there is no
+ * such transaction (a 404; on Koios, an empty answer); any other failure throws.
+ */
+async function blockOf(provider: ChainProvider, txHash: string): Promise<Block | "absent"> {
+  const koios = provider instanceof KoiosProvider;
+  let tx: { hash?: unknown; tx_hash?: unknown; block?: unknown; block_hash?: unknown; block_height?: unknown } | undefined;
+  try {
+    if (koios) {
+      const rows = (await provider.post("tx_info", { _tx_hashes: [txHash] })) as unknown[];
+      if (Array.isArray(rows) && rows.length === 0) return "absent";
+      tx = rows?.[0] as typeof tx;
+    } else {
+      tx = (await provider.get(`txs/${txHash}`)) as typeof tx;
     }
-    return { height: tx!.block_height as number, index: index as number };
-  });
+  } catch (err) {
+    if (!koios && absentOrUnknown(err) === false) return "absent";
+    throw err;
+  }
+  const hash = koios ? tx?.block_hash : tx?.block;
+  if ((koios ? tx?.tx_hash : tx?.hash) !== txHash || typeof hash !== "string" || !/^[0-9a-f]{64}$/.test(hash) || !Number.isSafeInteger(tx?.block_height)) {
+    throw new Error(`no block read for ${txHash}`);
+  }
+  return { height: tx!.block_height as number, hash };
 }
 
 /** A transaction's spent inputs and its outputs, as `txHash#index`, each output with its address. */
-function txMoves(provider: ChainProvider, txHash: string): Promise<{ value: Moves; fresh: boolean }> {
-  return remembered(`moves ${txHash}`, async () => {
-    if (provider instanceof KoiosProvider) {
-      // tx_info lists collateral and reference inputs apart from `inputs`.
-      const [tx] = (await provider.post("tx_info", { _tx_hashes: [txHash], _inputs: true })) as {
-        tx_hash?: unknown;
-        inputs?: { tx_hash?: unknown; tx_index?: unknown }[];
-        outputs?: { tx_index?: unknown; payment_addr?: { bech32?: unknown } }[];
-      }[];
-      if (tx?.tx_hash !== txHash || !Array.isArray(tx.inputs) || !Array.isArray(tx.outputs)) throw new Error(`no inputs and outputs read for ${txHash}`);
-      return {
-        spends: tx.inputs.map((i) => `${i.tx_hash}#${i.tx_index}`),
-        outputs: tx.outputs.map((o) => ({ ref: `${txHash}#${o.tx_index}`, address: String(o.payment_addr?.bech32) })),
-      };
-    }
-    // Blockfrost's list holds collateral and reference inputs too, marked: neither is spent by a valid transaction.
-    const tx = (await provider.get(`txs/${txHash}/utxos`)) as {
-      hash?: unknown;
-      inputs?: { tx_hash?: unknown; output_index?: unknown; collateral?: unknown; reference?: unknown }[];
-      outputs?: { address?: unknown; output_index?: unknown; collateral?: unknown }[];
-    };
-    if (tx?.hash !== txHash || !Array.isArray(tx.inputs) || !Array.isArray(tx.outputs)) throw new Error(`no inputs and outputs read for ${txHash}`);
+async function txMoves(provider: ChainProvider, txHash: string): Promise<Moves> {
+  if (provider instanceof KoiosProvider) {
+    // tx_info lists collateral and reference inputs apart from `inputs`.
+    const [tx] = (await provider.post("tx_info", { _tx_hashes: [txHash], _inputs: true })) as {
+      tx_hash?: unknown;
+      inputs?: { tx_hash?: unknown; tx_index?: unknown }[];
+      outputs?: { tx_index?: unknown; payment_addr?: { bech32?: unknown } }[];
+    }[];
+    if (tx?.tx_hash !== txHash || !Array.isArray(tx.inputs) || !Array.isArray(tx.outputs)) throw new Error(`no inputs and outputs read for ${txHash}`);
     return {
-      spends: tx.inputs.filter((i) => i.collateral !== true && i.reference !== true).map((i) => `${i.tx_hash}#${i.output_index}`),
-      outputs: tx.outputs.filter((o) => o.collateral !== true).map((o) => ({ ref: `${txHash}#${o.output_index}`, address: String(o.address) })),
+      spends: tx.inputs.map((i) => `${i.tx_hash}#${i.tx_index}`),
+      outputs: tx.outputs.map((o) => ({ ref: `${txHash}#${o.tx_index}`, address: String(o.payment_addr?.bech32) })),
     };
-  });
+  }
+  // Blockfrost's list holds collateral and reference inputs too, marked: neither is spent by a valid transaction.
+  const tx = (await provider.get(`txs/${txHash}/utxos`)) as {
+    hash?: unknown;
+    inputs?: { tx_hash?: unknown; output_index?: unknown; collateral?: unknown; reference?: unknown }[];
+    outputs?: { address?: unknown; output_index?: unknown; collateral?: unknown }[];
+  };
+  if (tx?.hash !== txHash || !Array.isArray(tx.inputs) || !Array.isArray(tx.outputs)) throw new Error(`no inputs and outputs read for ${txHash}`);
+  return {
+    spends: tx.inputs.filter((i) => i.collateral !== true && i.reference !== true).map((i) => `${i.tx_hash}#${i.output_index}`),
+    outputs: tx.outputs.filter((o) => o.collateral !== true).map((o) => ({ ref: `${txHash}#${o.output_index}`, address: String(o.address) })),
+  };
 }
 
 /**
  * Page `page` of `address`'s transactions from block `height` on, oldest
- * first; Koios answers them all on one page. A full Blockfrost page is kept:
- * counted from a fixed block, no later block changes it.
+ * block first, and whether the page was full (another may follow). Koios
+ * answers newest first unless asked otherwise, at most 1,000 rows a
+ * response, with no order within a block: it is asked for ascending block
+ * height then hash, so its pages hold still, and from the block before, so
+ * the frontier block is in the answer whether its bound counts that block or not.
  */
-function historyPage(provider: ChainProvider, address: string, height: number, page: number): Promise<{ value: { txHash: string; place: Place }[]; fresh: boolean }> {
-  return remembered(
-    `history ${address} ${height} ${page}`,
-    async () => {
-      const rows =
-        provider instanceof KoiosProvider
-          ? await provider.post("address_txs", { _addresses: [address], _after_block_height: height })
-          : await provider.get(`addresses/${address}/transactions?order=asc&count=${HISTORY_PAGE}&page=${page}&from=${height}`);
-      if (!Array.isArray(rows)) throw new Error(`no history read for ${address}`);
-      return (rows as { tx_hash?: unknown; block_height?: unknown; tx_index?: unknown }[])
-        .filter((t) => typeof t?.tx_hash === "string" && Number.isSafeInteger(t.block_height))
-        .map((t) => ({ txHash: t.tx_hash as string, place: { height: t.block_height as number, index: Number.isSafeInteger(t.tx_index) ? (t.tx_index as number) : 0 } }));
-    },
-    (rows) => !(provider instanceof KoiosProvider) && rows.length === HISTORY_PAGE,
-  );
+async function historyPage(provider: ChainProvider, address: string, height: number, page: number): Promise<{ rows: { txHash: string; height: number }[]; full: boolean }> {
+  const koios = provider instanceof KoiosProvider;
+  const size = koios ? PAGE.koios : PAGE.blockfrost;
+  const rows = koios
+    ? await provider.post(`address_txs?order=block_height.asc,tx_hash.asc&offset=${(page - 1) * size}&limit=${size}`, { _addresses: [address], _after_block_height: height - 1 })
+    : await provider.get(`addresses/${address}/transactions?order=asc&count=${size}&page=${page}&from=${height}`);
+  if (!Array.isArray(rows)) throw new Error(`no history read for ${address}`);
+  return {
+    rows: (rows as { tx_hash?: unknown; block_height?: unknown }[])
+      .filter((t) => typeof t?.tx_hash === "string" && Number.isSafeInteger(t.block_height) && (t.block_height as number) >= height)
+      .map((t) => ({ txHash: t.tx_hash as string, height: t.block_height as number }))
+      .sort((x, y) => x.height - y.height),
+    full: rows.length >= size,
+  };
+}
+
+/** Apply what spends a followed output, again until nothing does, since a block's transactions may come in any order. */
+function follow(s: Search, address: string): void {
+  for (let moved = true; moved; ) {
+    moved = false;
+    for (const [i, t] of s.unplaced.entries()) {
+      if (!t.spends.some((ref) => s.followed.has(ref))) continue;
+      for (const ref of t.spends) s.followed.delete(ref);
+      for (const o of t.outputs) if (o.address === address) s.followed.add(o.ref);
+      s.unplaced.splice(i, 1);
+      moved = true;
+      break;
+    }
+  }
 }
 
 /**
@@ -142,47 +187,116 @@ function historyPage(provider: ChainProvider, address: string, height: number, p
  * past transaction `txHash`: they list an output it made there, or an output
  * of a later transaction that, followed through the address's history from
  * `txHash`'s block, spent one it made there (an owner's limits change
- * spending the vault's continuation). History naming `txHash` alone proves
- * nothing: the history index can be ahead of the outputs view, which then
- * still lists the inputs `txHash` spent. Mesh answers a failed outputs read
- * with an empty list, which shows no such output either. Any other read
+ * spending the vault's continuation). Only inputs are proof that one
+ * transaction followed another: history naming `txHash` alone proves
+ * nothing, since the history index can be ahead of the outputs view, which
+ * then still lists the inputs `txHash` spent. Mesh answers a failed outputs
+ * read with an empty list, which shows no such output either. Any other read
  * that fails is a no.
+ *
+ * Each check reads the address's outputs and at most MAX_READS more; the
+ * next check goes on where this one stopped.
  */
 export async function addressReflects(provider: ChainProvider, address: string, txHash: string): Promise<boolean> {
+  let searches = searchesOf.get(provider);
+  if (!searches) searchesOf.set(provider, (searches = new Map()));
+  const key = `${address} ${txHash}`;
   const listed = new Set((await provider.fetchAddressUTxOs(address)).map((u) => `${u.input.txHash}#${u.input.outputIndex}`));
-  if ([...listed].some((ref) => ref.startsWith(`${txHash}#`))) return true;
+  if ([...listed].some((ref) => ref.startsWith(`${txHash}#`))) {
+    searches.delete(key);
+    return true;
+  }
   if (listed.size === 0) return false;
+  // A read that fails keeps the last verified search; only a block shown
+  // replaced or gone starts it over.
   try {
-    const at = (await txPlace(provider, txHash)).value;
-    // Outputs at `address` descended from `txHash`'s there, through transactions read from the chain.
-    const followed = new Set((await txMoves(provider, txHash)).value.outputs.filter((o) => o.address === address).map((o) => o.ref));
-    const read: Moves[] = [];
-    let budget = MAX_FOLLOWED;
-    for (let page = 1; budget > 0; page++) {
-      const rows = await historyPage(provider, address, at.height, page);
-      if (rows.fresh) budget--;
-      for (const t of rows.value) {
-        if (t.txHash === txHash || t.place.height < at.height || (t.place.height === at.height && t.place.index < at.index)) continue;
-        if (budget === 0) break;
-        const moves = await txMoves(provider, t.txHash);
-        if (moves.fresh) budget--;
-        read.push(moves.value);
-        // Koios gives no order within a block: apply what spends a followed output until nothing does.
-        for (let moved = true; moved; ) {
-          moved = false;
-          for (const [i, s] of read.entries()) {
-            if (!s.spends.some((ref) => followed.has(ref))) continue;
-            for (const ref of s.spends) followed.delete(ref);
-            for (const o of s.outputs) if (o.address === address) followed.add(o.ref);
-            read.splice(i, 1);
-            moved = true;
-            break;
-          }
-        }
-        if ([...followed].some((ref) => listed.has(ref))) return true;
+    let reads = 0;
+    let kept = searches.get(key);
+    if (kept) {
+      reads++;
+      const now = await blockOf(provider, kept.done.values().next().value!);
+      if (now === "absent" || now.hash !== kept.frontier.hash) {
+        searches.delete(key);
+        return false;
       }
-      if (provider instanceof KoiosProvider || rows.value.length < HISTORY_PAGE) break;
+    } else {
+      const own = await blockOf(provider, txHash);
+      if (own === "absent") return false;
+      const outputs = (await txMoves(provider, txHash)).outputs;
+      reads += 2;
+      kept = { followed: new Set(outputs.filter((o) => o.address === address).map((o) => o.ref)), unplaced: [], frontier: own, done: new Set([txHash]) };
     }
+    searches.delete(key);
+    searches.set(key, kept);
+    if (searches.size > SEARCHES_MAX) searches.delete(searches.keys().next().value!);
+    const s: Search = { followed: new Set(kept.followed), unplaced: [...kept.unplaced], frontier: kept.frontier, done: new Set(kept.done) };
+    // What an earlier check followed may be listed now: each followed
+    // output's transaction spent one descended from `txHash`'s, as its
+    // inputs showed, so a listed one is on chain after it.
+    if ([...s.followed].some((ref) => listed.has(ref))) {
+      searches.delete(key);
+      return true;
+    }
+
+    // Progress is worked on a copy and kept only once the history it read is
+    // shown to be the chain's: after the new frontier block's hash is read,
+    // the same pages are read again and must name the same transactions up
+    // to that block. A rollback in between changes them, and the search
+    // stays where it was verified. Reads are kept back for that.
+    const from = s.frontier.height;
+    const pages: { txHash: string; height: number }[][] = [];
+    let moved: string | undefined;
+    let found = false;
+    const room = () => MAX_READS - reads - (pages.length + 1);
+    scan: for (let page = 1; room() > 1; page++) {
+      const { rows, full } = await historyPage(provider, address, from, page);
+      reads++;
+      pages.push(rows);
+      for (const r of rows) {
+        if (r.height === s.frontier.height && s.done.has(r.txHash)) continue;
+        if (room() < 1) break scan;
+        const moves = await txMoves(provider, r.txHash);
+        reads++;
+        if (r.height !== s.frontier.height) {
+          // Nothing of an earlier block can spend what a later one made.
+          s.frontier = { height: r.height, hash: "" };
+          s.done = new Set();
+          s.unplaced = [];
+          moved = r.txHash;
+        }
+        s.done.add(r.txHash);
+        s.unplaced.push(moves);
+        follow(s, address);
+        if ([...s.followed].some((ref) => listed.has(ref))) {
+          found = true;
+          break scan;
+        }
+      }
+      if (!full) break;
+    }
+    if (found) {
+      // A listed output is on chain, and its transaction descends from
+      // `txHash`'s by the inputs read: no history needs to hold still for that.
+      searches.delete(key);
+      return true;
+    }
+    if (moved === undefined) {
+      searches.set(key, s);
+      return false;
+    }
+    const block = await blockOf(provider, moved);
+    if (block === "absent" || block.height !== s.frontier.height) return false;
+    const upTo = (rows: { txHash: string; height: number }[][]) =>
+      rows
+        .flat()
+        .filter((r) => r.height <= block.height)
+        .map((r) => r.txHash)
+        .join();
+    const again: { txHash: string; height: number }[][] = [];
+    for (let page = 1; page <= pages.length; page++) again.push((await historyPage(provider, address, from, page)).rows);
+    if (upTo(again) !== upTo(pages)) return false;
+    s.frontier = block;
+    searches.set(key, s);
     return false;
   } catch {
     return false;

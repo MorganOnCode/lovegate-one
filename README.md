@@ -408,9 +408,10 @@ relayed for this network:
   also where the float's and the vault's outputs are read: they list its
   output there or, once a later transaction spent that output, the output
   of the spender the address's history names, read from the refill's own
-  block on, at most ten reads a check, each check going on where the last
-  stopped; the history naming the refill alone is not enough), or until a lookup made after the chain's tip
-  passed its validity end shows plainly that there is none (a 404; on Koios,
+  block on, each check making at most ten reads besides the refill's own
+  lookup and the address's outputs and going on where the last stopped; the
+  history naming the refill alone is not enough), or until a lookup made
+  after the chain's tip passed its validity end shows plainly that there is none (a 404; on Koios,
   an empty answer). Any other answer keeps it held. A call payment found on
   chain this way is finished then: the agent asks the seller for that call's
   receipt by the payment's hash and pays nothing more that round. A call

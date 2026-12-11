@@ -20,17 +20,36 @@ describe("whether a held refill is seen", () => {
   // path too; on preprod that second read can 404 after the first found it.
   // `history` holds an address's transactions, which it answers as
   // Blockfrost does a page of them from a block on, oldest first
-  // (addresses/<a>/transactions?order=asc&from=<height>), and `moves` a
-  // transaction's inputs and outputs (txs/<hash>/utxos), each in Blockfrost's shape.
+  // (addresses/<a>/transactions?order=asc&from=<height>), and the block of
+  // each (txs/<hash>) by `blocks` or else blockAt; `moves` holds a
+  // transaction's inputs and outputs (txs/<hash>/utxos), each in Blockfrost's
+  // shape. `world` replaces what it answers, as a rollback does.
   type Moves = { hash: string; inputs: Record<string, unknown>[]; outputs: Record<string, unknown>[] };
+  type Row = { tx_hash: string; tx_index: number; block_height: number; block_time: number };
+  type World = { listed: Record<string, string[] | "404">; history: Record<string, Row[]>; moves: Record<string, Moves>; blocks: Record<number, string> };
+  // A block's hash on the chain the tests start from.
+  const blockAt = (height: number) => height.toString(16).padStart(64, "b");
   const chain = (
     tx: () => Promise<{ hash?: unknown }>,
     listed: Record<string, string[] | "404">,
-    history: Record<string, { tx_hash: string; tx_index: number; block_height: number; block_time: number }[]> = {},
+    history: Record<string, Row[]> = {},
     moves: Record<string, Moves> = {},
-  ) => ({
+  ) => {
+    const world: World = { listed, history, moves, blocks: {} };
+    const c = {
+      world,
+      /** Called before each read is answered, as a rollback between two reads. */
+      before: (_url: string) => {},
     get: async (url: string) => {
+      c.before(url);
+      const { history, moves } = world;
       if (url === `txs/${H}`) return tx();
+      const own = /^txs\/([0-9a-f]{64})$/.exec(url)?.[1];
+      if (own) {
+        const t = Object.values(history).flat().find((r) => r.tx_hash === own);
+        if (!t) throw notFound;
+        return { hash: own, block: world.blocks[t.block_height] ?? blockAt(t.block_height), block_height: t.block_height, block_time: t.block_time, index: t.tx_index };
+      }
       const m = /^txs\/([0-9a-f]{64})\/utxos$/.exec(url)?.[1];
       if (m) {
         if (!moves[m]) throw notFound;
@@ -46,11 +65,13 @@ describe("whether a held refill is seen", () => {
     },
     fetchTxInfo: () => Promise.reject(notFound),
     fetchAddressUTxOs: async (address: string) => {
-      const l = listed[address] ?? [];
+      const l = world.listed[address] ?? [];
       if (l === "404") throw notFound;
       return l.map(utxoOf);
     },
-  });
+    };
+    return c;
+  };
   const seen = (c: ReturnType<typeof chain>) => refillSeen(c as never, H, vault);
 
   it("is seen once the transaction and both addresses list it", async () => {
@@ -77,7 +98,7 @@ describe("whether a held refill is seen", () => {
     // (`before`) and a float output, and paid the float (#0), the vault (#1)
     // and the treasury (#2); the limits change spent H#1 and paid the vault again.
     const before = "4d1e2c3b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f00f";
-    const floatInput = "e0d1c2b3a4958677685a4b3c2d1e0f1e0d1c2b3a4958677685a4b3c2d1e0f10";
+    const floatInput = "e0d1c2b3a4958677685a4b3c2d1e0f1e0d1c2b3a4958677685a4b3c2d1e0f100";
     const limits = "9c1f0c3b5e6a7d8e9f00112233445566778899aabbccddeeff00112233445566";
     const treasury = "addr_test1qq9j9mc7lr4m0cat8gsnwt928j2ur3tc26emnmm8sx5ckz7j2sqsdnph3llu72g9ehwkg7v8pm88yfrphsq5nw6dacds4n4sr3";
     // An owner wallet's change: any key address of the owner's.
@@ -96,7 +117,7 @@ describe("whether a held refill is seen", () => {
     };
     const row = (tx_hash: string, block_height: number, tx_index = 0) => ({ tx_hash, tx_index, block_height, block_time: 1_796_990_000 + block_height });
     // Preprod block heights near this demo's runs, the limits change two blocks after the refill.
-    const found = async () => ({ hash: H, block_height: 4_118_230, index: 0 });
+    const found = async () => ({ hash: H, block: blockAt(4_118_230), block_height: 4_118_230, block_time: 1_796_990_000 + 4_118_230, index: 0 });
     const both = { [vault.address]: [row(limits, 4_118_232), row(H, 4_118_230), row(before, 4_118_190)] };
     const floatListsIt = { [vault.deployment.float]: [H] };
 
@@ -150,19 +171,136 @@ describe("whether a held refill is seen", () => {
       const counted = { ...c, get: async (url: string) => (reads.push(url), c.get(url)) };
       const answers: (boolean | null)[] = [];
       const perCheck: number[] = [];
-      while (answers.at(-1) !== true && answers.length < 20) {
+      while (answers.at(-1) !== true && answers.length < 40) {
         const before = reads.length;
         answers.push(await refillSeen(counted as never, H, vault));
-        // Past the refill's own lookup: history pages and later transactions.
-        perCheck.push(reads.slice(before).filter((u) => u.includes("/transactions?") || (u.endsWith("/utxos") && !u.includes(H))).length);
+        // Every read past the refill's own lookup (its first): the vault's
+        // search; the float lists the refill's own output and needs none.
+        perCheck.push(reads.slice(before).length - 1);
       }
       expect(answers.at(-1)).toBe(true);
       expect(answers.slice(0, -1).every((a) => a === null)).toBe(true);
       expect(Math.max(...perCheck)).toBeLessThanOrEqual(10);
-      // Each later transaction is read once, however many checks it took.
-      const txReads = reads.filter((u) => u.endsWith("/utxos") && !u.includes(H));
-      expect(new Set(txReads).size).toBe(txReads.length);
-      expect(txReads).toHaveLength(deposits.length + 1);
+    });
+
+    it("starts over from the refill when a rollback replaced a block it had read", async () => {
+      // Review finding invalidate-rolled-back-history: a first check reads
+      // past deposits in blocks a rollback then replaces; on the new chain an
+      // owner's limits change two blocks after the refill spent its output,
+      // a block the first check had already gone past.
+      const deposits = Array.from({ length: 12 }, (_, i) => `e${(i + 1).toString(16).padStart(63, "0")}`);
+      const funding = "7ebfe491358b8f55175de60b78dd6b7972722623fac658b4ace3dde850610a8b";
+      const spender = "5b0f0c3b5e6a7d8e9f00112233445566778899aabbccddeeff0011223344556b";
+      const c = chain(
+        found,
+        { ...floatListsIt, [vault.address]: deposits },
+        { [vault.address]: [row(H, 4_118_230), ...deposits.map((d, i) => row(d, 4_118_231 + Math.floor(i / 3)))] },
+        { [H]: refill, ...Object.fromEntries(deposits.map((d, i) => [d, { hash: d, inputs: [input(owner, funding, i + 2)], outputs: [out(vault.address, 0)] }])) },
+      );
+      expect(await seen(c)).toBe(null);
+      Object.assign(c.world, {
+        listed: { ...floatListsIt, [vault.address]: [spender] },
+        history: { [vault.address]: [row(H, 4_118_230), row(spender, 4_118_232)] },
+        moves: { [H]: refill, [spender]: { ...limitsChange, hash: spender } },
+        blocks: Object.fromEntries([4_118_231, 4_118_232, 4_118_233, 4_118_234].map((h) => [h, h.toString(16).padStart(64, "c")])),
+      });
+      const answers: (boolean | null)[] = [];
+      while (answers.at(-1) !== true && answers.length < 5) answers.push(await seen(c));
+      expect(answers.at(-1)).toBe(true);
+    });
+
+    it("starts over when the block it stopped at was replaced by one at the same height holding the same deposit", async () => {
+      // Review finding validate-refill-frontier-identity: a rollback to the
+      // refill's block, after which the deposit the last check stopped at is
+      // included again at the same height and time, and an owner's limits
+      // change that spent the refill's output lands in the block after the
+      // refill, before where that check stopped.
+      const deposits = ["a1", "a2", "a3"].map((p) => p.padEnd(64, "0"));
+      const funding = "7ebfe491358b8f55175de60b78dd6b7972722623fac658b4ace3dde850610a8b";
+      const spender = "5c0f0c3b5e6a7d8e9f00112233445566778899aabbccddeeff0011223344556c";
+      const sent = (d: string, i: number): Moves => ({ hash: d, inputs: [input(owner, funding, i + 2)], outputs: [out(vault.address, 0)] });
+      const c = chain(
+        found,
+        { ...floatListsIt, [vault.address]: deposits },
+        { [vault.address]: [row(H, 4_118_230), ...deposits.map((d, i) => row(d, 4_118_231 + i))] },
+        { [H]: refill, ...Object.fromEntries(deposits.map((d, i) => [d, sent(d, i)])) },
+      );
+      expect(await seen(c)).toBe(null);
+      Object.assign(c.world, {
+        listed: { ...floatListsIt, [vault.address]: [spender, deposits[2]!] },
+        history: { [vault.address]: [row(H, 4_118_230), row(spender, 4_118_231), row(deposits[2]!, 4_118_233)] },
+        moves: { [H]: refill, [spender]: { ...limitsChange, hash: spender }, [deposits[2]!]: sent(deposits[2]!, 2) },
+        blocks: Object.fromEntries([4_118_231, 4_118_232, 4_118_233].map((h) => [h, h.toString(16).padStart(64, "c")])),
+      });
+      const answers: (boolean | null)[] = [];
+      while (answers.at(-1) !== true && answers.length < 5) answers.push(await seen(c));
+      expect(answers.at(-1)).toBe(true);
+    });
+    it("keeps no progress read across a rollback that came before its new frontier block was read", async () => {
+      // Review finding validate-refill-frontier-identity: the check reads the
+      // history, then the chain rolls back to the refill's block, an owner's
+      // limits change lands right after it, and the deposit the check
+      // stopped at is included again at the same height, before the check
+      // reads which block holds it.
+      const deposits = ["b1", "b2", "b3"].map((p) => p.padEnd(64, "0"));
+      const funding = "7ebfe491358b8f55175de60b78dd6b7972722623fac658b4ace3dde850610a8b";
+      const spender = "5d0f0c3b5e6a7d8e9f00112233445566778899aabbccddeeff0011223344556d";
+      const sent = (d: string, i: number): Moves => ({ hash: d, inputs: [input(owner, funding, i + 2)], outputs: [out(vault.address, 0)] });
+      const c = chain(
+        found,
+        { ...floatListsIt, [vault.address]: deposits },
+        { [vault.address]: [row(H, 4_118_230), ...deposits.map((d, i) => row(d, 4_118_231 + i))] },
+        { [H]: refill, ...Object.fromEntries(deposits.map((d, i) => [d, sent(d, i)])) },
+      );
+      c.before = (url) => {
+        if (url !== `txs/${deposits[2]}`) return;
+        c.before = () => {};
+        Object.assign(c.world, {
+          listed: { ...floatListsIt, [vault.address]: [spender, deposits[2]!] },
+          history: { [vault.address]: [row(H, 4_118_230), row(spender, 4_118_231), row(deposits[2]!, 4_118_233)] },
+          moves: { [H]: refill, [spender]: { ...limitsChange, hash: spender }, [deposits[2]!]: sent(deposits[2]!, 2) },
+          blocks: Object.fromEntries([4_118_231, 4_118_232, 4_118_233].map((h) => [h, h.toString(16).padStart(64, "c")])),
+        });
+      };
+      const answers: (boolean | null)[] = [];
+      while (answers.at(-1) !== true && answers.length < 5) answers.push(await seen(c));
+      expect(answers).toEqual([null, true]);
+    });
+
+    it("keeps its progress when the read of where it stopped fails", async () => {
+      // Review finding retain-frontier-on-transient-read: 30 deposits came
+      // between the refill and the limits change that spent its output, and
+      // every other check's read of the block it stopped at times out.
+      const deposits = Array.from({ length: 30 }, (_, i) => `f${(i + 1).toString(16).padStart(63, "0")}`);
+      const funding = "7ebfe491358b8f55175de60b78dd6b7972722623fac658b4ace3dde850610a8b";
+      const spender = "5e0f0c3b5e6a7d8e9f00112233445566778899aabbccddeeff0011223344556e";
+      const c = chain(
+        found,
+        { ...floatListsIt, [vault.address]: [spender, ...deposits] },
+        { [vault.address]: [row(H, 4_118_230), ...deposits.map((d, i) => row(d, 4_118_231 + i)), row(spender, 4_118_261)] },
+        {
+          [H]: refill,
+          [spender]: { ...limitsChange, hash: spender },
+          ...Object.fromEntries(deposits.map((d, i) => [d, { hash: d, inputs: [input(owner, funding, i + 2)], outputs: [out(vault.address, 0)] }])),
+        },
+      );
+      let check = 0;
+      let failed = check;
+      const get = c.get;
+      c.get = async (url: string) => {
+        // A check that goes on first reads the block where the last one stopped.
+        if (/^txs\/f[0-9a-f]{63}$/.test(url) && check % 2 === 0 && failed !== check) {
+          failed = check;
+          throw JSON.stringify({ code: "ETIMEDOUT", message: "timeout" });
+        }
+        return get(url);
+      };
+      const answers: (boolean | null)[] = [];
+      while (answers.at(-1) !== true && answers.length < 40) {
+        check++;
+        answers.push(await seen(c));
+      }
+      expect(answers.at(-1)).toBe(true);
     });
   });
 
@@ -192,5 +330,103 @@ describe("one transaction's own lookup on Koios", () => {
     expect(await txLookup(koios(async () => [{ tx_hash: H }]), H)).toBe(true);
     expect(await txLookup(koios(async () => ({ error: "x" })), H)).toBe(null);
     expect(await txLookup(koios(() => Promise.reject(JSON.stringify({ code: "ETIMEDOUT" }))), H)).toBe(null);
+  });
+});
+
+describe("a held refill read through Koios", () => {
+  // Review findings recognize-koios-same-block-spender and
+  // check-koios-continuation-and-same-block-order: Koios lists an address's
+  // transactions with no order within a block, so a transaction that spent
+  // the refill's output there is proof once its inputs show it, wherever
+  // Koios lists it, and so is one that spent that one's in turn.
+  const H = "72f95fe34336b7bcecb53daad2515266aa44c6c258abec795e84008f2621a0ab";
+  const vault = {
+    address: "addr_test1wrlw8asdqxyadraws5van7x6fjyslfymlrxdnwvltr9nylsdlcvge",
+    deployment: { float: "addr_test1qr8vd00v2dx920wxdyumtmexknd6lm59mhnjua60lchhapwww2erkn9ddulwh8cp598fa82m7drm68h7uc6s9pzy6vxq5h58s2" },
+  };
+  const owner = "addr_test1qqskwgtje6afr6rjcg74lahuju8m6h7m023ujs3xje5qpjfdqfascgs7l3xh40twlklr05t6sz0u7glpz8kwf0axjpsqpnxwut";
+  const before = "4d1e2c3b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f00f";
+  const funding = "7ebfe491358b8f55175de60b78dd6b7972722623fac658b4ace3dde850610a8b";
+  // Two limits changes in the refill's block: the first spent the refill's
+  // vault output, the second the first's. Koios's ascending order by hash
+  // lists the second before the refill and the first after it.
+  const limits = "9c1f0c3b5e6a7d8e9f00112233445566778899aabbccddeeff00112233445566";
+  const limitsAgain = "1b2f0c3b5e6a7d8e9f00112233445566778899aabbccddeeff00112233445577";
+  // tx_info names a transaction's block by hash and height, with tx_timestamp;
+  // address_txs gives block_height and block_time, and no block hash.
+  const at = (height: number) => ({ block_hash: height.toString(16).padStart(64, "3"), block_height: height, tx_timestamp: 1_796_990_000 + height });
+  const listedAt = (height: number) => ({ epoch_no: 155, block_height: height, block_time: 1_796_990_000 + height });
+  const toVault = (i: number) => ({ tx_index: i, payment_addr: { bech32: vault.address } });
+  // tx_info's shape with _inputs.
+  const info: Record<string, Record<string, unknown>> = {
+    [H]: {
+      tx_hash: H, ...at(4_118_230), tx_block_index: 3,
+      inputs: [{ tx_hash: before, tx_index: 0 }],
+      outputs: [{ tx_index: 0, payment_addr: { bech32: vault.deployment.float } }, toVault(1)],
+    },
+    [limits]: {
+      tx_hash: limits, ...at(4_118_230), tx_block_index: 5,
+      inputs: [{ tx_hash: H, tx_index: 1 }, { tx_hash: funding, tx_index: 1 }],
+      outputs: [toVault(0), { tx_index: 1, payment_addr: { bech32: owner } }],
+    },
+    [limitsAgain]: {
+      tx_hash: limitsAgain, ...at(4_118_230), tx_block_index: 6,
+      inputs: [{ tx_hash: limits, tx_index: 0 }, { tx_hash: funding, tx_index: 2 }],
+      outputs: [toVault(0), { tx_index: 1, payment_addr: { bech32: owner } }],
+    },
+  };
+  type Listed = { tx_hash: string; epoch_no: number; block_height: number; block_time: number };
+  /**
+   * Koios over these transactions: tx_info from `info`, and address_txs as
+   * Koios answers it, from `_after_block_height` on (inclusive), newest first
+   * unless the request orders it, at most 1,000 rows a response, paged by
+   * offset and limit.
+   */
+  const koiosOver = (history: Listed[], vaultLists: string) =>
+    Object.assign(Object.create(KoiosProvider.prototype) as KoiosProvider, {
+      post: async (url: string, body: { _tx_hashes?: string[]; _addresses?: string[]; _after_block_height?: number }) => {
+        if (url === "tx_info") return (body._tx_hashes ?? []).map((h) => info[h]).filter(Boolean);
+        const [path, query = ""] = url.split("?");
+        if (path === "address_txs" && body._addresses?.[0] === vault.address) {
+          const q = new URLSearchParams(query);
+          const after = history.filter((t) => t.block_height >= body._after_block_height!);
+          const rows =
+            q.get("order") === "block_height.asc,tx_hash.asc"
+              ? after.sort((x, y) => x.block_height - y.block_height || (x.tx_hash < y.tx_hash ? -1 : 1))
+              : after.sort((x, y) => y.block_height - x.block_height);
+          const offset = Number(q.get("offset") ?? 0);
+          return rows.slice(offset, offset + Math.min(Number(q.get("limit") ?? 1000), 1000));
+        }
+        throw new Error(`unexpected read ${url}`);
+      },
+      fetchAddressUTxOs: async (address: string) =>
+        (address === vault.address ? [`${vaultLists}#0`] : [`${H}#0`]).map((ref) => ({ input: { txHash: ref.slice(0, 64), outputIndex: Number(ref.slice(65)) } })),
+    });
+  const sameBlock: Listed[] = [limits, H, limitsAgain].map((tx_hash) => ({ tx_hash, ...listedAt(4_118_230) }));
+
+  it("is seen when transactions of its own block spent its output and then that one's, listed before what they spent", async () => {
+    expect(await refillSeen(koiosOver(sameBlock, limitsAgain) as never, H, vault)).toBe(true);
+  });
+
+  it("goes on across checks to a spender past 20 deposits, on an address whose newest 1,000 transactions came after it", async () => {
+    // Review findings page-koios-address-history and
+    // check-koios-continuation-and-same-block-order: 20 deposits to the
+    // vault's address between the refill and the limits change that spent
+    // its output, more than one check reads, and 1,200 after it; Koios's
+    // first answer, newest first, would hold neither the refill nor its spender.
+    const spender = "2a1f0c3b5e6a7d8e9f00112233445566778899aabbccddeeff00112233445588";
+    info[spender] = { ...info[limits], tx_hash: spender, ...at(4_118_251) };
+    const deposit = (i: number, height: number): Listed => {
+      const tx_hash = `d${(i + 1).toString(16).padStart(63, "0")}`;
+      info[tx_hash] = { tx_hash, ...at(height), tx_block_index: 0, inputs: [{ tx_hash: funding, tx_index: i + 3 }], outputs: [toVault(0)] };
+      return { tx_hash, ...listedAt(height) };
+    };
+    const earlier = Array.from({ length: 20 }, (_, i) => deposit(i, 4_118_231 + i));
+    const later = Array.from({ length: 1200 }, (_, i) => deposit(20 + i, 4_118_252 + Math.floor(i / 6)));
+    const koios = koiosOver([{ tx_hash: H, ...listedAt(4_118_230) }, ...earlier, { tx_hash: spender, ...listedAt(4_118_251) }, ...later], spender);
+    const answers: (boolean | null)[] = [];
+    while (answers.at(-1) !== true && answers.length < 20) answers.push(await refillSeen(koios as never, H, vault));
+    expect(answers.at(-1)).toBe(true);
+    expect(answers.length).toBeGreaterThan(2);
   });
 });

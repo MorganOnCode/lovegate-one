@@ -71,9 +71,12 @@ describe("waiting for a refill whose vault output an owner's limits change spent
       fetchUTxOs: async (hash: string) => (hash === REFILL ? [utxo(FLOAT, [REFILL, 1])] : []),
       fetchAddressUTxOs: async (address: string) => (address === FLOAT ? [utxo(FLOAT, [REFILL, 1])] : [utxo(VAULT, vaultLists.current)]),
       get: async (url: string) => {
-        // Blockfrost's page of the vault's transactions from the refill's block on, oldest first.
-        if (url === `addresses/${VAULT}/transactions?order=asc&count=100&page=1&from=4118230`) return [row(REFILL, 4_118_230), row(LIMITS, 4_118_232)];
-        if (url === `txs/${REFILL}`) return { hash: REFILL, block_height: 4_118_230, index: 0 };
+        // Blockfrost's first page of the vault's transactions from a block on, oldest first.
+        const from = new RegExp(`^addresses/${VAULT}/transactions\\?order=asc&count=100&page=1&from=(\\d+)$`).exec(url)?.[1];
+        if (from) return [row(REFILL, 4_118_230), row(LIMITS, 4_118_232)].filter((t) => t.block_height >= Number(from));
+        // Blockfrost's txs/<hash>: the block holding it, by hash and height.
+        const placed = { [REFILL]: 4_118_230, [LIMITS]: 4_118_232 }[/^txs\/([0-9a-f]{64})$/.exec(url)?.[1] ?? ""];
+        if (placed) return { hash: url.slice(4), block: placed.toString(16).padStart(64, "b"), block_height: placed, block_time: 1_796_990_000 };
         const tx = /^txs\/([0-9a-f]{64})\/utxos$/.exec(url)?.[1];
         if (tx && moves[tx]) return moves[tx];
         throw JSON.stringify({ data: { status_code: 404, error: "Not Found" }, headers: {}, status: 404 });
