@@ -1040,7 +1040,9 @@ function draw(): void {
   if (p) {
     const amt = toAda(BigInt(p.request.amount));
     const out = amt + toAda(BigInt(p.request.fee));
-    $("#banner-text").textContent = `Waiting on you: ${name} asks for a ${fmtShort(amt)} ADA refill. With its fee, ${fmt(out)} ADA would leave the vault, over your ${fmtShort(cosign)} ADA approval limit. Approve or decline it in step 3.`;
+    $("#banner-text").textContent = staleLimits()
+      ? `Waiting on you: ${name} asks for a ${fmtShort(amt)} ADA refill, ${fmt(out)} ADA with its fee. You can decline it in step 3; approving waits until this server records the new limits.`
+      : `Waiting on you: ${name} asks for a ${fmtShort(amt)} ADA refill. With its fee, ${fmt(out)} ADA would leave the vault, over your ${fmtShort(cosign)} ADA approval limit. Approve or decline it in step 3.`;
   }
 
   // Step 1: funds go only to the vault the signer is bound to, and wait while a request waits.
@@ -1069,7 +1071,7 @@ function draw(): void {
   }
 
   // Step 2
-  $("#s2-say").textContent = `${name} pays a data seller per call from its wallet, and refills that wallet from the vault, up to ${fmtShort(max)} ADA a ${per(v.interval)}.`;
+  $("#s2-say").textContent = `${name} pays a data seller per call from its wallet, and refills that wallet from the vault, ${staleLimits() ? "within its new limits" : `up to ${fmtShort(max)} ADA a ${per(v.interval)}`}.`;
   $("#s2-state").textContent = S.liveError
     ? "Cannot read the agent's log right now"
     : st === "frozen"
@@ -1093,7 +1095,7 @@ function draw(): void {
           : "Nothing to press: it runs by itself.";
 
   // Step 3
-  $("#s3-say").textContent = `A refill that takes more than ${fmtShort(cosign)} ADA from the vault, fee included, needs your signature. The agent spends nothing until you answer.`;
+  $("#s3-say").textContent = `A refill that takes more than ${staleLimits() ? "your new approval amount" : `${fmtShort(cosign)} ADA`} from the vault, fee included, needs your signature. The agent spends nothing until you answer.`;
   const stale = S.pendingError ? h("p", { class: "muted", style: "font-size:var(--t-xs)" }, "Cannot read the queue right now: this is the last reading.") : "";
   if (p) {
     const amt = toAda(BigInt(p.request.amount));
@@ -1170,7 +1172,8 @@ function draw(): void {
   $("#now-last").textContent = last ? `Last: ${last.text} · ${hhmm(last.at)}` : "";
   $("#l-vault").textContent = `${name}'s vault`;
   $("#l-wallet").textContent = `${name}'s wallet`;
-  $("#gate").replaceChildren(`${fmtShort(max)} ADA a ${per(v.interval)}`, h("br"), h("span", { style: "color:var(--warn)" }, `over ${fmtShort(cosign)} asks you`));
+  if (staleLimits()) $("#gate").replaceChildren("new limits", h("br"), h("span", { style: "color:var(--warn)" }, "not recorded yet"));
+  else $("#gate").replaceChildren(`${fmtShort(max)} ADA a ${per(v.interval)}`, h("br"), h("span", { style: "color:var(--warn)" }, `over ${fmtShort(cosign)} asks you`));
   tween("#v-vault", fig.vault);
   tween("#v-wallet", fig.wallet);
   tween("#b-left", fig.left === null ? null : Math.max(0, fig.left));
@@ -1209,7 +1212,7 @@ function draw(): void {
   bar.setAttribute("aria-valuenow", fig.used === null ? "0" : fmt(fig.used));
   bar.classList.toggle("held", st === "held");
   $("#b-title").textContent = `Budget ${thisPer(v.interval)}`;
-  $("#b-of").textContent = `ADA left of ${fmtShort(max)}`;
+  $("#b-of").textContent = staleLimits() ? "ADA left" : `ADA left of ${fmtShort(max)}`;
   $("#b-used").textContent =
     staleLimits() ? staleLimits() : fig.used === null ? "Reading the budget…" : `${fmt(fig.used)} ADA taken from the vault ${since > period0 ? `since its limits changed at ${hhmm(since)}` : thisPer(v.interval)} (refills and their fees)`;
   $("#b-reset").textContent = `Resets at ${hhmm(period1)}, in ${Math.ceil((period1 - now) / 60000)} min`;
@@ -1308,7 +1311,9 @@ function drawRoster(d: DeploymentRecord, heroSt: string, live: LiveStatus | null
       h("div", { class: "line" }, h("span", {}, "Now:"), " ", nowLine),
       h("div", { class: "line" }, h("span", {}, "Last:"), " ", last ? `${last.text} · ${hhmm(last.at)}` : "nothing recorded"),
     );
-    if (chain?.open) {
+    if (chain?.open && isHero && staleLimits()) {
+      li.append(h("div", { class: "minil" }, `Budget unavailable · ${fmt(chain.balance)} ADA in its vault`));
+    } else if (chain?.open) {
       li.append(
         h("div", { class: "mini" }, h("i", { style: `width:${Math.min(100, (chain.used / max) * 100)}%` })),
         h("div", { class: "minil" }, `${fmt(chain.used)} of ${fmtShort(max)} ADA ${thisPer(v.interval)} · ${fmt(chain.balance)} ADA in its vault`),
@@ -1436,7 +1441,13 @@ function drawLimitsForm(v: VaultDeployment, off: string, waiting: boolean): void
   const form = h(
     "form",
     { class: "limits" },
-    h("p", {}, `Budget ${fmtShort(toAda(v.maxSpend))} ADA a ${per(v.interval)}, approval above ${fmtShort(toAda(v.cosignAbove))} ADA. A change is signed on the server and starts a fresh budget count.`),
+    h(
+      "p",
+      {},
+      staleLimits()
+        ? "Your last change is on chain, but this server has not recorded it yet. Another change waits until it has."
+        : `Budget ${fmtShort(toAda(v.maxSpend))} ADA a ${per(v.interval)}, approval above ${fmtShort(toAda(v.cosignAbove))} ADA. A change is signed on the server and starts a fresh budget count.`,
+    ),
     ...(waiting ? [h("p", {}, "Answer the waiting refill request first: a change now would void it.")] : []),
     field(`Budget per ${per(v.interval)}`, "budget", v.maxSpend),
     field("Approval above", "cosign", v.cosignAbove),
