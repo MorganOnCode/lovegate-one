@@ -238,7 +238,9 @@ html,body{margin:0;background:#0e0c1d;color-scheme:dark}
 .actor.you{background:var(--you-soft);color:var(--you)}
 .actor.agent{background:var(--agent-soft);color:var(--agent)}
 .actor.chain{background:var(--chain-soft);color:var(--chain)}
+@media (prefers-reduced-motion: no-preference){
 .steps.playing .fs{opacity:.42}
+}
 .steps.playing .fs.done,.steps.playing .fs.on{opacity:1}
 .fs.done .no{background:var(--accent-soft);border-color:var(--accent);color:var(--accent-ink)}
 .fs.done .ln2 span{width:100%}

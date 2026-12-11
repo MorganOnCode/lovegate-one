@@ -319,7 +319,7 @@ export class Replay {
             busy: false,
             status: "frozen",
             doing: "paused: its spends from the vault fail while the fleet is frozen",
-            note: `All agents are frozen: each agent’s next spend from its vault fails. You can still close a vault, and money already in an agent’s wallet stays spendable. On preprod this took ${FREEZE_SECONDS} seconds from propose to applied.${voided ? " The waiting refill request can no longer be signed; agent-3 asks again after an unfreeze." : ""}`,
+            note: `All agents are frozen: each agent’s next spend from its vault fails. You can still close a vault, and money already in an agent’s wallet stays spendable. In an earlier preprod run the freeze applied ${FREEZE_SECONDS} seconds after the command.${voided ? " The waiting refill request can no longer be signed; agent-3 asks again after an unfreeze." : ""}`,
           }),
       ],
     ]);

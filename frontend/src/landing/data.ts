@@ -63,6 +63,9 @@ export const REFILL = {
 /** What a refill takes from the vault: the amount and the protocol fee, which the budget counts. */
 export const REFILL_LEAVES = REFILL.amount + REFILL.fee;
 
+// From the freeze command to its apply in the earlier CLI run (the LOG row with
+// the fleet freeze), not agent-3's console freeze, whose two transactions are
+// TXS.freezePropose and TXS.freezeApply.
 export const FREEZE_SECONDS = 88;
 
 export const AGENT1 = {

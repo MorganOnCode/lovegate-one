@@ -139,7 +139,7 @@ const STEPS: { actor: keyof typeof ACTOR; title: string; text: string; fig: stri
   {
     actor: "you",
     title: "Fund the vault",
-    text: `You put test ADA in agent-3's vault and set its rules: at most ${AGENT3.budget} ADA ${AGENT3.period}, and your co-sign on any refill above ${AGENT3.cosignAbove} ADA.`,
+    text: `You put test ADA in agent-3's vault and set its rules: at most ${AGENT3.budget} ADA ${AGENT3.period}, and your co-sign on any refill that takes more than ${AGENT3.cosignAbove} ADA from the vault, fee included.`,
     fig: AGENT3.vault.toFixed(2),
     unit: "test ADA in agent-3's vault",
     proof: [TXS.agent3Created],
@@ -166,7 +166,7 @@ const STEPS: { actor: keyof typeof ACTOR; title: string; text: string; fig: stri
   {
     actor: "you",
     title: "Co-sign big refills",
-    text: `A refill over ${AGENT3.cosignAbove} ADA waits up to ${REFILL.answerSeconds / 60} minutes for your signature. Approve and it lands; decline and nothing moves.`,
+    text: `A refill that takes more than ${AGENT3.cosignAbove} ADA from the vault, fee included, waits up to ${REFILL.answerSeconds / 60} minutes for your signature. Approve, and it lands if it passes every other check; decline, and nothing moves.`,
     fig: `${AGENT3.cosignAbove}`,
     unit: "ADA co-sign limit",
     proof: [TXS.cosigned],
@@ -175,18 +175,18 @@ const STEPS: { actor: keyof typeof ACTOR; title: string; text: string; fig: stri
   {
     actor: "you",
     title: "Stop it any time",
-    text: "Freeze all agents and every spend from their vaults fails. Close a vault and everything in it comes back to you.",
+    text: "Freeze all agents and none can spend from its vault; what is already in an agent's wallet stays with it. You can still close a vault, and everything in it comes back to you.",
     fig: String(FREEZE_SECONDS),
-    unit: "seconds to freeze on preprod",
+    unit: "seconds to freeze, earlier run",
     proof: [TXS.freezePropose, TXS.freezeApply],
-    proofLabel: "Freeze: propose, apply",
+    proofLabel: "agent-3: propose, apply",
   },
 ];
 
 function flow(): string {
   const items = STEPS.map(
     (s, i) => `<li class="fs">
-<div class="rail" aria-hidden="true"><button type="button" class="no" data-go="${i + 1}" tabindex="-1">${i + 1}</button><span class="ln2"><span></span></span></div>
+<div class="rail"><button type="button" class="no" data-go="${i + 1}" aria-label="Jump to step ${i + 1}, ${esc(s.title)}">${i + 1}</button><span class="ln2" aria-hidden="true"><span></span></span></div>
 <div class="fc">
 <span class="actor ${s.actor}">${ACTOR[s.actor]}</span>
 <h3><span class="sr">Step ${i + 1}: </span>${esc(s.title)}</h3>
@@ -277,7 +277,7 @@ function demo(live: boolean): string {
 </div>
 <div class="card step" data-cls="s3">
 <div class="k"><span class="sn">03</span>You approve<span class="chip" data-cls="s3chipCls" style="margin-left: auto"><span data-t="s3chip"></span></span></div>
-<p style="font-size: 14px; color: var(--muted)">A refill over ${AGENT3.cosignAbove} ADA needs your signature. The agent spends nothing until you answer.</p>
+<p style="font-size: 14px; color: var(--muted)">A refill that takes more than ${AGENT3.cosignAbove} ADA from the vault, fee included, needs your signature. The agent spends nothing until you answer.</p>
 <div data-if="waiting" style="display: none">
 <dl class="req">
 <div><dt>Refill</dt><dd>${REFILL.amount} ADA to agent-3's wallet</dd></div>
@@ -345,7 +345,7 @@ ${[0, 1, 2, 3].map((i) => `<div class="st" data-cls="t${i}.cls"><span class="tb"
 <div data-if="confirm" style="display: none">
 <div role="group" aria-label="Confirm freeze" style="padding: 16px; border: 1px solid var(--danger); border-radius: 10px; background: var(--danger-soft)">
 <p style="font-size: 14px; font-weight: 650; color: var(--danger)">Freeze all agents?</p>
-<p style="font-size: 14px; margin-top: 4px">It takes two transactions: propose, then apply. On preprod that took ${FREEZE_SECONDS} seconds. Each agent's next spend from its vault then fails. You can still close a vault, and money already in an agent's wallet stays spendable.<span data-if="waiting" style="display: none"> The waiting refill request could no longer be signed.</span></p>
+<p style="font-size: 14px; margin-top: 4px">It takes two transactions: propose, then apply. In an earlier preprod run the freeze applied ${FREEZE_SECONDS} seconds after the command. Each agent's next spend from its vault then fails. You can still close a vault, and money already in an agent's wallet stays spendable.<span data-if="waiting" style="display: none"> The waiting refill request could no longer be signed.</span></p>
 <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px"><button type="button" class="btn stop" style="background: var(--surface)" data-on="doFreeze" data-dis="busy">Freeze all agents</button><button type="button" class="btn quiet" data-on="cancelFreeze">Cancel</button></div>
 </div>
 </div>

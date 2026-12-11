@@ -13,7 +13,7 @@ declare const __OWNER_RELAY__: boolean;
 // Only the hosted demo's server runs the live console beside this page.
 root.innerHTML = pageHtml(__OWNER_RELAY__);
 
-const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 const replay = new Replay(paint);
 
 const CHIPS: Record<DemoState["status"], [string, string]> = {
@@ -156,7 +156,6 @@ const list = root.querySelector<HTMLOListElement>(".steps")!;
 const payoff = root.querySelector<HTMLElement>(".payoff")!;
 const playBtn = root.querySelector<HTMLButtonElement>("[data-flow=play]")!;
 const playLabel = root.querySelector<HTMLElement>("[data-flow-label]")!;
-const STEP_MS = reduce ? 0 : 1600;
 let timers: number[] = [];
 
 function show(n: number): void {
@@ -169,16 +168,18 @@ function show(n: number): void {
 }
 
 function play(): void {
+  // Read at each press: the preference can change while the page is open.
+  const stepMs = reducedMotion.matches ? 0 : 1600;
   timers.forEach(clearTimeout);
   timers = [];
   playBtn.disabled = true;
   playLabel.textContent = "Playing";
-  for (let n = 1; n <= steps.length + 1; n++) timers.push(window.setTimeout(() => show(n), (n - 1) * STEP_MS));
+  for (let n = 1; n <= steps.length + 1; n++) timers.push(window.setTimeout(() => show(n), (n - 1) * stepMs));
   timers.push(
     window.setTimeout(() => {
       playBtn.disabled = false;
       playLabel.textContent = "Play again";
-    }, steps.length * STEP_MS + 200),
+    }, steps.length * stepMs + 200),
   );
 }
 
