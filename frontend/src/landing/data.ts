@@ -1,7 +1,8 @@
 // Everything the landing page states about the project and its preprod runs.
-// Amounts are preprod test ADA, read from the hosted demo and the deployment
-// record on 11 Dec 2026 at about 11:20 UTC; the page replays them and reads
-// nothing live, so a later figure changes only this file.
+// Amounts are preprod test ADA. The replay's figures (READ_AT) were read from
+// the hosted demo and the deployment record on 11 Dec 2026 at about 11:20 UTC;
+// the receipts section's figures come from a later recount (RECEIPTS_READ_AT).
+// The page reads nothing live, so a later figure changes only this file.
 
 export const READ_AT = "11 Dec 2026, 11:20 UTC";
 

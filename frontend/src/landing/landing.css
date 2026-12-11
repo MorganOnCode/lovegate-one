@@ -332,10 +332,10 @@ html,body{margin:0;background:#0e0c1d;color-scheme:dark}
 .rx .rx-verify li b::before{content:counter(v) ". ";color:var(--chain)}
 .rx .rx-verify.on{border-color:var(--chain);box-shadow:0 0 0 1px var(--chain),0 18px 40px -20px rgba(103,216,255,.45)}
 @media (prefers-reduced-motion: no-preference){
-.rx.playing .rx-verify{opacity:.42}
+.rx .steps.playing + .rx-verify{opacity:.42}
 }
 .rx .rx-verify{transition:border-color .4s,box-shadow .4s,opacity .4s}
-.rx.playing .rx-verify.on{opacity:1}
+.rx .steps.playing + .rx-verify.on{opacity:1}
 .rx .rx-ladder{margin-top:16px;padding:16px 20px;border-radius:16px}
 .rx .rx-ladder h3{font-size:16px;font-weight:650}
 .rx .rx-ladder ul{margin-top:8px}
@@ -355,4 +355,16 @@ html,body{margin:0;background:#0e0c1d;color-scheme:dark}
 .rx .rx-steps{grid-template-columns:minmax(0,1fr)}
 .rx .rx-verify ol{grid-template-columns:minmax(0,1fr)}
 .rx .rx-l{grid-template-columns:minmax(0,1fr);gap:4px}
+}
+/* On a phone the step rail indents a step's proof links by about 101 px (page
+   gutter, rail, gap and card padding), so a tip as wide as 76cqi would run
+   past the page's clipped right edge; 144 px keeps it inside the card. */
+/* A tip opens rightward from its link; in the flow's last column, and after a
+   first link on a phone, that would run past the page's right edge, so those
+   open leftward. */
+.fs:last-child .hash .tip{left:auto;right:0}
+@container (max-width: 860px){
+.fs .hash .tip{width:min(300px,calc(100cqi - 144px))}
+.fs:last-child .hash .tip{left:0;right:auto}
+.fs .pf .hash + .hash .tip{left:auto;right:0}
 }
