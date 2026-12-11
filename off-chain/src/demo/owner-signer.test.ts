@@ -42,8 +42,12 @@ async function start(opts: { lines?: string[]; code?: number; vaults?: () => Vau
     server.close();
   };
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const post = (path: string, body?: unknown, origin = ORIGIN) =>
-    fetch(`${base}${path}`, { method: "POST", headers: { origin, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const post = (path: string, body?: unknown, origin = ORIGIN, request?: string) =>
+    fetch(`${base}${path}`, {
+      method: "POST",
+      headers: { origin, "content-type": "application/json", ...(request ? { "x-owner-request": request } : {}) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
   const settled = async (id: string) => {
     for (;;) {
       const job = await (await fetch(`${base}/owner/jobs/${id}`)).json();
@@ -122,6 +126,24 @@ describe("the owner signer", () => {
       "waiting until 2026-12-11T05:10:00.000Z to apply",
       "failed: refused before signing: the request does not match its transaction or has expired",
     ]);
+  });
+
+  it("does not tell the operator to sign again after a command stopped for an unknown reason", async () => {
+    const s = await start({ lines: [`  fleet frozen (propose): ${HASH}`, "Error: timed out waiting for the transaction"], code: 1 });
+    const { id } = await (await s.post("/owner/freeze")).json();
+    const job = await s.settled(id);
+    expect(job.log).toEqual([
+      `fleet frozen (propose): ${HASH}`,
+      "failed: it stopped, and a transaction may already be submitted: refresh and check the fleet, the queue and the vault on chain before acting again",
+    ]);
+  });
+
+  it("finds the job a page's request started, so a lost answer is never resent", async () => {
+    const s = await start();
+    const started = await (await s.post("/owner/unfreeze", undefined, ORIGIN, "00112233aabbccdd")).json();
+    const found = await (await fetch(`${s.base}/owner/requests/00112233aabbccdd`)).json();
+    expect(found.id).toBe(started.id);
+    expect((await fetch(`${s.base}/owner/requests/ffffffffffffffff`)).status).toBe(404);
   });
 
   it("answers other actions when the deployment record cannot be read", async () => {

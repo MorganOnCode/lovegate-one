@@ -35,6 +35,8 @@ export type OwnerSignerOptions = {
 
 export type Job = {
   id: string;
+  /** The page's own id for the POST that started it, to find it again when that answer was lost. */
+  request?: string;
   action: string;
   state: "running" | "done" | "failed";
   /** Receipt lines: stages and transaction hashes, never raw output. */
@@ -63,14 +65,16 @@ export function receiptOf(line: string): string | null {
   return null;
 }
 
-/** A failed command's cause in a few fixed words, read from its output. */
+/**
+ * A failed command's cause in a few fixed words. Only causes the CLI states
+ * before it signs are named; anything else may have stopped after a
+ * submit, so the operator is sent to read the chain, not to try again.
+ */
 export function failureOf(lines: string[]): string {
   const text = lines.join("\n");
   if (/Refusing to co-sign/.test(text)) return "refused before signing: the request does not match its transaction or has expired";
-  if (/is not a pending co-sign id|ENOENT/.test(text)) return "no such request in the queue";
-  if (/Error evaluated|EVALUATION_FAILED|ScriptEvaluation/i.test(text)) return "the on-chain rules refused the transaction";
-  if (/frozen|pending/i.test(text)) return "the fleet has a change pending or is frozen";
-  return "the command failed; run the same command with the CLI on the server to see why";
+  if (/is not a pending co-sign id|ENOENT/.test(text)) return "refused before signing: no such request in the queue";
+  return "it stopped, and a transaction may already be submitted: refresh and check the fleet, the queue and the vault on chain before acting again";
 }
 
 /** The CLI arguments for an owner action, or why it is refused. */
@@ -144,6 +148,11 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
         const job = jobs.get(jobRead[1]!);
         return job ? json(200, job) : json(404, { error: "no such job" });
       }
+      const byRequest = /^\/owner\/requests\/([0-9a-f]{16})$/.exec(path);
+      if (req.method === "GET" && byRequest) {
+        const job = [...jobs.values()].find((j) => j.request === byRequest[1]);
+        return job ? json(200, job) : json(404, { error: "no job was started for this request" });
+      }
       if (req.method === "POST" && !opts.origins.includes(String(req.headers.origin ?? ""))) {
         return json(403, { error: "owner actions are accepted only from the console's own page" });
       }
@@ -157,7 +166,15 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
       if ("error" in cmd) return json(cmd.status, { error: cmd.error });
       if (running) return json(409, { error: `busy: ${running.action}`, job: running.id });
 
-      const job: Job = { id: randomBytes(8).toString("hex"), action: cmd.action, state: "running", log: [], startedAt: Date.now() };
+      const requestId = String(req.headers["x-owner-request"] ?? "");
+      const job: Job = {
+        id: randomBytes(8).toString("hex"),
+        ...(/^[0-9a-f]{16}$/.test(requestId) ? { request: requestId } : {}),
+        action: cmd.action,
+        state: "running",
+        log: [],
+        startedAt: Date.now(),
+      };
       jobs.set(job.id, job);
       // A long-running demo keeps only the latest jobs.
       for (const id of jobs.keys()) if (jobs.size > KEEP_JOBS && id !== job.id) jobs.delete(id);
