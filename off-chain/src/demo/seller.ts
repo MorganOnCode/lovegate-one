@@ -1,7 +1,7 @@
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 
-import { createProvider, demoEnvFiles, loadEnv, waitForTx } from "../node.js";
+import { createProvider, demoEnvFiles, describeConnection, loadEnv, waitForTx } from "../node.js";
 
 // A demo seller: an HTTP API that answers 402 Payment Required with a price
 // and an address, and serves the resource once it sees a payment of that price
@@ -66,5 +66,7 @@ createServer(async (req, res) => {
   console.log(`served /quote for ${proof}`);
   json(200, { quote: `ADA/USD ${(0.4 + Math.random() / 10).toFixed(4)}`, paidWith: proof });
 }).listen(port, "127.0.0.1", () => {
-  console.log(`Demo seller on http://localhost:${port}/quote, ${Number(price) / 1e6} ADA a call to ${address}`);
+  // The connection as a pinned run compares it (loadEnv stopped this process
+  // already if it differed): what a check before the buyer starts reads.
+  console.log(`Demo seller on http://localhost:${port}/quote, ${Number(price) / 1e6} ADA a call to ${address}; ${describeConnection(env)}`);
 });
