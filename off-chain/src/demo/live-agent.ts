@@ -9,6 +9,7 @@ import {
   deploymentName,
   loadDeployment,
   loadEnv,
+  providerEnvFile,
   pendingPath,
   queueWriter,
   readPendingQueue,
@@ -47,8 +48,8 @@ import { requirePublicPreprod } from "./live-boundary.js";
 const [name, sellerUrl = "http://localhost:4402/quote"] = process.argv.slice(2);
 if (!name) throw new Error("usage: live-agent <vault-name> [seller-url]");
 
-const env = loadEnv(["../.env"]);
-requirePublicPreprod(env, "The live agent");
+const env = loadEnv(["../.env", providerEnvFile()]);
+await requirePublicPreprod(env, "The live agent");
 const mnemonic = (process.env.AGENT_MNEMONIC ?? "").trim();
 delete process.env.AGENT_MNEMONIC;
 if (!mnemonic) throw new Error(`AGENT_MNEMONIC is not set: start it with just live-agent ${name}`);
@@ -127,6 +128,10 @@ async function buyOne(agent: AgentClient): Promise<void> {
   }
   const payment = await agent.pay(seller, BigInt(invoice.price), (h) => waitForRefill(provider, h, agent.vault));
   if (payment.status === "needs-cosign") return log(`the float's refill needs the owner: queued ${payment.pending.id}`);
+  if (payment.status === "refill-unconfirmed") {
+    console.error(payment.reason);
+    return log(`refilled the float from the vault (${payment.refill.txHash}) but did not see it land in time; no payment this round`);
+  }
   if (payment.refill?.status === "submitted") log(`refilled the float from the vault: ${payment.refill.txHash}`);
   log(`submitted a ${ada(BigInt(invoice.price))} payment for a call: ${payment.txHash}`);
   // The payment is already sent: a failed read below leaves it unverified,
