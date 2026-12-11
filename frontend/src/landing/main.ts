@@ -151,9 +151,10 @@ paint();
 
 // The flow: Play lights each step in order, once, left to right (top to
 // bottom on a phone); a step's number jumps to it. At rest every step shows.
-const steps = all<HTMLLIElement>(".fs");
-const list = root.querySelector<HTMLOListElement>(".steps")!;
-const payoff = root.querySelector<HTMLElement>(".payoff")!;
+const list = root.querySelector<HTMLOListElement>("#flow .steps")!;
+// Only the flow's own steps: the receipts section draws its steps as .fs too.
+const steps = Array.from(list.querySelectorAll<HTMLLIElement>(".fs"));
+const payoff = root.querySelector<HTMLElement>("#flow .payoff")!;
 const playBtn = root.querySelector<HTMLButtonElement>("[data-flow=play]")!;
 const playLabel = root.querySelector<HTMLElement>("[data-flow-label]")!;
 let timers: number[] = [];
@@ -192,4 +193,82 @@ root.addEventListener("click", (e) => {
   playBtn.disabled = false;
   playLabel.textContent = "Play the flow";
   show(Number(b.dataset.go));
+});
+
+// Receipts: tabs pick one receipt; Play a purchase lights its three steps and
+// then "Check it yourself" with the flow's timing and reduced-motion rule. A
+// tab change stops a playing purchase, so a later step never lights on
+// another receipt.
+const rx = root.querySelector<HTMLElement>("#receipts")!;
+const rxTabs = Array.from(rx.querySelectorAll<HTMLButtonElement>("[data-rx-tab]"));
+const rxPlay = rx.querySelector<HTMLButtonElement>("[data-rx-play]")!;
+const rxPlayLabel = rx.querySelector<HTMLElement>("[data-rx-play-label]")!;
+let rxTimers: number[] = [];
+
+const rxPanel = () => rx.querySelector<HTMLElement>("[data-rx-panel]:not([hidden])")!;
+
+function rxClear(label: string): void {
+  rxTimers.forEach(clearTimeout);
+  rxTimers = [];
+  rx.classList.remove("playing");
+  for (const el of rx.querySelectorAll(".steps")) el.classList.remove("playing");
+  for (const el of rx.querySelectorAll(".fs,.rx-verify")) el.classList.remove("on", "done");
+  rxPlay.disabled = false;
+  rxPlayLabel.textContent = label;
+}
+
+function rxShow(n: number): void {
+  const p = rxPanel();
+  const items = Array.from(p.querySelectorAll<HTMLLIElement>(".fs"));
+  rx.classList.add("playing");
+  p.querySelector(".steps")!.classList.add("playing");
+  items.forEach((li, i) => {
+    li.classList.toggle("done", i + 1 < n);
+    li.classList.toggle("on", i + 1 === n);
+  });
+  p.querySelector(".rx-verify")!.classList.toggle("on", n > items.length);
+}
+
+function rxSelect(tab: HTMLButtonElement, focus: boolean): void {
+  rxClear("Play a purchase");
+  for (const t of rxTabs) {
+    const on = t === tab;
+    t.classList.toggle("on", on);
+    t.setAttribute("aria-selected", String(on));
+    t.tabIndex = on ? 0 : -1;
+  }
+  for (const p of rx.querySelectorAll<HTMLElement>("[data-rx-panel]")) p.hidden = p.dataset.rxPanel !== tab.dataset.rxTab;
+  if (focus) tab.focus();
+}
+
+rxPlay.addEventListener("click", () => {
+  const stepMs = reducedMotion.matches ? 0 : 1600;
+  const count = rxPanel().querySelectorAll(".fs").length;
+  rxClear("Playing");
+  rxPlay.disabled = true;
+  for (let n = 1; n <= count + 1; n++) rxTimers.push(window.setTimeout(() => rxShow(n), (n - 1) * stepMs));
+  rxTimers.push(
+    window.setTimeout(() => {
+      rxPlay.disabled = false;
+      rxPlayLabel.textContent = "Play again";
+    }, count * stepMs + 200),
+  );
+});
+rx.addEventListener("click", (e) => {
+  const tab = (e.target as Element).closest<HTMLButtonElement>("[data-rx-tab]");
+  if (tab) return rxSelect(tab, false);
+  const go = (e.target as Element).closest<HTMLButtonElement>("[data-rx-go]");
+  if (!go) return;
+  rxClear("Play a purchase");
+  rxShow(Number(go.dataset.rxGo));
+});
+// The tablist pattern: arrows, Home and End move between receipts.
+rx.querySelector("[role=tablist]")!.addEventListener("keydown", (e) => {
+  const k = (e as KeyboardEvent).key;
+  const i = rxTabs.indexOf(document.activeElement as HTMLButtonElement);
+  if (i < 0) return;
+  const next = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: rxTabs.length - 1 }[k];
+  if (next === undefined) return;
+  e.preventDefault();
+  rxSelect(rxTabs[(next + rxTabs.length) % rxTabs.length], true);
 });
