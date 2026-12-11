@@ -7,10 +7,23 @@ import { fleetIdentity, parseDeployment } from "agentic-defi-off-chain";
 import { afterAll, describe, expect, it, vi } from "vitest";
 
 // The hosted console's page (main.ts) loads and draws its readings when the
-// browser refuses site storage, and a press of an owner control sends no
-// signing request. The page runs against a stand-in document, this
-// repository's preprod deployment record, a stand-in console server and a
-// stand-in Koios that knows the chain's tip and holds nothing else.
+// browser refuses site storage, and a press of an owner control that is
+// otherwise ready to send says why it sends no signing request. A page loaded
+// while the server's signer holds an action of unknown outcome draws its
+// owner controls off and says which. The page runs against a stand-in
+// document, this repository's preprod deployment record, a stand-in console
+// server, a stand-in Koios that knows the chain's tip and holds nothing else,
+// and the fleet's Settings read as a running fleet of the record's agents.
+
+vi.mock("agentic-defi-off-chain", async (importOriginal) => {
+  const real = await importOriginal<typeof import("agentic-defi-off-chain")>();
+  class Fleet extends real.Fleet {
+    override async read() {
+      return { members: ["0c60a8a95dc6e944c9354ab209bc30dcd1c47175093e91102d6acfe5"], threshold: 1, frozen: false, pending: null };
+    }
+  }
+  return { ...real, Fleet };
+});
 
 /** The few element calls the page makes, kept so the test can read what it drew and press its buttons. */
 class Element {
@@ -71,7 +84,9 @@ const koios: Server = createServer((req, res) => {
 });
 await new Promise<void>((r) => koios.listen(0, "127.0.0.1", r));
 
-const app = new Element("main");
+let app = new Element("main");
+const JOB = "9b1d4c07e2a85f36";
+let held: string | null = null;
 const requests: { method: string; url: string }[] = [];
 const g = globalThis as unknown as Record<string, unknown>;
 Object.assign(g, {
@@ -100,7 +115,9 @@ globalThis.fetch = (async (input: string, init?: RequestInit) => {
   if (!url.startsWith("/")) return realFetch(input, init);
   requests.push({ method: init?.method ?? "GET", url });
   if (url === "/api/deployment") return new Response(deployment, { status: 200 });
-  if (url === "/api/owner/info") return json({ connection: "preprod via Koios public API", fleet: fleetIdentity(d), latest: null, unresolved: null });
+  if (url === "/api/owner/info") return json({ connection: "preprod via Koios public API", fleet: fleetIdentity(d), latest: null, unresolved: held });
+  // The signer cannot answer an acknowledgment now, and keeps holding the job.
+  if (url === `/api/owner/acknowledge/${JOB}`) return new Response(JSON.stringify({ error: "busy" }), { status: 503 });
   if (url === "/api/live-agent") return json(["round 7: budget left 12 ADA, float 9 ADA, in the vault 40 ADA"]);
   if (url === "/api/pending") return json([{ file: ID, request: queued }]);
   return new Response("{}", { status: 404 });
@@ -114,18 +131,50 @@ afterAll(() => {
   koios.close();
 });
 
+/** Load the page once more, as a browser reload does, and wait for its first drawing. */
+async function load(): Promise<void> {
+  app = new Element("main");
+  requests.length = 0;
+  vi.resetModules();
+  await import("../src/main");
+  for (let i = 0; i < 200 && app.children.length === 0; i++) await new Promise((r) => setTimeout(r, 25));
+}
+const button = (label: string) => all(app).find((e) => e.tag === "button" && text(e) === label);
+const press = async (e: Element) => void (await Promise.all((e.listeners.click ?? []).map((f) => f())));
+
 describe("the hosted console's page with site storage off", () => {
-  it("draws its readings, and a co-sign press sends no signing request", async () => {
-    await import("../src/main");
-    for (let i = 0; i < 200 && app.children.length === 0; i++) await new Promise((r) => setTimeout(r, 25));
+  it("draws its readings, and a freeze press says it sends nothing without storage", async () => {
+    held = null;
+    await load();
     const drawn = text(app);
     expect(drawn).toContain("Live agent");
     expect(drawn).toContain("round 7: budget left 12 ADA, float 9 ADA, in the vault 40 ADA");
     expect(drawn).toContain("Waiting for your co-sign");
     expect(drawn).toContain(`${queued.vault}: refill 8 ADA to its float, fee 1 ADA`);
-    const press = all(app).find((e) => e.tag === "button" && text(e) === "Check, co-sign and submit");
-    expect(press).toBeDefined();
-    await Promise.all((press!.listeners.click ?? []).map((f) => f()));
+    const freeze = button("Freeze every agent")!;
+    expect(freeze).toBeDefined();
+    // Drawn on: the signer answers for this fleet, and nothing is unresolved.
+    expect(freeze.attrs.disabled).toBeUndefined();
+    await press(freeze);
+    expect(text(app)).toContain("Not started: this browser cannot read its record of owner presses (site storage is off)");
     expect(requests.filter((r) => r.method !== "GET")).toEqual([]);
+    // The control is given back: nothing went out.
+    expect(freeze.attrs.disabled).toBeUndefined();
+  }, 60_000);
+});
+
+describe("the hosted console's page while the signer holds an action of unknown outcome", () => {
+  it("draws owner controls off, names the job, a press sends nothing, and they stay off while the signer does not confirm the operator's check", async () => {
+    held = JOB;
+    await load();
+    expect(text(app)).toContain(`The server's signer holds job ${JOB}, whose outcome is not known yet.`);
+    const freeze = button("Freeze every agent")!;
+    expect(freeze.attrs.disabled).toBe("");
+    await press(freeze);
+    expect(requests.filter((r) => r.method !== "GET")).toEqual([]);
+    await press(button("I checked the chain: turn owner actions back on")!);
+    await vi.waitFor(() => expect(text(app)).toContain(`The signer did not confirm it let job ${JOB} go (status 503), so owner actions stay off.`));
+    expect(text(app)).not.toContain("Owner actions are back on.");
+    expect(requests.filter((r) => r.method !== "GET")).toEqual([{ method: "POST", url: `/api/owner/acknowledge/${JOB}` }]);
   }, 60_000);
 });
