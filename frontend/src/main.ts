@@ -194,29 +194,35 @@ async function followJob(job: OwnerJob): Promise<void> {
 }
 
 /**
- * After a POST whose answer was lost, find what the server did with it by the
- * page's own request id: follow the job it started, or give the control back
- * when the server says none was started. It never sends the action again.
+ * After a POST whose answer was lost or unclear, find what the server did
+ * with it by the page's own request id and follow the job it started. A miss
+ * proves nothing: the signer keeps only its latest jobs and forgets them on a
+ * restart, so the outcome stays unknown and the control stays disabled until
+ * the operator has read the chain. It never sends the action again.
  */
-async function recoverRequest(requestId: string, release: () => void): Promise<void> {
+async function recoverRequest(requestId: string): Promise<void> {
+  const again = h("button", { type: "button" }, "Check again");
+  again.addEventListener("click", () => void recoverRequest(requestId));
   try {
     const res = await fetch(`/api/owner/requests/${requestId}`);
     if (res.status === 404) {
-      say("The server started nothing for that press; you can try again.");
-      return release();
+      status.replaceChildren(
+        "The server has no record of that press (it may have restarted), so whether it ran is unknown. Refresh and check the fleet, the queue and the vault on chain before pressing again. ",
+        again,
+      );
+      return;
     }
     if (!res.ok) throw new Error(`status ${res.status}`);
     return await followJob(await res.json());
   } catch (err) {
-    const again = h("button", { type: "button" }, "Check again");
-    again.addEventListener("click", () => void recoverRequest(requestId, release));
     status.replaceChildren(`No answer from the server (${(err as Error).message}); the action may have started. Do not press it again. `, again);
   }
 }
 
 /**
  * Start one owner action on the server and follow it. `release` gives the
- * pressed control back only when the server definitely did not start it.
+ * pressed control back only when the signer refused the request before
+ * running anything (a 4xx answer with its reason).
  */
 async function runOwner(path: string, body: unknown, release: () => void): Promise<void> {
   const requestId = [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -230,14 +236,15 @@ async function runOwner(path: string, body: unknown, release: () => void): Promi
     });
     job = await res.json();
   } catch {
-    // No answer: the request may or may not have reached the signer.
-    return recoverRequest(requestId, release);
+    // No answer, or not the signer's: it may or may not have started.
+    return recoverRequest(requestId);
   }
-  if (!res.ok || !job.id) {
-    say(`Not started: ${job.error ?? res.status}`);
+  if (res.status >= 400 && res.status < 500 && job.error) {
+    say(`Not started: ${job.error}`);
     release();
     return;
   }
+  if (!res.ok || !job.id) return recoverRequest(requestId);
   await followJob(job);
 }
 
