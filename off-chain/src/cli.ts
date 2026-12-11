@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 
 import { type BuiltTx, type MeshWallet, type NetworkInput, output, ScriptEvaluationError, type ScriptFailure, TxBuilder } from "@meshsdk/core";
 
-import { AgentClient, cosignAndSubmit, floatHoldings, type PendingCosign, retireCosigned } from "./agent.js";
+import { AgentClient, cosignAndSubmit, floatHoldings, type PendingCosign, RefusedBeforeSigning, retireCosigned } from "./agent.js";
 import { hasBundledBlueprint } from "./blueprint.js";
 import { Drip, dripSummary, releasable } from "./drip.js";
 import { trailFileName, trailFiles, vaultHistory } from "./history.js";
@@ -649,5 +649,5 @@ main().catch((err) => {
   const unknown = unknownSubmitHash(err);
   if (unknown) console.error(`outcome unknown: ${unknown}`);
   console.error(err instanceof Error ? err.message : err);
-  process.exit(1);
+  process.exit(err instanceof RefusedBeforeSigning ? err.exitCode : 1);
 });

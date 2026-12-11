@@ -52,6 +52,24 @@ export type PendingCosign = {
 };
 
 /** Whether `id` has the one form a pending co-sign id takes. */
+/**
+ * The CLI's exit codes for a co-sign it refused before anything was signed:
+ * the request does not match its transaction or has expired, or the id names
+ * no request. The owner signer tells the page nothing was sent only on these
+ * codes, never on the command's words, which a provider's error could echo.
+ */
+export const PRE_SIGN_EXIT = { mismatch: 3, notARequest: 4 } as const;
+
+/** A co-sign refused before signing; `exitCode` is the CLI's exit code for it. */
+export class RefusedBeforeSigning extends Error {
+  constructor(
+    message: string,
+    readonly exitCode: (typeof PRE_SIGN_EXIT)[keyof typeof PRE_SIGN_EXIT],
+  ) {
+    super(message);
+  }
+}
+
 export function isPendingId(id: string): boolean {
   return /^[0-9a-f]{64}$/.test(id);
 }
@@ -501,7 +519,7 @@ export async function cosignAndSubmit(
   // inside a queue file is the agent's word, the transaction's own hash is not.
   const txId = core.deserializeTx(pending.partialTx).getId();
   if (selectedId !== txId) problems.push(`the selected request ${selectedId} is not the transaction ${txId}`);
-  if (problems.length > 0) throw new Error(`Refusing to co-sign: ${problems.join("; ")}`);
+  if (problems.length > 0) throw new RefusedBeforeSigning(`Refusing to co-sign: ${problems.join("; ")}`, PRE_SIGN_EXIT.mismatch);
   const signed = await ownerWallet.signTx(pending.partialTx, true);
   return ownerWallet.submitTx(signed);
 }

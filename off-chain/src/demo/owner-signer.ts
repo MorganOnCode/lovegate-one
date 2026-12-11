@@ -439,8 +439,7 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
       }
       running = job;
       const raw: string[] = [];
-      // Whether the command said it signed: before that it sends nothing.
-      let signed = false;
+      let exit: number | undefined;
       const line = (text: string) => {
         raw.push(text);
         if (raw.length > 200) raw.shift();
@@ -461,13 +460,14 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
       void opts
         .run(cmd.argv, line, { fleet: shown as string, vault: vaultId })
         .then((code) => {
+          exit = code;
           job.state = code === 0 ? "done" : "failed";
         })
         .catch(() => {
           job.state = "failed";
         })
         .finally(() => {
-          if (job.state === "failed") job.log.push(`failed: ${failureOf(cmd.argv[0]!, raw)}`);
+          if (job.state === "failed") job.log.push(`failed: ${failureOf(cmd.argv[0]!, raw, exit)}`);
           job.endedAt = Date.now();
           running = undefined;
         });

@@ -153,7 +153,7 @@ describe("requests to a shared Blockfrost key", () => {
     expect(String(wrapped)).not.toContain(TX_HASH);
     expect(unknownSubmitHash(wrapped)).toBe(TX_HASH);
     // The CLI prints that hash on one line; the owner signer's receipt names it.
-    expect(failureOf("cosign", [`outcome unknown: ${unknownSubmitHash(wrapped)}`, "Error: SUBMIT_FAILED"])).toContain(`it submitted transaction ${TX_HASH}`);
+    expect(failureOf("cosign", [`outcome unknown: ${unknownSubmitHash(wrapped)}`, "Error: SUBMIT_FAILED"], 1)).toContain(`it submitted transaction ${TX_HASH}`);
   }, 15_000);
 
   it("refuses a rate that is not above 0 and at most 1 a second", () => {

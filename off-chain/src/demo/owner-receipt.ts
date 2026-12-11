@@ -2,6 +2,8 @@
 // (see owner-signer.ts). Browser-safe: the console reads a failed job's
 // receipt with stoppedBeforeSigning.
 
+import { PRE_SIGN_EXIT } from "../agent.js";
+
 const BEFORE_SIGNING = "refused before signing";
 
 /**
@@ -22,20 +24,21 @@ export function receiptOf(line: string): string | null {
 const CONFIRMED = /^(fleet (un)?frozen \((propose|apply)\)|owner co-signed refill|vault [A-Za-z0-9_-]+ limits changed): [0-9a-f]{64}$/;
 
 /**
- * A failed command's cause in a few fixed words. Only causes `cosign` states
- * before it signs are named, and only for a co-sign that confirmed no step;
- * anything else may have stopped after a submit, so the operator is sent to
- * read the chain, not to try again. A missing queue file is not one of them:
- * `cosign` removes the file after its transaction confirms, so its absence
- * says nothing about when it went.
+ * A failed command's cause in a few fixed words, from its output `lines` and
+ * its exit `code`. A refusal before signing is named only from `cosign`'s
+ * exit codes for one (PRE_SIGN_EXIT), and only for a co-sign that confirmed
+ * no step; anything else may have stopped after a submit, so the operator is
+ * sent to read the chain, not to try again. A missing queue file is not one
+ * of them: `cosign` removes the file after its transaction confirms, so its
+ * absence says nothing about when it went.
  */
-export function failureOf(action: string, lines: string[]): string {
+export function failureOf(action: string, lines: string[], code: number | undefined): string {
   const text = lines.join("\n");
   const unknown = /^outcome unknown: ([0-9a-f]{64})$/m.exec(text);
   if (unknown) return `it submitted transaction ${unknown[1]}, but the provider was over its limit and the chain does not show it yet: outcome unknown, so check that hash before acting again`;
   const signedNothing = action === "cosign" && !lines.some((l) => CONFIRMED.test(receiptOf(l) ?? ""));
-  if (signedNothing && /Refusing to co-sign/.test(text)) return `${BEFORE_SIGNING}: the request does not match its transaction or has expired`;
-  if (signedNothing && /is not a pending co-sign id/.test(text)) return `${BEFORE_SIGNING}: that is not a co-sign request id`;
+  if (signedNothing && code === PRE_SIGN_EXIT.mismatch) return `${BEFORE_SIGNING}: the request does not match its transaction or has expired`;
+  if (signedNothing && code === PRE_SIGN_EXIT.notARequest) return `${BEFORE_SIGNING}: that is not a co-sign request id`;
   return "it stopped, and a transaction may already be submitted: refresh and check the fleet, the queue and the vault on chain before acting again";
 }
 

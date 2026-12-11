@@ -14,7 +14,7 @@ import {
 } from "@meshsdk/core";
 
 import { type DeploymentRecord, parseDeployment, serializeDeployment } from "./deployment.js";
-import { isPendingId, type PendingCosign, queueRow, type QueueRow } from "./agent.js";
+import { isPendingId, type PendingCosign, PRE_SIGN_EXIT, queueRow, type QueueRow, RefusedBeforeSigning } from "./agent.js";
 import { blockfrostAt, blockfrostUrlServes, demeterUrl, httpsBaseUrl, requestRate } from "./providers.js";
 import { describeProvider, mergeEnvSources, type ProviderConfig, providerEnvFile, readEnvFile } from "./provider-env.js";
 
@@ -304,7 +304,7 @@ export function pendingDir(d: DeploymentRecord): string {
 
 /** The queue file of one pending refill; refuses anything but a transaction hash. */
 export function pendingPath(d: DeploymentRecord, id: string): string {
-  if (!isPendingId(id)) throw new Error(`${id} is not a pending co-sign id (a transaction hash)`);
+  if (!isPendingId(id)) throw new RefusedBeforeSigning(`${id} is not a pending co-sign id (a transaction hash)`, PRE_SIGN_EXIT.notARequest);
   return `${pendingDir(d)}/${id}.json`;
 }
 

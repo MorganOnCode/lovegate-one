@@ -2,6 +2,7 @@ import type { AddressInfo } from "node:net";
 
 import { afterEach, describe, expect, it } from "vitest";
 
+import { PRE_SIGN_EXIT } from "../agent.js";
 import { stoppedBeforeSigning } from "./owner-receipt.js";
 import { createOwnerSigner, type VaultInfo } from "./owner-signer.js";
 
@@ -532,12 +533,25 @@ describe("the owner signer", () => {
   });
 
   it("tells the page a co-sign refused before signing sent nothing", async () => {
-    const s = await start({ lines: ["Network: preprod via Koios public API", "Refusing to co-sign: the selected request is not the transaction"], code: 1 });
+    const s = await start({ lines: ["Network: preprod via Koios public API", "Refusing to co-sign: the selected request is not the transaction"], code: PRE_SIGN_EXIT.mismatch });
     const { id } = await (await s.post(`/owner/cosign/${ID}`)).json();
     const job = await s.settled(id);
     expect(job.log).toEqual(["failed: refused before signing: the request does not match its transaction or has expired"]);
     // The page reads this as nothing sent (review finding distinguish-job-exit-from-chain-outcome).
     expect(stoppedBeforeSigning(job.log)).toBe(true);
+  });
+
+  it("does not call a co-sign a refusal before signing for refusal words in output that ended otherwise", async () => {
+    // Review finding classify-pre-sign-refusal-at-source: the command's
+    // output can hold a provider's error text after a submit; only the
+    // CLI's exit code for a refusal names one.
+    const s = await start({ lines: ["Error: the provider answered: Refusing to co-sign: is not a pending co-sign id"], code: 1 });
+    const { id } = await (await s.post(`/owner/cosign/${ID}`)).json();
+    const job = await s.settled(id);
+    expect(job.log).toEqual([
+      "failed: it stopped, and a transaction may already be submitted: refresh and check the fleet, the queue and the vault on chain before acting again",
+    ]);
+    expect(stoppedBeforeSigning(job.log)).toBe(false);
   });
 
   it("does not tell the operator to sign again after a command stopped for an unknown reason", async () => {

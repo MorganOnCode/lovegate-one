@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { queueRow, retireCosigned } from "./agent.js";
+import { PRE_SIGN_EXIT, queueRow, RefusedBeforeSigning, retireCosigned } from "./agent.js";
+import { pendingPath } from "./node.js";
 
 // The co-sign queue's per-row check: a file whose displayed fields are
 // missing or unshowable is listed as unusable on its own, so one bad request
@@ -60,5 +61,20 @@ describe("retiring a co-signed request", () => {
     let removed = false;
     await retireCosigned(ID, ID, async () => {}, () => (removed = true), () => {});
     expect(removed).toBe(true);
+  });
+});
+
+describe("a co-sign refused before signing", () => {
+  // Review finding classify-pre-sign-refusal-at-source: the CLI says so by
+  // its exit code, which the owner signer reads instead of the output's words.
+  it("carries the CLI's exit code for an id that names no request", () => {
+    let refused: unknown;
+    try {
+      pendingPath({ network: "preprod" } as Parameters<typeof pendingPath>[0], "../keys");
+    } catch (err) {
+      refused = err;
+    }
+    expect(refused).toBeInstanceOf(RefusedBeforeSigning);
+    expect((refused as RefusedBeforeSigning).exitCode).toBe(PRE_SIGN_EXIT.notARequest);
   });
 });
