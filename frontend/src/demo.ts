@@ -156,8 +156,8 @@ const S = {
    * or one it cannot read its record of: its words for the held controls.
    */
   ownerUnsettled: "",
-  /** The co-sign the signer keeps as started but not settled on chain: its request id and whether it was signed. */
-  cosignUnsettled: null as { hash: string; signed: boolean } | null,
+  /** The co-sign the signer keeps as started but not settled on chain: its request id and whether it was signed (undefined: not known). */
+  cosignUnsettled: null as { hash: string; signed: boolean | undefined } | null,
   /** The signer cannot read its record of an earlier owner step, so it refuses a decline too. */
   ownerUnreadable: false,
 };
@@ -365,11 +365,11 @@ async function readSigner(d: DeploymentRecord): Promise<void> {
       kept?.kind === "unreadable"
         ? "This server cannot read its record of an earlier owner step, so funding, approving, declining and limits changes wait until it can."
         : kept && !kept.confirmed
-          ? kept.signed
-            ? `An earlier ${what} was signed and may have been sent; the chain has not settled it yet, so funding, approving and limits changes wait until it does.`
-            : `An earlier ${what} was started, and this server cannot tell yet whether it was sent, so funding, approving and limits changes wait until it can.`
+          ? kept.signed === false
+            ? `An earlier ${what} was started, and this server cannot tell yet whether it was sent, so funding, approving and limits changes wait until it can.`
+            : `An earlier ${what} ${kept.signed ? "was signed and " : ""}may have been sent; the chain has not settled it yet, so funding, approving and limits changes wait until it does.`
           : "";
-    S.cosignUnsettled = kept?.kind === "cosign" && !kept.confirmed && kept.hash ? { hash: kept.hash, signed: kept.signed === true } : null;
+    S.cosignUnsettled = kept?.kind === "cosign" && !kept.confirmed && kept.hash ? { hash: kept.hash, signed: kept.signed } : null;
     S.ownerUnreadable = kept?.kind === "unreadable";
   }
   S.signerWhy = S.signer
@@ -969,12 +969,27 @@ function pill(el: HTMLElement, st: string, short = false): void {
   el.replaceChildren(h("span", { class: "dot" }), h("span", {}, short ? brief : long));
 }
 
+/** How far your approval the signer keeps as not settled got, in words, or "" when none is. */
+function approvalStage(a: { signed: boolean | undefined }): string {
+  return a.signed === false ? "was started" : a.signed ? "was signed and may have been sent" : "may have been sent";
+}
+
+/**
+ * The request the agent waits on, when the signer already started your
+ * approval of it: the wait is then the chain's, not yours.
+ */
+function approvalSettling(): { hash: string; signed: boolean | undefined } | null {
+  const a = S.cosignUnsettled;
+  return a && (S.live?.waitingFor === a.hash || waitingRequest()?.file === a.hash) ? a : null;
+}
+
 /** What the hero agent is doing, all things read together. */
 function heroState(): string {
   const live = S.live;
   if (S.hero && S.vaults.get(S.hero.name)?.open === false) return "closed";
   if (!live || !live.running) return "idle";
   if (S.frozen && live.state !== "paying") return "frozen";
+  if (live.state === "waiting" && approvalSettling()) return "confirming";
   return live.state;
 }
 
@@ -1094,14 +1109,16 @@ function draw(): void {
   // Waiting line, only while a request waits.
   $("#banner").hidden = !p;
   // A request whose approval the signer already started waits for the chain, not for you.
-  const approving = p && S.cosignUnsettled?.hash === p.file ? S.cosignUnsettled : null;
-  $("#banner").classList.toggle("calm", Boolean(approving));
+  const approving = p ? approvalSettling() : null;
+  $("#banner").classList.toggle("calm", Boolean(approving) || S.ownerUnreadable);
   if (p) {
     const amt = toAda(BigInt(p.request.amount));
     const out = amt + toAda(BigInt(p.request.fee));
     $("#banner-text").textContent = approving
-      ? `Nothing waits on you: your approval of ${name}'s ${fmtShort(amt)} ADA refill ${approving.signed ? "was signed and may have been sent" : "was started"}, and the chain has not settled it yet.`
-      : staleLimits()
+      ? `Nothing waits on you: your approval of ${name}'s ${fmtShort(amt)} ADA refill ${approvalStage(approving)}, and the chain has not settled it yet.`
+      : S.ownerUnreadable
+        ? `Nothing to press yet: ${name} asks for a ${fmtShort(amt)} ADA refill, but this server cannot read its record of an earlier owner step, so approving and declining wait until it can.`
+        : staleLimits()
       ? `Waiting on you: ${name} asks for a ${fmtShort(amt)} ADA refill, ${fmt(out)} ADA with its fee. You can decline it in step 3; approving waits until this server records the new limits.`
       : `Waiting on you: ${name} asks for a ${fmtShort(amt)} ADA refill. With its fee, ${fmt(out)} ADA would leave the vault, over your ${fmtShort(cosign)} ADA approval limit. Approve or decline it in step 3.`;
   }
@@ -1140,7 +1157,9 @@ function draw(): void {
       ? "Paused: all agents frozen"
       : approving
         ? "Paused until your approval settles"
-        : st === "waiting" || p
+        : (st === "waiting" || p) && S.ownerUnreadable
+          ? "Paused while a refill request waits"
+          : st === "waiting" || p
         ? "Paused until you answer"
         : st === "held"
           ? (live?.doing ?? "Holding")
@@ -1154,7 +1173,9 @@ function draw(): void {
       ? "Unfreeze in Emergency stop to resume."
       : approving
         ? "It spends nothing until the chain settles your approval. Nothing waits for you."
-        : st === "waiting" || p
+        : (st === "waiting" || p) && S.ownerUnreadable
+          ? "Approving waits until this server can read its record of an earlier owner step."
+          : st === "waiting" || p
         ? "It spends nothing while a request waits."
         : st === "confirming"
           ? "It spends nothing until its last transaction is settled on chain. Nothing waits for you."
@@ -1201,7 +1222,7 @@ function draw(): void {
       // The signer refuses a decline while it cannot read its record, or
       // while this request's approval may still land.
       const noWhy = approving
-        ? `Your approval ${approving.signed ? "was signed and may have been sent" : "was started"}; it cannot be declined until the chain settles it or the request expires.`
+        ? `Your approval ${approvalStage(approving)}; it cannot be declined until the chain settles it or the request expires.`
         : S.ownerUnreadable
           ? stale
           : "";
@@ -1224,7 +1245,7 @@ function draw(): void {
   ["#step1", "#step2", "#step3"].forEach((sel, i) => {
     const el = $(sel);
     el.classList.toggle("now", cur === i + 1 && cur !== 3);
-    el.classList.toggle("waiting", cur === 3 && i === 2 && !approving);
+    el.classList.toggle("waiting", cur === 3 && i === 2 && !approving && !S.ownerUnreadable);
     el.classList.toggle("done", i === 0 && cur !== 1 && (fig.vault ?? 0) > 0);
   });
   $("#step1 .num").textContent = cur !== 1 && (fig.vault ?? 0) > 0 ? "✓" : "1";
@@ -1234,7 +1255,15 @@ function draw(): void {
   $("#hero-name").replaceChildren(name, " ", h("span", { class: "muted", style: "font-weight:400" }, "· research agent"));
   pill($("#hero-pill"), st);
   const nowText =
-    st === "idle" ? "Nothing: no agent loop runs on this server" : st === "closed" ? "Nothing: its vault is closed" : st === "frozen" ? "Paused: all agents are frozen" : (live?.doing ?? "");
+    st === "idle"
+      ? "Nothing: no agent loop runs on this server"
+      : st === "closed"
+        ? "Nothing: its vault is closed"
+        : st === "frozen"
+          ? "Paused: all agents are frozen"
+          : live?.state === "waiting" && st === "confirming"
+            ? "Waiting for the chain to settle your approval"
+            : (live?.doing ?? "");
   $("#now-what").textContent = nowText;
   // A refill that landed on the way to this payment is drawn to its end first.
   const pay = nextTrack([live?.earlier, live?.payment].flatMap((x) => (x ? [{ ...x, key: `${x.kind}-${x.reached[0]}`, target: x.stage }] : [])));
@@ -1466,6 +1495,9 @@ function ownerEvents(d: DeploymentRecord): LiveEvent[] {
 }
 
 let feedKeys = "";
+// The rows drawn last, by identity (time and hash, or time and text): only a
+// row not among them enters with motion.
+let feedRows = new Set<string>();
 function drawFeed(d: DeploymentRecord, live: LiveStatus | null): void {
   const declined = S.declined.map((x): LiveEvent & { owner: true } => ({ at: x.at, kind: "ask", text: x.cleared ? `You cleared ${x.vault}'s refill request from the queue. You had already approved it on chain.` : `You declined ${x.vault}'s refill request. Nothing was signed or sent.`, owner: true }));
   const events = [...(live?.events ?? []), ...ownerEvents(d).map((e) => ({ ...e, owner: true })), ...declined].sort((a, b) => b.at - a.at).slice(0, 10);
@@ -1473,15 +1505,17 @@ function drawFeed(d: DeploymentRecord, live: LiveStatus | null): void {
   // to its payment) redraws the feed too, without replaying any movement.
   const keys = events.map((e) => `${e.at}${e.hash ?? ""}:${e.text}`).join("|");
   if (keys === feedKeys) return;
-  const old = new Set(feedKeys.split("|"));
+  const rowId = (e: { at: number; hash?: string; text: string }) => `${e.at}${e.hash ?? e.text}`;
+  const old = feedRows;
   const firstDraw = feedKeys === "";
   feedKeys = keys;
+  feedRows = new Set(events.map(rowId));
   $("#feed").replaceChildren(
     ...events.map((e) => {
       const [icon, cls] = "owner" in e ? FEED_ICON.owner! : (FEED_ICON[e.kind] ?? FEED_ICON.info!);
       return h(
         "li",
-        !firstDraw && !old.has(`${e.at}${e.hash ?? e.text}`) ? { class: "enter" } : {},
+        !firstDraw && !old.has(rowId(e)) ? { class: "enter" } : {},
         h("time", {}, hhmm(e.at)),
         h("span", { class: `fi ${cls}`, "aria-hidden": "true" }, icon),
         h("span", {}, e.text),
