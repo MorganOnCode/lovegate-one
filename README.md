@@ -304,10 +304,12 @@ just app                                 # LG1, the user app, beside the landing
 The frontend also builds a one-page landing page, `landing.html` (served at
 `/landing.html` by `just frontend`; code in `frontend/src/landing/`). It replays
 recorded preprod runs of the hosted demo's agent-3: a payment, a refill waiting
-for the owner, a refill the budget refuses and a fleet freeze, each linking to
-its recorded transaction. It reads nothing from the server and signs nothing,
-so a static build of it can be hosted anywhere. Its figures, hashes and log
-rows live in `frontend/src/landing/data.ts`.
+for the owner and a fleet freeze, each linking to its recorded transaction,
+with the balances moved by each transaction's own amounts. Adding 50 test ADA
+and a refill the budget refuses are illustrations and name no transaction.
+It reads nothing from the server and signs nothing, so a static build of it
+can be hosted anywhere. Its figures, hashes and log rows live in
+`frontend/src/landing/data.ts`.
 
 `just frontend` reads `CARDANO_NETWORK` from `.env` (preprod) and a provider
 key from `.env.local`: copy [`.env.example`](.env.example) and set

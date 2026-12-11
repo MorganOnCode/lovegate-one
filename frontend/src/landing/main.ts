@@ -1,7 +1,7 @@
 import "@fontsource-variable/inter";
 import "./landing.css";
 
-import { AGENT3, type Hash } from "./data";
+import { AGENT3, REFILL_LEAVES, type Hash } from "./data";
 import { pageHtml } from "./markup";
 import { HERO_AT, HERO_DONE, Replay, type DemoState } from "./replay";
 
@@ -11,7 +11,9 @@ const NO_HASH: Hash = { short: "", full: "", href: "#" };
 
 const root = document.querySelector<HTMLElement>("#landing");
 if (!root) throw new Error("landing.html has no #landing");
-root.innerHTML = pageHtml();
+declare const __OWNER_RELAY__: boolean;
+// Only the hosted demo's server runs the live console beside this page.
+root.innerHTML = pageHtml(__OWNER_RELAY__);
 
 const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
 let heroStep = reduce ? HERO_DONE : 0;
@@ -72,7 +74,8 @@ function values(): Record<string, Value> {
     jHeld: s.jump === "held" ? "on" : "",
     jFreeze: s.jump === "freeze" ? "on" : "",
     jumpPay: () => replay.playPay(true),
-    jumpAsk: () => replay.showAsk(),
+    jumpAsk: () => replay.ask(true),
+    ask: () => replay.ask(false),
     jumpHeld: () => replay.playHeld(),
     jumpFreeze: () => replay.askFreeze(true),
     reset: () => replay.reset(),
@@ -93,11 +96,14 @@ function values(): Record<string, Value> {
     mmss: `${Math.floor(s.secs / 60)}:${String(s.secs % 60).padStart(2, "0")}`,
     busy: s.busy,
     payOff: s.busy || s.frozen || s.waiting,
+    // A deposit now would void the waiting request, as on the live console.
+    fundOff: s.busy || s.waiting,
+    askOff: s.busy || s.frozen,
     s1: s.lit === 1 ? "now" : "",
     s2: s.lit === 2 ? "now" : "",
     s3: s.waiting ? "waiting" : s.lit === 3 ? "now" : "",
     s2line: s.frozen
-      ? "Frozen: every vault spend fails"
+      ? "Frozen: its spends from the vault fail"
       : s.waiting
         ? "Paused until you answer"
         : s.refused
@@ -106,7 +112,8 @@ function values(): Record<string, Value> {
     vaultS: f(s.vault),
     walletS: f(s.wallet),
     usedS: f(s.used),
-    leftS: f(Math.round((AGENT3.budget - s.used) * 100) / 100),
+    leftS: f(Math.max(0, AGENT3.budget - s.used)),
+    leftAfterS: f(Math.max(0, AGENT3.budget - s.used - REFILL_LEAVES)),
     a3cls: chipCls,
     a3text: chipText,
     a1cls: s.frozen ? "frozen" : "",
@@ -115,7 +122,7 @@ function values(): Record<string, Value> {
     last: s.last,
     gateCls: s.frozen ? "frz" : s.refused ? "bad" : "",
     gate1: s.frozen ? "Frozen" : `${AGENT3.budget} ADA ${AGENT3.period}`,
-    gate2: s.frozen ? "every vault spend fails" : `co-sign above ${AGENT3.cosignAbove} ADA`,
+    gate2: s.frozen ? "agent spends from vaults fail" : `co-sign above ${AGENT3.cosignAbove} ADA`,
     cCls: [s.cPos, s.cOn && "on", s.cJump && "jump", s.cBad && "bad"].filter(Boolean).join(" "),
     cLabel: s.cLabel,
     fCls: [s.fPos, s.fOn && "on", s.fJump && "jump"].filter(Boolean).join(" "),

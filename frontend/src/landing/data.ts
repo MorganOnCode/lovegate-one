@@ -28,32 +28,39 @@ export const TXS = {
   agent2Closed: hash("4a31fb905f131a5f30afc3eb0c226a28f85bcb0b5837db3748294ecaaa198c6f"),
 };
 
-/** agent-3, the hosted demo's live agent, as the replay starts. */
+/** agent-3, the hosted demo's live agent, as read when the replay starts. */
 export const AGENT3 = {
   vault: 267.59,
   wallet: 6.22,
   budget: 30,
   period: "an hour",
   cosignAbove: 8,
-  pricePerCall: 1,
   expires: "18 Dec 2026",
   lossLimit: "4,896.22",
   roundEvery: "30 seconds",
   lastAction: "paid the seller 1 ADA · 11:13 UTC",
 };
 
-/** The refill that waits for the owner, and the fee each small refill pays. */
+// What the two replayed transactions moved, read from the chain: the replay
+// applies these to the figures above, so its balances change by the recorded
+// amounts. The payment (TXS.payment) took 1 ADA for the seller and its
+// network fee from agent-3's wallet. The co-signed refill (TXS.cosigned) took
+// 9 ADA and the 1.14 protocol fee from the vault; the wallet received the 9
+// less the refill's own network fee, which the wallet pays.
+// The agent pays no call that would leave its wallet under the reserve it
+// keeps for network fees (FLOAT_FEE_RESERVE in the live agent).
+export const PAYMENT = { price: 1, networkFee: 0.169725, walletReserve: 4 };
+
+/** The refill that waits for the owner. */
 export const REFILL = {
   amount: 9,
-  fee: 1.14,
-  leaves: 10.14,
-  // Two approved refills use 20.28 of the 30; a third needs 10.14 and only 9.72 is left.
-  heldUsed: 20.28,
-  heldVault: 247.31,
-  approvedVault: 257.45,
-  approvedWallet: 15.22,
+  fee: 1.13784,
+  networkFee: 0.739925,
   answerSeconds: 600,
 };
+
+/** What a refill takes from the vault: the amount and the protocol fee, which the budget counts. */
+export const REFILL_LEAVES = REFILL.amount + REFILL.fee;
 
 export const FREEZE_SECONDS = 88;
 
@@ -80,7 +87,7 @@ export const PROBLEMS: { icon: "lock" | "bolt" | "bank"; title: string; text: st
 
 export const DOES = [
   "Cap a hijacked agent key at the float plus the budget each period, until the key expires or the fleet is frozen.",
-  "Let the owner always close a vault and take everything back.",
+  "Let the owner always close a vault and take back everything in it. The agent's wallet, its float, is outside the vault.",
 ];
 
 export const DOES_NOT = [

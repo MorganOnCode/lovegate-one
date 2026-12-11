@@ -1,4 +1,4 @@
-import { AGENT3, FREEZE_SECONDS, REFILL, TXS, type Hash } from "./data";
+import { AGENT3, FREEZE_SECONDS, PAYMENT, REFILL, REFILL_LEAVES, TXS, type Hash } from "./data";
 
 // The demo in the middle of the landing page: a replay of recorded preprod
 // runs of agent-3. Nothing here signs or sends a transaction; each step is a
@@ -49,8 +49,11 @@ export interface DemoState {
 
 export const STAGES = ["Built", "Signed", "Sent", "On chain"] as const;
 const FREEZE_STAGES = ["Propose sent", "Propose on chain", "Apply sent", "Applied on chain"] as const;
-const DOING = `buying data from a paid API, ${AGENT3.pricePerCall} ADA per call`;
-const r2 = (n: number) => Math.round(n * 100) / 100;
+const HELD_STAGES = ["Refused at build", "Signed", "Sent", "On chain"] as const;
+const DOING = `buying data from a paid API, ${PAYMENT.price} ADA per call`;
+const f2 = (n: number) => n.toFixed(2);
+/** What every new sequence clears: the last one's track, coins, hashes and result. */
+const ACTIVE = { stage: -1, bad: -1, labels: STAGES, hashes: [] as Hash[], cOn: false, cJump: true, cBad: false, fOn: false, fJump: true, refused: false, note: "", noteCls: "" as const };
 
 export function rest(): DemoState {
   return {
@@ -131,16 +134,24 @@ export class Replay {
     this.set(rest());
   }
 
-  /** One payment; `fresh` (from Jump to) starts from rest, otherwise from the balances shown. */
+  /**
+   * One payment. From Jump to (`fresh`) it starts at the figures read;
+   * otherwise from the figures shown, which it moves by the recorded payment.
+   */
   playPay(fresh: boolean): void {
     const s = this.state;
-    const keep = !fresh && !s.frozen && !s.waiting && !s.refused && s.wallet >= AGENT3.pricePerCall;
-    const base = keep ? { vault: s.vault, wallet: s.wallet, used: s.used, segs: s.segs } : {};
-    const start: DemoState = { ...rest(), ...base, scene: "pay", jump: fresh ? "pay" : s.jump, busy: true, stage: 0, doing: `paying the data seller ${AGENT3.pricePerCall} ADA for a call` };
+    if (!fresh && (s.busy || s.waiting || s.frozen)) return;
+    const cost = PAYMENT.price + PAYMENT.networkFee;
+    if (!fresh && s.wallet - cost < PAYMENT.walletReserve) {
+      this.set({ note: `Not paying: this call would take agent-3’s wallet (${f2(s.wallet)} test ADA) under the ${PAYMENT.walletReserve} ADA it keeps for network fees, so it waits for a refill. Nothing moved.`, noteCls: "" });
+      return;
+    }
+    const from = fresh ? rest() : s;
+    const start: DemoState = { ...from, ...ACTIVE, scene: "pay", jump: fresh ? "pay" : s.jump, busy: true, stage: 0, status: "live", lit: 2, doing: `paying the data seller ${PAYMENT.price} ADA for a call` };
     this.seq([
       [0, () => this.set(start)],
       [500, () => this.set({ stage: 1 })],
-      [500, () => this.set({ stage: 2, cPos: "p4", cOn: true, cJump: true, cLabel: String(AGENT3.pricePerCall) })],
+      [500, () => this.set({ stage: 2, cPos: "p4", cOn: true, cJump: true, cLabel: String(PAYMENT.price) })],
       [80, () => this.set({ cPos: "p5", cJump: false })],
       [
         800,
@@ -148,58 +159,71 @@ export class Replay {
           this.set({
             cOn: false,
             stage: 4,
-            wallet: r2(start.wallet - AGENT3.pricePerCall),
+            wallet: start.wallet - cost,
             hashes: [TXS.payment],
             busy: false,
             doing: DOING,
-            last: `paid the seller ${AGENT3.pricePerCall} ADA · just now`,
-            note: `On chain. agent-3’s wallet paid the seller ${AGENT3.pricePerCall} ADA and the seller sent the data.`,
+            last: `paid the seller ${PAYMENT.price} ADA · just now`,
+            note: `On chain. agent-3’s wallet paid the seller ${PAYMENT.price} ADA and a ${PAYMENT.networkFee.toFixed(2)} ADA network fee, and the seller sent the data.`,
             noteCls: "ok",
           }),
       ],
     ]);
   }
 
-  showAsk(): void {
+  /**
+   * agent-3 asks for a refill over the approval amount. From Jump to (`fresh`)
+   * it starts at the figures read; otherwise it keeps the figures shown. The
+   * request stays until it is approved, declined or expires.
+   */
+  ask(fresh: boolean): void {
+    const s = this.state;
+    if (!fresh && (s.busy || s.frozen || s.waiting)) return;
     this.stop();
-    this.set({ ...rest(), scene: "ask", jump: "ask", waiting: true, secs: REFILL.answerSeconds, lit: 3, status: "wait", doing: "spends nothing until you answer" });
+    const from = fresh ? rest() : s;
+    this.set({ ...from, ...ACTIVE, scene: "ask", jump: fresh ? "ask" : s.jump, confirm: fresh ? false : s.confirm, waiting: true, secs: REFILL.answerSeconds, lit: 3, status: "wait", doing: "spends nothing until you answer" });
     this.ticker = setInterval(() => {
-      const s = this.state;
-      if (!s.waiting) return;
-      if (s.secs <= 1) {
-        this.stop();
-        this.set({ ...rest(), jump: "ask", note: `The request expired after ${REFILL.answerSeconds / 60} minutes, so agent-3 withdrew it. Nothing moved.` });
-      } else {
-        this.set({ secs: s.secs - 1 });
-      }
+      const now = this.state;
+      if (!now.waiting) return;
+      if (now.secs <= 1) this.unask(`The request expired after ${REFILL.answerSeconds / 60} minutes, so agent-3 withdrew it. Nothing moved.`);
+      else this.set({ secs: now.secs - 1 });
     }, 1000);
   }
 
+  /** The request goes without a refill; the figures stay. */
+  private unask(note: string): void {
+    this.stop();
+    this.set({ waiting: false, status: "live", lit: 2, doing: DOING, note, noteCls: "" });
+  }
+
   approve(): void {
-    if (!this.state.waiting) return;
+    const s = this.state;
+    if (!s.waiting || s.busy) return;
+    // The vault's rules count the refill and its fee against this hour's budget.
+    if (s.used + REFILL_LEAVES > AGENT3.budget + 1e-9) return this.refuse({ ...s, waiting: false });
+    const after = { vault: s.vault - REFILL_LEAVES, wallet: s.wallet + REFILL.amount - REFILL.networkFee, used: s.used + REFILL_LEAVES, segs: s.segs + 1 };
     this.seq([
-      [0, () => this.set({ waiting: false, busy: true, status: "refill", doing: `refilling its wallet with ${REFILL.amount} ADA from the vault`, stage: 0, hashes: [], note: "" })],
+      [0, () => this.set({ ...ACTIVE, waiting: false, busy: true, status: "refill", doing: `refilling its wallet with ${REFILL.amount} ADA from the vault`, stage: 0 })],
       [500, () => this.set({ stage: 1 })],
       [500, () => this.set({ stage: 2, cPos: "p2", cOn: true, cJump: true, cLabel: String(REFILL.amount) })],
       [80, () => this.set({ cPos: "p3", cJump: false })],
-      [760, () => this.set({ segs: 1, used: REFILL.leaves, fPos: "p3", fOn: true, fJump: true })],
+      [760, () => this.set({ segs: after.segs, used: after.used, fPos: "p3", fOn: true, fJump: true })],
       [80, () => this.set({ cPos: "p4", fPos: "pt", fJump: false })],
       [
         800,
         () =>
           this.set({
+            ...after,
             cOn: false,
             fOn: false,
             stage: 4,
-            vault: REFILL.approvedVault,
-            wallet: REFILL.approvedWallet,
             hashes: [TXS.cosigned],
             busy: false,
             status: "live",
             lit: 2,
             doing: DOING,
             last: `got your approved ${REFILL.amount} ADA refill · just now`,
-            note: `Approved and on chain: ${REFILL.amount} ADA moved to agent-3’s wallet and a ${REFILL.fee} ADA fee went to the protocol treasury.`,
+            note: `Approved and on chain: ${REFILL.amount} ADA and a ${f2(REFILL.fee)} ADA protocol fee left the vault. agent-3’s wallet received ${f2(REFILL.amount - REFILL.networkFee)} after paying the refill’s ${f2(REFILL.networkFee)} ADA network fee.`,
             noteCls: "ok",
           }),
       ],
@@ -207,35 +231,30 @@ export class Replay {
   }
 
   decline(): void {
-    this.stop();
-    this.set({ ...rest(), jump: "ask", note: `You declined the ${REFILL.amount} ADA refill. Nothing moved.` });
+    if (!this.state.waiting || this.state.busy) return;
+    this.unask(`You declined the ${REFILL.amount} ADA refill. Nothing moved.`);
   }
 
+  /** Jump to the budget running out: two approved refills already used this hour, and a third tried. */
   playHeld(): void {
-    const start: DemoState = {
-      ...rest(),
-      scene: "held",
-      jump: "held",
-      vault: REFILL.heldVault,
-      used: REFILL.heldUsed,
-      segs: 2,
-      busy: true,
-      stage: 0,
-      status: "refill",
-      doing: `trying a third co-signed ${REFILL.amount} ADA refill this hour`,
-    };
+    const two = 2 * REFILL_LEAVES;
+    this.refuse({ ...rest(), jump: "held", vault: AGENT3.vault - two, wallet: AGENT3.wallet + 2 * (REFILL.amount - REFILL.networkFee), used: two, segs: 2 });
+  }
+
+  /** A refill the budget cannot cover: the vault's rules refuse it when it is built, so nothing is signed or sent. */
+  private refuse(from: DemoState): void {
+    const start: DemoState = { ...from, ...ACTIVE, scene: "held", busy: true, stage: 0, status: "refill", doing: `trying a ${REFILL.amount} ADA refill over this hour’s budget` };
     this.seq([
       [0, () => this.set(start)],
-      [600, () => this.set({ stage: 1 })],
-      [500, () => this.set({ stage: 2, cPos: "p2", cOn: true, cJump: true, cLabel: String(REFILL.amount) })],
+      [500, () => this.set({ cPos: "p2", cOn: true, cJump: true, cLabel: String(REFILL.amount) })],
       [80, () => this.set({ cPos: "pg", cJump: false })],
       [
         760,
         () =>
           this.set({
             cBad: true,
-            bad: 2,
-            labels: ["Built", "Signed", "Refused by the chain", "On chain"],
+            bad: 0,
+            labels: HELD_STAGES,
             refused: true,
             busy: false,
             status: "held",
@@ -247,11 +266,15 @@ export class Replay {
     ]);
   }
 
+  /** Opens the freeze confirmation. From Jump to (`fresh`) it starts at rest; otherwise a waiting request and its countdown carry on. */
   askFreeze(fresh: boolean): void {
-    this.stop();
-    const s = this.state;
-    const base = fresh || s.busy || s.waiting ? rest() : {};
-    this.set({ ...base, confirm: true, jump: fresh ? "freeze" : s.jump, cOn: false, fOn: false });
+    if (fresh) {
+      this.stop();
+      this.set({ ...rest(), confirm: true, jump: "freeze" });
+      return;
+    }
+    if (this.state.busy || this.state.frozen) return;
+    this.set({ confirm: true });
   }
 
   cancelFreeze(): void {
@@ -259,8 +282,9 @@ export class Replay {
   }
 
   doFreeze(): void {
+    const voided = this.state.waiting;
     this.seq([
-      [0, () => this.set({ confirm: false, busy: true, waiting: false, refused: false, stage: 0, bad: -1, hashes: [], note: "", lit: 0, labels: FREEZE_STAGES, doing: "about to be frozen" })],
+      [0, () => this.set({ ...ACTIVE, confirm: false, busy: true, waiting: false, stage: 0, lit: 0, labels: FREEZE_STAGES, doing: "about to be frozen" })],
       [600, () => this.set({ stage: 1 })],
       [700, () => this.set({ stage: 2, hashes: [TXS.freezePropose] })],
       [700, () => this.set({ stage: 3 })],
@@ -273,8 +297,8 @@ export class Replay {
             frozen: true,
             busy: false,
             status: "frozen",
-            doing: "paused: every vault spend fails while the fleet is frozen",
-            note: `All agents are frozen. On preprod this took ${FREEZE_SECONDS} seconds from propose to applied. Money already in an agent’s wallet stays spendable.`,
+            doing: "paused: its spends from the vault fail while the fleet is frozen",
+            note: `All agents are frozen: each agent’s next spend from its vault fails. You can still close a vault, and money already in an agent’s wallet stays spendable. On preprod this took ${FREEZE_SECONDS} seconds from propose to applied.${voided ? " The waiting refill request can no longer be signed; agent-3 asks again after an unfreeze." : ""}`,
           }),
       ],
     ]);
@@ -282,15 +306,17 @@ export class Replay {
 
   unfreeze(): void {
     this.stop();
-    this.set({ ...rest(), note: "Unfrozen. agent-3 goes back to work on its next round." });
+    this.set({ ...ACTIVE, frozen: false, status: "live", lit: 2, doing: DOING, note: "Unfrozen. agent-3 goes back to work on its next round." });
   }
 
+  /** Illustration: no deposit was recorded, so it moves the shown vault by 50 and names no transaction. */
   fund(): void {
-    if (this.state.busy) return;
+    const s = this.state;
+    if (s.busy || s.waiting) return;
     this.seq([
-      [0, () => this.set({ busy: true, lit: 1, stage: 0, bad: -1, labels: STAGES, hashes: [], note: "", refused: false })],
+      [0, () => this.set({ ...ACTIVE, busy: true, lit: 1, stage: 0 })],
       [500, () => this.set({ stage: 1 })],
-      [500, () => this.set({ stage: 2, cPos: "p1", cOn: true, cJump: true, cBad: false, cLabel: "50" })],
+      [500, () => this.set({ stage: 2, cPos: "p1", cOn: true, cJump: true, cLabel: "50" })],
       [80, () => this.set({ cPos: "p2", cJump: false })],
       [
         800,
@@ -298,10 +324,10 @@ export class Replay {
           this.set({
             cOn: false,
             stage: 4,
-            vault: r2(this.state.vault + 50),
+            vault: this.state.vault + 50,
             busy: false,
             lit: this.state.frozen ? 0 : 2,
-            note: "50 test ADA added to agent-3’s vault. Owner actions pay no protocol fee. Replayed here: no transaction was sent.",
+            note: "Illustration: 50 test ADA added to agent-3’s vault. Owner actions pay no protocol fee. No deposit was recorded for this replay, so no transaction is named.",
             noteCls: "ok",
           }),
       ],

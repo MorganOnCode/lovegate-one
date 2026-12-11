@@ -12,7 +12,9 @@ import {
   MCP_TOOLS,
   PROBLEMS,
   READ_AT,
+  PAYMENT,
   REFILL,
+  REFILL_LEAVES,
   REPO,
   TXS,
   type Hash,
@@ -25,6 +27,7 @@ import {
 // transitions between states of the same elements, so nothing here is
 // written again after load.
 
+const f2 = (n: number) => n.toFixed(2);
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const ext = `target="_blank" rel="noopener"`;
 
@@ -84,7 +87,7 @@ function hero(): string {
 <div class="card" style="flex: 3 1 760px; min-width: 0; padding: 20px; display: flex; flex-direction: column; gap: 12px">
 <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px">
 <h2 style="font-size: 16px; font-weight: 650">Where the test ADA can go</h2>
-<span class="chip live">agent-3 · Paying</span>
+<span class="chip">agent-3 · recorded</span>
 </div>
 <div class="vzw">
 <div class="vz">
@@ -108,13 +111,13 @@ function hero(): string {
 <div class="vb" style="left: 22.5%; top: 38.4%; width: 16.5%; height: 23.2%"><b>Vault, agent-3</b><span>${AGENT3.vault.toFixed(2)} test ADA</span></div>
 <div class="vl" style="left: 38.6%; width: 22.5%; top: 3%; display: flex; flex-direction: column; align-items: center; gap: 2px"><b style="font-size: 13px; line-height: 18px; font-weight: 650; color: var(--fg)">Limits gate</b><span>${gateRule}</span><span class="hb" style="width: 72px; margin-top: 2px" aria-hidden="true"><span data-cls="hSeg"></span><span></span><span></span></span></div>
 <div class="vb" style="left: 61%; top: 38.4%; width: 15.5%; height: 23.2%"><b>Agent wallet</b><span>${AGENT3.wallet.toFixed(2)} test ADA</span></div>
-<div class="vl" style="left: 68.5%; width: 13.5%; top: 5%; text-align: right">${AGENT3.pricePerCall} ADA a call</div>
+<div class="vl" style="left: 68.5%; width: 13.5%; top: 5%; text-align: right">${PAYMENT.price} ADA a call</div>
 <div class="vb" style="left: 83%; top: 12%; width: 17%; height: 22.4%"><b>Data seller</b><span>HTTP 402 API</span></div>
-<div class="vl" style="left: 60%; width: 22%; top: 85%">${REFILL.fee} ADA protocol fee</div>
+<div class="vl" style="left: 60%; width: 22%; top: 85%">${f2(REFILL.fee)} ADA protocol fee</div>
 <div class="vb" style="left: 83%; top: 65.6%; width: 17%; height: 22.4%"><b>Protocol treasury</b><span>fee per refill</span></div>
 <span class="cn" data-cls="hc" aria-hidden="true">${REFILL.amount}</span>
-<span class="cn fee" data-cls="hf" aria-hidden="true">${REFILL.fee}</span>
-<span class="cn" data-cls="h1" aria-hidden="true">${AGENT3.pricePerCall}</span>
+<span class="cn fee" data-cls="hf" aria-hidden="true">${f2(REFILL.fee)}</span>
+<span class="cn" data-cls="h1" aria-hidden="true">${PAYMENT.price}</span>
 </div>
 </div>
 <div class="mf sm vzn">
@@ -127,13 +130,13 @@ function hero(): string {
 <div class="nd n2"><span class="nl">Vault, agent-3</span><span class="nv">${AGENT3.vault.toFixed(2)}</span><span class="ns">test ADA</span></div>
 <div class="nd n3 gate"><span class="nl">Limits gate</span><span class="ng">${AGENT3.budget} ADA / hour</span><span class="ns">co-sign above ${AGENT3.cosignAbove} ADA</span><span class="hb" aria-hidden="true"><span data-cls="hSeg"></span><span></span><span></span></span></div>
 <div class="nd n4"><span class="nl">Agent wallet</span><span class="nv">${AGENT3.wallet.toFixed(2)}</span><span class="ns">test ADA</span></div>
-<div class="nd n5"><span class="nl">Data seller</span><span class="nv">${AGENT3.pricePerCall}</span><span class="ns">test ADA a call</span></div>
-<div class="nd nt"><span class="nl">Protocol treasury</span><span class="ng">${REFILL.fee} ADA fee per refill</span></div>
+<div class="nd n5"><span class="nl">Data seller</span><span class="nv">${PAYMENT.price}</span><span class="ns">test ADA a call</span></div>
+<div class="nd nt"><span class="nl">Protocol treasury</span><span class="ng">${f2(REFILL.fee)} ADA fee per refill</span></div>
 <span class="cn" data-cls="nhc" aria-hidden="true">${REFILL.amount}</span>
-<span class="cn fee" data-cls="nhf" aria-hidden="true">${REFILL.fee}</span>
-<span class="cn" data-cls="nh1" aria-hidden="true">${AGENT3.pricePerCall}</span>
+<span class="cn fee" data-cls="nhf" aria-hidden="true">${f2(REFILL.fee)}</span>
+<span class="cn" data-cls="nh1" aria-hidden="true">${PAYMENT.price}</span>
 </div>
-<p style="font-size: 12px; color: var(--muted); text-align: center">A ${REFILL.amount} ADA refill passes the gate, its ${REFILL.fee} ADA fee goes to the protocol, and the agent pays a seller ${AGENT3.pricePerCall} ADA from its wallet.</p>
+<p style="font-size: 12px; color: var(--muted); text-align: center">A ${REFILL.amount} ADA refill passes the gate, its ${f2(REFILL.fee)} ADA fee goes to the protocol, and the agent pays a seller ${PAYMENT.price} ADA from its wallet.</p>
 </div>
 <div class="card" style="flex: 1 1 260px; padding: 20px; display: flex; flex-direction: column; justify-content: center; gap: 8px">
 <span class="pill" style="align-self: flex-start">Loss limit, agent-3</span>
@@ -143,9 +146,9 @@ function hero(): string {
 </div>
 </div>
 <ul class="panel" style="margin-top: 16px; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 32px; padding: 12px 20px; font-size: 14px; font-weight: 500">
-<li style="display: flex; align-items: center; gap: 8px">${dot}Running on Cardano preprod</li>
+<li style="display: flex; align-items: center; gap: 8px">${dot}Deployed on Cardano preprod</li>
 <li style="display: flex; align-items: center; gap: 8px">${dot}3 agents</li>
-<li style="display: flex; align-items: center; gap: 8px">${dot}A live agent paying on preprod</li>
+<li style="display: flex; align-items: center; gap: 8px">${dot}A recorded agent paying a seller</li>
 <li style="display: flex; align-items: center; gap: 8px">${dot}Every step links to the explorer</li>
 </ul>
 </section>`;
@@ -173,11 +176,11 @@ ${cards}
 </section>`;
 }
 
-function demo(): string {
+function demo(live: boolean): string {
   return `<section id="demo" class="sec">
 <div class="wrap">
 <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px">
-<h2 class="h2">Interactive demo: agent-3 on preprod</h2>
+<h2 class="h2">Interactive replay: agent-3 on preprod</h2>
 <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px">
 <span style="font-size: 13px; font-weight: 600; color: var(--muted)">Jump to</span>
 <button type="button" class="jb" data-cls="jPay" data-on="jumpPay">A payment</button>
@@ -187,6 +190,7 @@ function demo(): string {
 <button type="button" class="jb" style="border-color: transparent; color: var(--muted)" data-on="reset">Reset</button>
 </div>
 </div>
+<p style="margin-top: 8px; font-size: 14px; color: var(--muted); max-width: 900px">A replay of recorded preprod runs: nothing here signs or sends a transaction. Each hash opens the recorded one; Add 50 test ADA and the budget running out are illustrations, with no hash.${live ? ` To press buttons that really sign on preprod, open the <a href="/live">live console</a>.` : ""}</p>
 <div style="margin-top: 16px; display: flex; flex-direction: column; gap: 12px">
 <div data-if="waiting" style="display: none">
 <div role="status" style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 12px 16px; border: 1px solid var(--warn-line); background: var(--warn-soft); color: var(--warn); border-radius: 10px">
@@ -199,11 +203,11 @@ function demo(): string {
 <div class="k"><span class="sn">01</span>You fund<span class="chip held" style="margin-left: auto">Funded</span></div>
 <p style="font-size: 14px; color: var(--muted)">agent-3's vault. Only you can take it all back.</p>
 <p style="margin-top: auto; font-size: 28px; line-height: 1.2; font-weight: 650; letter-spacing: -0.015em"><span data-t="vaultS"></span> <span style="font-size: 14px; font-weight: 500; letter-spacing: 0; color: var(--muted)">test ADA</span></p>
-<div><button type="button" class="btn" data-on="fund" data-dis="busy">Add 50 test ADA</button></div>
+<div><button type="button" class="btn" data-on="fund" data-dis="fundOff">Add 50 test ADA</button></div>
 </div>
 <div class="card step" data-cls="s2">
 <div class="k"><span class="sn">02</span>The agent spends<span class="chip" data-cls="s2chipCls" style="margin-left: auto"><span data-t="s2chip"></span></span></div>
-<p style="font-size: 14px; color: var(--muted)">Inside its limits: ${AGENT3.pricePerCall} ADA per call, refills from the vault up to ${AGENT3.budget} ADA ${AGENT3.period}.</p>
+<p style="font-size: 14px; color: var(--muted)">Inside its limits: ${PAYMENT.price} ADA per call, refills from the vault up to ${AGENT3.budget} ADA ${AGENT3.period}.</p>
 <p style="margin-top: auto; font-size: 14px; font-weight: 600"><span data-t="s2line"></span></p>
 <div><button type="button" class="btn pri" data-on="playPay" data-dis="payOff">Play a payment</button></div>
 </div>
@@ -213,14 +217,14 @@ function demo(): string {
 <div data-if="waiting" style="display: none">
 <dl class="req">
 <div><dt>Refill</dt><dd>${REFILL.amount} ADA to agent-3's wallet</dd></div>
-<div><dt>Protocol fee</dt><dd>${REFILL.fee} ADA</dd></div>
-<div><dt>Leaves the vault</dt><dd>${REFILL.leaves} ADA</dd></div>
-<div><dt>Budget left after</dt><dd>${(AGENT3.budget - REFILL.leaves).toFixed(2)} ADA</dd></div>
+<div><dt>Protocol fee</dt><dd>${f2(REFILL.fee)} ADA</dd></div>
+<div><dt>Leaves the vault</dt><dd>${f2(REFILL_LEAVES)} ADA</dd></div>
+<div><dt>Budget left after</dt><dd><span data-t="leftAfterS"></span> ADA</dd></div>
 </dl>
 <div style="display: flex; flex-wrap: wrap; gap: 8px"><button type="button" class="btn pri" data-on="approve">Approve and sign</button><button type="button" class="btn" data-on="decline">Decline</button></div>
 </div>
 <div data-if="notWaiting" style="display: none">
-<div style="margin-top: auto"><button type="button" class="btn" data-on="jumpAsk" data-dis="busy">Show a ${REFILL.amount} ADA request</button></div>
+<div style="margin-top: auto"><button type="button" class="btn" data-on="ask" data-dis="askOff">Show a ${REFILL.amount} ADA request</button></div>
 </div>
 </div>
 </div>
@@ -240,14 +244,14 @@ function demo(): string {
 <div class="nd n2"><span class="nl">agent-3's vault</span><span class="nv"><span data-t="vaultS"></span> <small>ADA</small></span><span class="ns">test ADA, yours to take back</span></div>
 <div class="nd n3 gate" data-cls="gateCls"><span class="nl">Limits gate</span><span class="ng"><span data-t="gate1"></span></span><span class="ng"><span data-t="gate2"></span></span></div>
 <div class="nd n4"><span class="nl">agent-3's wallet</span><span class="nv"><span data-t="walletS"></span> <small>ADA</small></span><span class="ns">test ADA, pays from here</span></div>
-<div class="nd n5"><span class="nl">Data seller</span><span class="nv">${AGENT3.pricePerCall} <small>ADA</small></span><span class="ns">test ADA per call</span></div>
-<div class="nd nt"><span class="nl">Protocol treasury</span><span class="ng">${REFILL.fee} ADA fee per refill</span></div>
+<div class="nd n5"><span class="nl">Data seller</span><span class="nv">${PAYMENT.price} <small>ADA</small></span><span class="ns">test ADA per call</span></div>
+<div class="nd nt"><span class="nl">Protocol treasury</span><span class="ng">${f2(REFILL.fee)} ADA fee per refill</span></div>
 <span class="cn" data-cls="cCls" aria-hidden="true"><span data-t="cLabel"></span></span>
-<span class="cn fee" data-cls="fCls" aria-hidden="true">${REFILL.fee}</span>
+<span class="cn fee" data-cls="fCls" aria-hidden="true">${f2(REFILL.fee)}</span>
 </div>
 </div>
 <div data-if="refused" style="display: none">
-<p role="status" class="msg bad"><b>Refused by the chain: over this hour's budget.</b> A third ${REFILL.amount} ADA refill takes ${REFILL.leaves} ADA with its fee, and only ${(AGENT3.budget - REFILL.heldUsed).toFixed(2)} ADA is left. Your signature cannot lift the budget. Nothing left the vault.</p>
+<p role="status" class="msg bad"><b>Refused by the vault's rules: over this hour's budget.</b> A ${REFILL.amount} ADA refill takes ${f2(REFILL_LEAVES)} ADA with its fee, and only <span data-t="leftS"></span> ADA is left. Your signature cannot lift the budget. The rules refuse it when it is built, so nothing is signed or sent. Illustration: no hash.</p>
 </div>
 <div data-if="hasNote" style="display: none">
 <p role="status" class="msg" data-cls="noteCls"><span data-t="note"></span></p>
@@ -270,14 +274,14 @@ ${[0, 1, 2, 3].map((i) => `<div class="st" data-cls="t${i}.cls"><span class="tb"
 </div>
 </div>
 <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px">
-<p style="flex: 1 1 280px; font-size: 12px; color: var(--muted)">A replay of recorded preprod runs. Nothing on this page signs or sends a transaction; each hash opens the recorded one.</p>
-<div data-if="canFreeze" style="display: none"><button type="button" class="btn stop" data-on="askFreeze">Freeze all agents</button></div>
+<p style="flex: 1 1 280px; font-size: 12px; color: var(--muted)">Balances move by each recorded transaction's own amounts, network fees included.</p>
+<div data-if="canFreeze" style="display: none"><button type="button" class="btn stop" data-on="askFreeze" data-dis="busy">Freeze all agents</button></div>
 <div data-if="frozen" style="display: none"><button type="button" class="btn" data-on="unfreeze">Unfreeze all agents</button></div>
 </div>
 <div data-if="confirm" style="display: none">
 <div role="group" aria-label="Confirm freeze" style="padding: 16px; border: 1px solid var(--danger); border-radius: 10px; background: var(--danger-soft)">
 <p style="font-size: 14px; font-weight: 650; color: var(--danger)">Freeze all agents?</p>
-<p style="font-size: 14px; margin-top: 4px">It takes two transactions: propose, then apply. On preprod that took ${FREEZE_SECONDS} seconds. Every vault's next spend then fails; money already in an agent's wallet stays spendable.</p>
+<p style="font-size: 14px; margin-top: 4px">It takes two transactions: propose, then apply. On preprod that took ${FREEZE_SECONDS} seconds. Each agent's next spend from its vault then fails. You can still close a vault, and money already in an agent's wallet stays spendable.<span data-if="waiting" style="display: none"> The waiting refill request could no longer be signed.</span></p>
 <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px"><button type="button" class="btn stop" style="background: var(--surface)" data-on="doFreeze">Freeze all agents</button><button type="button" class="btn quiet" data-on="cancelFreeze">Cancel</button></div>
 </div>
 </div>
@@ -355,8 +359,8 @@ function how(): string {
 <span class="chev" aria-hidden="true"></span>
 <div class="col" style="flex: 0 0 auto; min-width: 150px">
 <p class="eyebrow">Money can go to</p>
-<span class="pl">Agent float<small>then sellers, ${AGENT3.pricePerCall} ADA a call</small></span>
-<span class="pl">Protocol treasury<small>${REFILL.fee} ADA fee per refill</small></span>
+<span class="pl">Agent float<small>then sellers, ${PAYMENT.price} ADA a call</small></span>
+<span class="pl">Protocol treasury<small>${f2(REFILL.fee)} ADA fee per refill</small></span>
 <span class="pl">Back to the owner<small>close, no fee</small></span>
 </div>
 </div>
@@ -389,7 +393,7 @@ ${ATTACKS.map((a) => `<span class="tag">${esc(a)}</span>`).join("\n")}
 </section>`;
 }
 
-function live(): string {
+function log(): string {
   const rows = LOG.map((r) => `<li class="lg"><span class="hs">${r.hashes.map(hashLink).join("")}</span><span class="tx">${esc(r.text)}</span></li>`).join("\n");
   return `<section id="live" class="sec">
 <div class="wrap">
@@ -427,7 +431,7 @@ function earns(): string {
 </section>`;
 }
 
-function footer(): string {
+function footer(live: boolean): string {
   return `<footer style="margin-top: auto; padding-top: 48px">
 <div style="background: var(--surface); border-top: 1px solid var(--line)">
 <div class="wrap" style="padding-top: 24px; padding-bottom: 32px; display: flex; flex-direction: column; align-items: center; gap: 16px; text-align: center">
@@ -437,7 +441,7 @@ ${BUILT_WITH.map((b) => `<a class="tag" href="${b.href}" ${ext}>${esc(b.label)}<
 </div>
 <p style="font-size: 12px; color: var(--muted); max-width: 720px">From ContractsLibrary: smart wallet, Settings, allow-list, fee cap and linear vesting.</p>
 <p style="display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 16px; font-size: 14px">
-${DOCS.map((d) => `<a href="${d.href}" ${ext}>${esc(d.label)}</a>`).join("\n")}
+${DOCS.map((d) => `<a href="${d.href}" ${ext}>${esc(d.label)}</a>`).join("\n")}${live ? `\n<a href="/live">Live console</a>` : ""}
 </p>
 <p style="font-size: 12px; color: var(--muted); max-width: 720px">devex-hackathon is a working name. Preprod test network only; test ADA has no value. Not audited. Team: Morgan.</p>
 </div>
@@ -445,7 +449,8 @@ ${DOCS.map((d) => `<a href="${d.href}" ${ext}>${esc(d.label)}</a>`).join("\n")}
 </footer>`;
 }
 
-export function pageHtml(): string {
-  return [header(), hero(), problem(), demo(), agents(), how(), security(), live(), earns(), footer()].join("\n");
+/** `live`: this server also runs the live console, at /live. */
+export function pageHtml(live: boolean): string {
+  return [header(), hero(), problem(), demo(live), agents(), how(), security(), log(), earns(), footer(live)].join("\n");
 }
 
