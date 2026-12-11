@@ -175,15 +175,17 @@ describe("a transaction the agent sent and has not settled", () => {
   const reads = (
     made: { address: string; lovelace: string }[] | null,
     at: Record<string, string[]> = {},
-    opts: { valid?: boolean; consumed?: number[]; now?: number; inputShown?: boolean } = {},
+    opts: { valid?: boolean; spentBy?: Record<number, string>; spender?: { hash: string; inputs: string[] }; now?: number; inputShown?: boolean } = {},
   ): SettleReads => ({
     tx: async (h) =>
-      made
-        ? { valid: opts.valid ?? true, outputs: made.map((o, index) => ({ index, address: o.address, consumed: (opts.consumed ?? []).includes(index) })) }
-        : // The transaction its input came from, which the chain does show.
-          h === "5e".repeat(32) && opts.inputShown !== false
-          ? { valid: true, outputs: [] }
-          : null,
+      opts.spender && h === opts.spender.hash
+        ? { valid: true, inputs: opts.spender.inputs, outputs: [] }
+        : made
+          ? { valid: opts.valid ?? true, inputs: [], outputs: made.map((o, index) => ({ index, address: o.address, spentBy: opts.spentBy?.[index] ?? null })) }
+          : // The transaction its input came from, which the chain does show.
+            h === "5e".repeat(32) && opts.inputShown !== false
+            ? { valid: true, inputs: [], outputs: [] }
+            : null,
     utxosAt: async (address) => at[address] ?? [],
     now: async () => opts.now ?? 0,
   });
@@ -232,8 +234,15 @@ describe("a transaction the agent sent and has not settled", () => {
     expect(await settle(u, reads(outputs, { [float]: [input, change] }), [float])).toBe("lagging");
     // An index behind the transaction lists neither: empty is not landed.
     expect(await settle(u, reads(outputs, { [float]: [] }), [float])).toBe("lagging");
-    // Its change already spent by a later transaction is not looked for.
-    expect(await settle(u, reads(outputs, { [float]: [] }, { consumed: [changeOf(outputs, float)] }), [float])).toBe("landed");
+    // Its change already spent by a later transaction: that transaction's own
+    // output stands in for it only when listed, and only when the chain shows
+    // that transaction spending the change.
+    const i = changeOf(outputs, float);
+    const later = "1a".repeat(32);
+    const spent = { spentBy: { [i]: later }, spender: { hash: later, inputs: [`${built.txHash}#${i}`] } };
+    expect(await settle(u, reads(outputs, { [float]: [`${later}#0`] }, spent), [float])).toBe("landed");
+    expect(await settle(u, reads(outputs, { [float]: [] }, spent), [float])).toBe("lagging");
+    expect(await settle(u, reads(outputs, { [float]: [`${later}#0`] }, { ...spent, spender: { hash: later, inputs: [] } }), [float])).toBe("lagging");
   });
 
   it("stays unsettled when the chain lists other outputs than the ones it was signed with", async () => {
@@ -360,6 +369,11 @@ describe("the chain reads that settle a transaction", () => {
     const reads = provider({
       [`txs/${hash}`]: async () => ({ hash, valid_contract: false }),
       [`txs/${hash}/utxos`]: async () => ({
+        inputs: [
+          { tx_hash: "5e".repeat(32), output_index: 0, collateral: false, reference: false },
+          { tx_hash: "5f".repeat(32), output_index: 1, collateral: true, reference: false },
+          { tx_hash: "60".repeat(32), output_index: 2, collateral: false, reference: true },
+        ],
         outputs: [
           { address: "addr_test1a", output_index: 0, collateral: false, consumed_by_tx: null },
           { address: "addr_test1b", output_index: 1, collateral: false, consumed_by_tx: "cd".repeat(32) },
@@ -369,9 +383,10 @@ describe("the chain reads that settle a transaction", () => {
     });
     expect(await reads.tx(hash)).toEqual({
       valid: false,
+      inputs: [`${"5e".repeat(32)}#0`],
       outputs: [
-        { index: 0, address: "addr_test1a", consumed: false },
-        { index: 1, address: "addr_test1b", consumed: true },
+        { index: 0, address: "addr_test1a", spentBy: null },
+        { index: 1, address: "addr_test1b", spentBy: "cd".repeat(32) },
       ],
     });
   });
@@ -380,15 +395,15 @@ describe("the chain reads that settle a transaction", () => {
   it("reads Yaci Store's invalid flag and output indexes", async () => {
     const reads = provider({
       [`txs/${hash}`]: async () => ({ hash, invalid: true }),
-      [`txs/${hash}/utxos`]: async () => ({ hash, outputs: [{ tx_hash: hash, output_index: 1, address: "addr_test1a", amount: [] }] }),
+      [`txs/${hash}/utxos`]: async () => ({ hash, inputs: [], outputs: [{ tx_hash: hash, output_index: 1, address: "addr_test1a", amount: [] }] }),
     });
-    expect(await reads.tx(hash)).toEqual({ valid: false, outputs: [{ index: 1, address: "addr_test1a", consumed: false }] });
+    expect(await reads.tx(hash)).toEqual({ valid: false, inputs: [], outputs: [{ index: 1, address: "addr_test1a", spentBy: null }] });
   });
 
   it("refuses an output listed without an address rather than reading it as one", async () => {
     const reads = provider({
       [`txs/${hash}`]: async () => ({ hash, valid_contract: true }),
-      [`txs/${hash}/utxos`]: async () => ({ outputs: [{ output_index: 0, collateral: false }] }),
+      [`txs/${hash}/utxos`]: async () => ({ inputs: [], outputs: [{ output_index: 0, collateral: false }] }),
     });
     await expect(reads.tx(hash)).rejects.toThrow("the transaction's outputs had no address");
   });
@@ -396,16 +411,20 @@ describe("the chain reads that settle a transaction", () => {
   // Public preprod Koios, which the agent and the signer may be pointed at.
   it("reads a transaction through Koios: shown, or an empty list when it is not", async () => {
     const asked: unknown[] = [];
-    const koios = (answer: unknown[]) =>
+    const koios = (answer: unknown[], fromCbor?: boolean) =>
       chainReads({
         _axiosInstance: { defaults: { baseURL: "https://preprod.koios.rest/api/v1/" } },
         post: async (url: string, body: unknown) => (asked.push([url, body]), answer),
+        // Mesh's own lookup, which reads validity from the transaction's CBOR when the row has none.
+        fetchTxInfo: async () => (fromCbor === undefined ? {} : { validContract: fromCbor }),
       } as never);
+    const row = { tx_hash: hash, inputs: [{ tx_hash: "5e".repeat(32), tx_index: 0 }], outputs: [{ tx_index: 0, payment_addr: { bech32: "addr_test1a" } }] };
     expect(await koios([]).tx(hash)).toBeNull();
-    expect(
-      await koios([{ tx_hash: hash, valid_contract: true, outputs: [{ tx_index: 0, payment_addr: { bech32: "addr_test1a" }, is_spent: false }] }]).tx(hash),
-    ).toEqual({ valid: true, outputs: [{ index: 0, address: "addr_test1a", consumed: false }] });
+    const shown = { valid: true, inputs: [`${"5e".repeat(32)}#0`], outputs: [{ index: 0, address: "addr_test1a", spentBy: null }] };
+    expect(await koios([{ ...row, valid_contract: true }]).tx(hash)).toEqual(shown);
     expect(asked[0]).toMatchObject(["tx_info", { _tx_hashes: [hash] }]);
+    expect(await koios([row], true).tx(hash)).toEqual(shown);
+    await expect(koios([row]).tx(hash)).rejects.toThrow("the transaction lookup did not say whether its scripts passed");
   });
 
   it("names in fixed words an answer that does not say whether its scripts passed", async () => {

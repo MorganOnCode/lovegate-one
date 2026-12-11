@@ -152,7 +152,7 @@ export function unsettledOf(cbor: string, intent: Intent): Unsettled {
 /** The chain reads settling needs; each throws when the chain cannot be read. */
 export type SettleReads = {
   /** The transaction as the chain shows it, or null when it does not show it. */
-  tx(txHash: string): Promise<{ valid: boolean; outputs: { index: number; address: string; consumed: boolean }[] } | null>;
+  tx(txHash: string): Promise<{ valid: boolean; inputs: string[]; outputs: { index: number; address: string; spentBy: string | null }[] } | null>;
   /** The outputs an address holds now, as hash#index; a failed read throws, never answers empty. */
   utxosAt(address: string): Promise<string[]>;
   /** The chain's time at its latest block, in ms. */
@@ -164,8 +164,9 @@ export type SettleReads = {
  * - landed: the chain shows it with its scripts passed and exactly the
  *   outputs it was signed with, and at each `watched` address (the float and
  *   the vault) the index lists none of the outputs it spent and every output
- *   the signed transaction made there, unless the chain says a later
- *   transaction already spent that output; balances read now count it;
+ *   the signed transaction made there, or for one the chain says a later
+ *   transaction spent, an output of that later transaction, which the chain
+ *   shows spending it; balances read now count it;
  * - lagging: it landed, but an address index is behind it;
  * - failed: the chain shows it with its scripts failed: only its collateral moved;
  * - lapsed: the chain's own time is a margin past its end of validity and it
@@ -194,7 +195,12 @@ export async function settle(u: Unsettled, chain: SettleReads, watched: string[]
   for (const address of watched) {
     const held = await chain.utxosAt(address);
     if (u.inputs.some((i) => held.includes(i))) return "lagging";
-    if (listed.some((o, index) => o.address === address && !o.shown!.consumed && !held.includes(`${u.txHash}#${index}`))) return "lagging";
+    for (const [index, o] of listed.entries()) {
+      if (o.address !== address || held.includes(`${u.txHash}#${index}`)) continue;
+      const spender = o.shown!.spentBy;
+      if (spender === null || !held.some((h) => h.startsWith(`${spender}#`))) return "lagging";
+      if (!(await chain.tx(spender))?.inputs.includes(`${u.txHash}#${index}`)) return "lagging";
+    }
   }
   return "landed";
 }
@@ -230,8 +236,13 @@ export function quietFailure(err: unknown): string {
   return typeof e?.code === "string" && FAILURE_CODES.has(e.code) ? `${name} ${e.code}` : name;
 }
 
-type Row = { address?: unknown; output_index?: unknown; outputIndex?: unknown; collateral?: unknown; consumed_by_tx?: unknown };
-type KoiosTx = { tx_hash?: unknown; valid_contract?: unknown; outputs?: { payment_addr?: { bech32?: unknown }; tx_index?: unknown; is_spent?: unknown }[] };
+type Row = { address?: unknown; tx_hash?: unknown; output_index?: unknown; outputIndex?: unknown; collateral?: unknown; reference?: unknown; consumed_by_tx?: unknown };
+type KoiosTx = {
+  tx_hash?: unknown;
+  valid_contract?: unknown;
+  inputs?: { tx_hash?: unknown; tx_index?: unknown }[];
+  outputs?: { payment_addr?: { bech32?: unknown }; tx_index?: unknown }[];
+};
 
 /** Whether `provider` is Mesh's Koios provider, which reads by POST (as readAddressUTxOs tells them apart). */
 function isKoios(provider: IFetcher): boolean {
@@ -254,7 +265,7 @@ export function chainReads(provider: IFetcher): SettleReads {
       if (koios) {
         const answer: KoiosTx[] = await (provider as unknown as { post(url: string, body: unknown): Promise<KoiosTx[]> }).post("tx_info", {
           _tx_hashes: [txHash],
-          _inputs: false,
+          _inputs: true,
           _metadata: false,
           _assets: false,
           _withdrawals: false,
@@ -266,9 +277,16 @@ export function chainReads(provider: IFetcher): SettleReads {
         if (answer.length === 0) return null;
         const tx = answer[0]!;
         if (tx.tx_hash !== txHash) throw new UnusableAnswer("the transaction lookup answered for another transaction");
-        if (typeof tx.valid_contract !== "boolean") throw new UnusableAnswer("the transaction lookup did not say whether its scripts passed");
-        if (!Array.isArray(tx.outputs)) throw new UnusableAnswer("the transaction's outputs were not listed");
-        return { valid: tx.valid_contract, outputs: tx.outputs.map((o) => outputOf(o.tx_index, o.payment_addr?.bech32, o.is_spent === true)) };
+        // A row without valid_contract: Mesh's own lookup reads it from the
+        // transaction's CBOR in the same block, or leaves it unknown.
+        const valid =
+          typeof tx.valid_contract === "boolean"
+            ? tx.valid_contract
+            : (await (provider as unknown as { fetchTxInfo(h: string): Promise<{ validContract?: unknown }> }).fetchTxInfo(txHash)).validContract;
+        if (typeof valid !== "boolean") throw new UnusableAnswer("the transaction lookup did not say whether its scripts passed");
+        if (!Array.isArray(tx.outputs) || !Array.isArray(tx.inputs)) throw new UnusableAnswer("the transaction's outputs were not listed");
+        // Koios names no spender of an output: each is looked for where it was made.
+        return { valid, inputs: tx.inputs.map((i) => `${String(i.tx_hash)}#${String(i.tx_index)}`), outputs: tx.outputs.map((o) => outputOf(o.tx_index, o.payment_addr?.bech32, null)) };
       }
       let tx: { hash?: unknown; valid_contract?: unknown; invalid?: unknown };
       try {
@@ -280,9 +298,15 @@ export function chainReads(provider: IFetcher): SettleReads {
       if (tx?.hash !== txHash) throw new UnusableAnswer("the transaction lookup answered for another transaction");
       const valid = typeof tx.valid_contract === "boolean" ? tx.valid_contract : typeof tx.invalid === "boolean" ? !tx.invalid : null;
       if (valid === null) throw new UnusableAnswer("the transaction lookup did not say whether its scripts passed");
-      const utxos: { outputs?: Row[] } = await provider.get(`txs/${txHash}/utxos`);
-      if (!Array.isArray(utxos?.outputs)) throw new UnusableAnswer("the transaction's outputs were not listed");
-      return { valid, outputs: utxos.outputs.filter((o) => o.collateral !== true).map((o) => outputOf(o.output_index ?? o.outputIndex, o.address, typeof o.consumed_by_tx === "string")) };
+      const utxos: { inputs?: Row[]; outputs?: Row[] } = await provider.get(`txs/${txHash}/utxos`);
+      if (!Array.isArray(utxos?.outputs) || !Array.isArray(utxos.inputs)) throw new UnusableAnswer("the transaction's outputs were not listed");
+      return {
+        valid,
+        inputs: utxos.inputs.filter((i) => i.collateral !== true && i.reference !== true).map((i) => `${String(i.tx_hash)}#${String(i.output_index ?? i.outputIndex)}`),
+        outputs: utxos.outputs
+          .filter((o) => o.collateral !== true)
+          .map((o) => outputOf(o.output_index ?? o.outputIndex, o.address, typeof o.consumed_by_tx === "string" ? o.consumed_by_tx : null)),
+      };
     },
     async utxosAt(address) {
       return (await readAddressUTxOs(provider, address)).map((u) => `${u.input.txHash}#${u.input.outputIndex}`);
@@ -292,10 +316,10 @@ export function chainReads(provider: IFetcher): SettleReads {
 }
 
 /** One listed output, refused when its index or address is missing rather than read as some other value. */
-function outputOf(index: unknown, address: unknown, consumed: boolean): { index: number; address: string; consumed: boolean } {
+function outputOf(index: unknown, address: unknown, spentBy: string | null): { index: number; address: string; spentBy: string | null } {
   if (!Number.isInteger(index)) throw new UnusableAnswer("the transaction's outputs had no index");
   if (typeof address !== "string" || address === "") throw new UnusableAnswer("the transaction's outputs had no address");
-  return { index: index as number, address, consumed };
+  return { index: index as number, address, spentBy };
 }
 
 export function readJournal(file: string): Unsettled | null {
