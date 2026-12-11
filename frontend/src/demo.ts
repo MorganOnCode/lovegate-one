@@ -89,8 +89,8 @@ const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySe
 
 // ---------------------------------------------------------------- state
 
-/** `asked` is when the read began, `at` when it answered. */
-type ChainVault = { open: boolean; balance: number; used: number; at: number; asked: number };
+/** `asked` orders when the read began (see tick), `at` is when it answered, `key` the vault it read. */
+type ChainVault = { open: boolean; balance: number; used: number; at: number; asked: number; key: string };
 type Job = {
   id?: string;
   action?: string;
@@ -109,7 +109,7 @@ const S = {
   pending: [] as { file: string; request: PendingCosign }[],
   frozen: null as boolean | null,
   vaults: new Map<string, ChainVault>(),
-  wallet: null as { ada: number; at: number; asked: number } | null,
+  wallet: null as { ada: number; at: number; asked: number; name: string; key: string } | null,
   feeFloor: null as number | null,
   feeRate: null as number | null,
   history: null as VaultHistory | null,
@@ -382,7 +382,7 @@ async function readSigner(d: DeploymentRecord): Promise<void> {
     S.signerRunning = typeof info?.running === "string" ? info.running : null;
     // Idle is not the result: what that job changed is read before any control opens.
     if (wasRunning && S.signerRunning !== wasRunning && !S.job) {
-      S.remoteSince = Date.now();
+      S.remoteSince = tick();
       void afterRemoteJob();
     }
   }
@@ -568,7 +568,7 @@ function settled(kind: string, path: string | undefined): void {
   }
   if (kind === "freeze" || kind === "unfreeze") {
     S.frozen = kind === "freeze";
-    S.fleetSettledAt = Date.now();
+    S.fleetSettledAt = tick();
   }
 }
 
@@ -754,13 +754,38 @@ function smooth(key: string, target: number): number {
 
 // ---------------------------------------------------------------- reading
 
+// Read starts and job ends are ordered by this count, never by the clock: two
+// can share a millisecond, and an older answer must never pass for a newer one.
+let seq = 0;
+const tick = () => ++seq;
+
+/** What makes a vault reading belong to a record: the vault exactly as that record has it. */
+function vaultKey(v: VaultDeployment): string {
+  return JSON.stringify(v, (_, x) => (typeof x === "bigint" ? x.toString() : x));
+}
+
 async function readDeployment(): Promise<void> {
-  const asked = Date.now();
+  const asked = tick();
   const res = await fetch("/api/deployment");
   if (!res.ok) throw new Error(`No deployment for ${network} on this server.`);
   const d = parseDeployment(await res.text());
   // A slower, older read never replaces a newer record.
   if (asked < S.deploymentAt) return;
+  // Readings of another fleet or another vault rule are not this record's.
+  if (S.d && fleetIdentity(S.d) !== fleetIdentity(d)) {
+    S.frozen = null;
+    S.fleetAt = 0;
+    S.vaults.clear();
+    S.wallet = null;
+  }
+  for (const [name, r] of S.vaults) {
+    const v = d.vaults.find((x) => x.name === name);
+    if (!v || vaultKey(v) !== r.key) S.vaults.delete(name);
+  }
+  if (S.wallet) {
+    const wv = d.vaults.find((x) => x.name === S.wallet!.name);
+    if (!wv || vaultKey(wv) !== S.wallet.key) S.wallet = null;
+  }
   S.d = d;
   S.deploymentAt = asked;
   if (S.limitsStale && S.d?.txs.some((t) => t.txHash === S.limitsStale!.hash)) S.limitsStale = null;
@@ -790,7 +815,7 @@ async function readLive(fresh = false): Promise<void> {
   }
 }
 async function readLiveOnce(): Promise<void> {
-  const asked = Date.now();
+  const asked = tick();
   const [live, pending] = await Promise.all([
     fetch("/api/live-agent/status").then((r) => (r.ok ? (r.json() as Promise<LiveStatus>) : null)).catch(() => null),
     fetch("/api/pending").then((r) => (r.ok ? (r.json() as Promise<{ file: string; request?: PendingCosign }[]>) : null)).catch(() => null),
@@ -804,7 +829,9 @@ async function readLiveOnce(): Promise<void> {
   let files: Set<string> | null = null;
   try {
     if (Array.isArray(pending)) {
-      files = new Set(pending.map((item) => String(item.file)));
+      // Every row must name a request file as the server does; otherwise the whole answer is unusable.
+      if (!pending.every((item) => typeof item?.file === "string" && /^[0-9a-f]{64}$/.test(item.file))) throw new Error("malformed queue");
+      files = new Set(pending.map((item) => item.file));
       rows = pending.flatMap((item) => {
         // The same per-row check the CLI applies; a malformed row is not offered for signing.
         const row = item.request === undefined ? undefined : queueRow(item.file, JSON.stringify(item.request));
@@ -828,7 +855,7 @@ async function readLiveOnce(): Promise<void> {
 
 async function readFleet(d: DeploymentRecord): Promise<void> {
   try {
-    const asked = Date.now();
+    const asked = tick();
     const fleet = await new Fleet(input, fleetOf(d)).read();
     // Only for the record shown, and never over a newer reading.
     if (!S.d || fleetIdentity(S.d) !== fleetIdentity(d) || asked < S.fleetAt) return;
@@ -842,16 +869,21 @@ async function readFleet(d: DeploymentRecord): Promise<void> {
 async function readVault(d: DeploymentRecord, v: VaultDeployment): Promise<void> {
   try {
     const vault = new Vault(input, v, contextOf(d));
-    const asked = Date.now();
+    const asked = tick();
     const state = await vault.read();
     const now = Date.now();
     // Only for the vault as the shown record has it, and never over a newer reading.
-    const current = () => JSON.stringify(S.d?.vaults.find((x) => x.name === v.name)) === JSON.stringify(v);
+    const key = vaultKey(v);
+    const current = () => {
+      const shown = S.d?.vaults.find((x) => x.name === v.name);
+      return shown !== undefined && vaultKey(shown) === key;
+    };
     if (!current() || asked < (S.vaults.get(v.name)?.asked ?? 0)) return;
-    S.vaults.set(v.name, state ? { open: true, balance: toAda(state.balance), used: toAda(v.maxSpend - budgetLeft(v, state.state, now)), at: now, asked } : { open: false, balance: 0, used: 0, at: now, asked });
+    S.vaults.set(v.name, state ? { open: true, balance: toAda(state.balance), used: toAda(v.maxSpend - budgetLeft(v, state.state, now)), at: now, asked, key } : { open: false, balance: 0, used: 0, at: now, asked, key });
     if (state && v.name === S.hero?.name) {
       const ada = toAda((await floatHoldings(vault)).lovelace);
-      if (current() && asked >= (S.wallet?.asked ?? 0)) S.wallet = { ada, at: Date.now(), asked };
+      // The hero and the record can change while the float is read.
+      if (v.name === S.hero?.name && current() && asked >= (S.wallet?.asked ?? 0)) S.wallet = { ada, at: Date.now(), asked, name: v.name, key };
     }
   } catch {
     // One unreadable vault keeps its last reading.
@@ -1189,7 +1221,8 @@ function heroFigures(d: DeploymentRecord): { vault: number | null; wallet: numbe
   const useChain = cNow && (!fNow || cNow.at > fNow.at);
   const left = useChain ? max - cNow.used : fNow ? fNow.budgetLeft : null;
   const vaultAda = useChain ? cNow.balance : f && (!chain || f.at > chain.at) ? f.vault : (chain?.balance ?? f?.vault ?? null);
-  const wallet = S.wallet && (!f || S.wallet.at > f.at) ? S.wallet.ada : f ? f.wallet : null;
+  const w = S.wallet?.name === v.name ? S.wallet : null;
+  const wallet = w && (!f || w.at > f.at) ? w.ada : f ? f.wallet : null;
   if (stale) return { vault: vaultAda, wallet, left: null, used: null };
   return { vault: vaultAda, wallet, left, used: left === null ? null : max - left };
 }
