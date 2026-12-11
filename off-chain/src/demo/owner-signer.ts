@@ -153,7 +153,7 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
       const byRequest = /^\/owner\/requests\/([0-9a-f]{16})$/.exec(path);
       if (req.method === "GET" && byRequest) {
         const job = [...jobs.values()].find((j) => j.request === byRequest[1]);
-        return job ? json(200, job) : json(404, { error: "no job was started for this request" });
+        return job ? json(200, job) : json(404, { error: "no retained record of this request" });
       }
       if (req.method === "POST" && !opts.origins.includes(String(req.headers.origin ?? ""))) {
         return json(403, { error: "owner actions are accepted only from the console's own page" });

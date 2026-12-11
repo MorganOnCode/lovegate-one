@@ -160,9 +160,37 @@ async function readOwnerSigner(d: DeploymentRecord): Promise<void> {
   }
 }
 
+/**
+ * An owner action whose outcome this page could not read: its answer was
+ * lost, or its status stopped answering. Until it is resolved every owner
+ * control stays disabled, across refreshes, so no second signature is
+ * invited while the first may have gone through; the page's readings go on.
+ */
+let unresolved: string | null = null;
+
 /** Where an owner action goes: the server, nowhere (hosted but not ready), or the browser wallet. */
 function ownerRoute(): "server" | "off" | "wallet" {
-  return hosted ? (ownerSigner ? "server" : "off") : "wallet";
+  return hosted ? (ownerSigner && !unresolved ? "server" : "off") : "wallet";
+}
+
+/** Why owner actions are off, for a control pressed or drawn while they are. */
+function ownerOffReason(): string {
+  return unresolved
+    ? `Owner actions stay off: the outcome of ${unresolved} is not known yet. Check its status in the line above.`
+    : signerMismatch;
+}
+
+/** Owner controls are drawn disabled while owner actions are off. */
+function ownerControl<T extends HTMLElement>(control: T): T {
+  control.setAttribute("data-owner-action", "");
+  if (ownerRoute() === "off") control.setAttribute("disabled", "");
+  return control;
+}
+
+/** Record an owner action of unknown outcome and disable the owner controls already drawn. */
+function markUnresolved(what: string): void {
+  unresolved = what;
+  for (const control of document.querySelectorAll("[data-owner-action]")) control.setAttribute("disabled", "");
 }
 
 type OwnerJob = { id?: string; action?: string; state?: string; log?: string[]; error?: string };
@@ -179,12 +207,14 @@ async function followJob(job: OwnerJob): Promise<void> {
         if (!res.ok) throw new Error(`status ${res.status}`);
         job = await res.json();
       } catch (err) {
+        markUnresolved(`"${job.action}" (job ${job.id})`);
         const again = h("button", { type: "button" }, "Check its status again");
         again.addEventListener("click", () => void followJob(job));
         status.replaceChildren(`The status of "${job.action}" (job ${job.id}) could not be read (${(err as Error).message}); it may still finish. Do not start it again. `, again);
         return;
       }
     }
+    unresolved = null;
     const lines = (job.log ?? []).slice(-3).join("; ");
     say(job.state === "done" ? `Done: ${job.action}. ${lines}` : `Stopped: ${job.action}. ${lines}`);
   } finally {
@@ -200,15 +230,25 @@ async function followJob(job: OwnerJob): Promise<void> {
  * restart, so the outcome stays unknown and the control stays disabled until
  * the operator has read the chain. It never sends the action again.
  */
-async function recoverRequest(requestId: string): Promise<void> {
+async function recoverRequest(requestId: string, action: string): Promise<void> {
+  markUnresolved(`the "${action}" press`);
   const again = h("button", { type: "button" }, "Check again");
-  again.addEventListener("click", () => void recoverRequest(requestId));
+  again.addEventListener("click", () => void recoverRequest(requestId, action));
   try {
     const res = await fetch(`/api/owner/requests/${requestId}`);
     if (res.status === 404) {
+      // Only the operator, having read the chain, can say the press did not land.
+      const checked = h("button", { type: "button" }, "I checked the chain: turn owner actions back on");
+      checked.addEventListener("click", () => {
+        unresolved = null;
+        say("Owner actions are back on.");
+        void render().catch((err) => say(`Refresh failed: ${(err as Error).message}`));
+      });
       status.replaceChildren(
-        "The server has no record of that press (it may have restarted), so whether it ran is unknown. Refresh and check the fleet, the queue and the vault on chain before pressing again. ",
+        `The server keeps no record of the "${action}" press (it may have restarted), so whether it ran is unknown. Check the fleet, the queue and the vault on chain before pressing again. `,
         again,
+        " ",
+        checked,
       );
       return;
     }
@@ -237,14 +277,14 @@ async function runOwner(path: string, body: unknown, release: () => void): Promi
     job = await res.json();
   } catch {
     // No answer, or not the signer's: it may or may not have started.
-    return recoverRequest(requestId);
+    return recoverRequest(requestId, path.split("/")[1]!);
   }
   if (res.status >= 400 && res.status < 500 && job.error) {
     say(`Not started: ${job.error}`);
     release();
     return;
   }
-  if (!res.ok || !job.id) return recoverRequest(requestId);
+  if (!res.ok || !job.id) return recoverRequest(requestId, path.split("/")[1]!);
   await followJob(job);
 }
 
@@ -347,11 +387,11 @@ function limitsForm(v: VaultDeployment): HTMLElement {
     h("h4", {}, "Change limits"),
     field("Budget per period", "budget", v.maxSpend),
     field("Co-sign above", "cosign", v.cosignAbove),
-    h("button", { type: "submit" }, "Sign the change on the server"),
+    ownerControl(h("button", { type: "submit" }, "Sign the change on the server")),
   ) as HTMLFormElement;
   form.addEventListener("submit", (e) => {
     e.preventDefault();
-    if (ownerRoute() !== "server") return void say(signerMismatch);
+    if (ownerRoute() !== "server") return void say(ownerOffReason());
     const data = new FormData(form);
     const button = form.querySelector("button")!;
     button.setAttribute("disabled", "");
@@ -487,10 +527,10 @@ async function feesPanel(d: DeploymentRecord, historyByVault: Map<string, VaultH
 async function fleetPanel(d: DeploymentRecord): Promise<HTMLElement> {
   const fleet = new Fleet({ ...input, wallet: wallet?.api }, fleetOf(d));
   const f = await fleet.read();
-  const button = h("button", { type: "button", class: f.frozen ? "" : "danger" }, f.frozen ? "Unfreeze the fleet" : "Freeze every agent");
+  const button = ownerControl(h("button", { type: "button", class: f.frozen ? "" : "danger" }, f.frozen ? "Unfreeze the fleet" : "Freeze every agent"));
   button.addEventListener("click", async () => {
     const route = ownerRoute();
-    if (route === "off") return say(signerMismatch);
+    if (route === "off") return say(ownerOffReason());
     if (route === "server") {
       button.setAttribute("disabled", "");
       return runOwner(f.frozen ? "/unfreeze" : "/freeze", undefined, () => button.removeAttribute("disabled"));
@@ -560,9 +600,10 @@ function pendingRow(d: DeploymentRecord, file: string, p: PendingCosign, now: nu
   const expired = now >= p.validUntil;
   const button = h("button", { type: "button" }, expired ? "Expired" : "Check, co-sign and submit");
   if (expired || !v) button.setAttribute("disabled", "");
+  ownerControl(button);
   button.addEventListener("click", async () => {
     const route = ownerRoute();
-    if (route === "off") return say(signerMismatch);
+    if (route === "off") return say(ownerOffReason());
     if (route === "wallet" && !wallet) return say("Connect the owner's wallet first.");
     if (!v) return;
     try {
