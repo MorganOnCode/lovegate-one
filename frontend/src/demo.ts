@@ -1094,7 +1094,8 @@ function draw(): void {
       const b = h("button", { class: "btn", type: "button", id: "btn-fund" }, "Add 50 test ADA") as HTMLButtonElement;
       b.disabled = fundOff;
       if (fundWhy) b.title = fundWhy;
-      const why = p && !off ? h("p", { class: "muted", style: "font-size:var(--t-xs);width:100%" }, "Paused while a request waits: adding funds now would void it.") : "";
+      const note = (text: string) => h("p", { class: "muted", style: "font-size:var(--t-xs);width:100%" }, text);
+      const why = p && !off ? note("Paused while a request waits: adding funds now would void it.") : !off && ownerHeld() ? note(ownerHeld()) : "";
       return [b, why, receiptEl("s1")];
     });
   }
@@ -1485,6 +1486,8 @@ function drawLimitsForm(v: VaultDeployment, off: string, waiting: boolean): void
       {},
       staleLimits()
         ? "Your last change is on chain, but this server has not recorded it yet. Another change waits until it has."
+        : ownerHeld()
+          ? ownerHeld()
         : `Budget ${fmtShort(toAda(v.maxSpend))} ADA a ${per(v.interval)}, approval above ${fmtShort(toAda(v.cosignAbove))} ADA. A change is signed on the server and starts a fresh budget count.`,
     ),
     ...(waiting ? [h("p", {}, "Answer the waiting refill request first: a change now would void it.")] : []),
