@@ -40,6 +40,7 @@ import {
   waitForRefill,
 } from "agentic-defi-off-chain";
 
+import { ownerActions } from "./owner-actions";
 import { connectWallet, type ConnectedWallet, installedWallets, settleWalletCosign, signAndSubmitPartial } from "./wallet";
 
 // The treasury console: what each agent may still spend and what it could lose,
@@ -147,7 +148,6 @@ declare const __OWNER_RELAY__: boolean;
 const hosted = __OWNER_RELAY__;
 let ownerSigner: { connection: string; fleet: string } | null = null;
 let signerMismatch = "";
-let ownerJobRunning = false;
 
 async function readOwnerSigner(d: DeploymentRecord): Promise<void> {
   if (!hosted) return;
@@ -171,33 +171,6 @@ async function readOwnerSigner(d: DeploymentRecord): Promise<void> {
 }
 
 /**
- * An owner action whose outcome this page could not read: its answer was
- * lost, or its status stopped answering. Until it is resolved every owner
- * control stays disabled, across refreshes, so no second signature is
- * invited while the first may have gone through; the page's readings go on.
- */
-let unresolved: string | null = null;
-
-/** Where an owner action goes: the server, nowhere (hosted but not ready), or the browser wallet. */
-function ownerRoute(): "server" | "off" | "wallet" {
-  return hosted ? (ownerSigner && !unresolved ? "server" : "off") : "wallet";
-}
-
-/** Why owner actions are off, for a control pressed or drawn while they are. */
-function ownerOffReason(): string {
-  return unresolved
-    ? `Owner actions stay off: the outcome of ${unresolved} is not known yet. Check its status in the line above.`
-    : signerMismatch;
-}
-
-/** Owner controls are drawn disabled while owner actions are off. */
-function ownerControl<T extends HTMLElement>(control: T): T {
-  control.setAttribute("data-owner-action", "");
-  if (ownerRoute() === "off") control.setAttribute("disabled", "");
-  return control;
-}
-
-/**
  * The recovery line for an action of unknown outcome, kept apart from the
  * status line: a refresh error or a drip message there must not remove the
  * only controls that can end the lock.
@@ -206,10 +179,11 @@ const recovery = h("p", { class: "status recovery", role: "alert" });
 
 /**
  * Show what is known of the unresolved action, a read-only check, and, when
- * the signer keeps no record (`missing`), the operator's confirmation that
- * the chain was checked; only that confirmation ends the lock without a status.
+ * the outcome cannot be learned from the signer (`ack`), the operator's
+ * confirmation that the chain was checked; only that confirmation ends the
+ * lock without a known outcome.
  */
-function showRecovery(text: string, retry: () => void, missing: boolean): void {
+function showRecovery(text: string, retry: () => void, ack: boolean): void {
   const again = h("button", { type: "button" }, "Check again");
   // One recovery choice at a time: while a check runs, neither button is
   // shown, so an acknowledgment cannot be overtaken by that check's answer
@@ -219,10 +193,10 @@ function showRecovery(text: string, retry: () => void, missing: boolean): void {
     retry();
   });
   const parts: (Node | string)[] = [`${text} `, again];
-  if (missing) {
+  if (ack) {
     const checked = h("button", { type: "button" }, "I checked the chain: turn owner actions back on");
     checked.addEventListener("click", () => {
-      clearRecovery();
+      owner.acknowledge();
       say("Owner actions are back on.");
       void render().catch((err) => say(`Refresh failed: ${(err as Error).message}`));
     });
@@ -233,114 +207,39 @@ function showRecovery(text: string, retry: () => void, missing: boolean): void {
   say("");
 }
 
-function clearRecovery(): void {
-  unresolved = null;
-  recovery.replaceChildren();
+const owner = ownerActions({
+  fetch: (input, init) => fetch(input, init),
+  storage: () => localStorage,
+  signerReady: () => ownerSigner !== null,
+  offReason: () => ownerOffReason(),
+  ui: {
+    say,
+    recovery: showRecovery,
+    resolved: () => recovery.replaceChildren(),
+    lock: () => {
+      for (const control of document.querySelectorAll("[data-owner-action]")) control.setAttribute("disabled", "");
+    },
+    refresh: () => render().catch((err) => void say(`Refresh failed: ${(err as Error).message}`)),
+  },
+});
+
+/** Where an owner action goes: the server, nowhere (hosted but not ready), or the browser wallet. */
+function ownerRoute(): "server" | "off" | "wallet" {
+  return hosted ? (owner.ready() ? "server" : "off") : "wallet";
 }
 
-/** Record an owner action of unknown outcome and disable the owner controls already drawn. */
-function markUnresolved(what: string): void {
-  unresolved = what;
-  for (const control of document.querySelectorAll("[data-owner-action]")) control.setAttribute("disabled", "");
+/** Why owner actions are off, for a control pressed or drawn while they are. */
+function ownerOffReason(): string {
+  return owner.unresolved
+    ? `Owner actions stay off: the outcome of ${owner.unresolved} is not known yet. Check its status in the line above.`
+    : signerMismatch;
 }
 
-type OwnerJob = { id?: string; action?: string; state?: string; log?: string[]; error?: string };
-
-/** Poll a started job until it ends; an unreadable status leaves it to be checked again, never resent. */
-async function followJob(job: OwnerJob): Promise<void> {
-  ownerJobRunning = true;
-  try {
-    while (job.state === "running") {
-      // A re-check of an unresolved action says so on the recovery line instead.
-      if (!unresolved) say(`Server signing: ${job.action}… ${job.log?.at(-1) ?? ""}`);
-      await new Promise((r) => setTimeout(r, 3000));
-      const known = job;
-      try {
-        const res = await fetch(`/api/owner/jobs/${job.id}`);
-        if (res.status === 404) {
-          markUnresolved(`"${job.action}" (job ${job.id})`);
-          showRecovery(
-            `The server keeps no record of "${job.action}" (job ${job.id}); it may have restarted, so whether it ran is unknown. Check the fleet, the queue and the vault on chain before pressing again.`,
-            () => void followJob(known),
-            true,
-          );
-          return;
-        }
-        if (!res.ok) throw new Error(`status ${res.status}`);
-        job = await res.json();
-      } catch (err) {
-        markUnresolved(`"${job.action}" (job ${job.id})`);
-        showRecovery(
-          `The status of "${job.action}" (job ${job.id}) could not be read (${(err as Error).message}); it may still finish. Do not start it again.`,
-          () => void followJob(known),
-          false,
-        );
-        return;
-      }
-    }
-    clearRecovery();
-    const lines = (job.log ?? []).slice(-3).join("; ");
-    say(job.state === "done" ? `Done: ${job.action}. ${lines}` : `Stopped: ${job.action}. ${lines}`);
-  } finally {
-    ownerJobRunning = false;
-  }
-  await render().catch((err) => say(`Refresh failed: ${(err as Error).message}`));
-}
-
-/**
- * After a POST whose answer was lost or unclear, find what the server did
- * with it by the page's own request id and follow the job it started. A miss
- * proves nothing: the signer keeps only its latest jobs and forgets them on a
- * restart, so the outcome stays unknown and the control stays disabled until
- * the operator has read the chain. It never sends the action again.
- */
-async function recoverRequest(requestId: string, action: string): Promise<void> {
-  markUnresolved(`the "${action}" press`);
-  const retry = () => void recoverRequest(requestId, action);
-  try {
-    const res = await fetch(`/api/owner/requests/${requestId}`);
-    if (res.status === 404) {
-      showRecovery(
-        `The server keeps no record of the "${action}" press (it may have restarted), so whether it ran is unknown. Check the fleet, the queue and the vault on chain before pressing again.`,
-        retry,
-        true,
-      );
-      return;
-    }
-    if (!res.ok) throw new Error(`status ${res.status}`);
-    return await followJob(await res.json());
-  } catch (err) {
-    showRecovery(`No answer from the server (${(err as Error).message}); the action may have started. Do not press it again.`, retry, false);
-  }
-}
-
-/**
- * Start one owner action on the server and follow it. `release` gives the
- * pressed control back only when the signer refused the request before
- * running anything (a 4xx answer with its reason).
- */
-async function runOwner(path: string, body: unknown, release: () => void): Promise<void> {
-  const requestId = [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("");
-  let res: Response;
-  let job: OwnerJob;
-  try {
-    res = await fetch(`/api/owner${path}`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-owner-request": requestId },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-    job = await res.json();
-  } catch {
-    // No answer, or not the signer's: it may or may not have started.
-    return recoverRequest(requestId, path.split("/")[1]!);
-  }
-  if (res.status >= 400 && res.status < 500 && job.error) {
-    say(`Not started: ${job.error}`);
-    release();
-    return;
-  }
-  if (!res.ok || !job.id) return recoverRequest(requestId, path.split("/")[1]!);
-  await followJob(job);
+/** Owner controls are drawn disabled while owner actions are off. */
+function ownerControl<T extends HTMLElement>(control: T): T {
+  control.setAttribute("data-owner-action", "");
+  if (ownerRoute() === "off") control.setAttribute("disabled", "");
+  return control;
 }
 
 /**
@@ -475,7 +374,7 @@ function limitsForm(v: VaultDeployment): HTMLElement {
     const data = new FormData(form);
     const button = form.querySelector("button")!;
     button.setAttribute("disabled", "");
-    void runOwner("/limits", { name: v.name, budget: String(data.get("budget")), cosign: String(data.get("cosign")) }, () => button.removeAttribute("disabled"));
+    void owner.run("/limits", { name: v.name, budget: String(data.get("budget")), cosign: String(data.get("cosign")) }, () => button.removeAttribute("disabled"));
   });
   return form;
 }
@@ -613,7 +512,7 @@ async function fleetPanel(d: DeploymentRecord): Promise<HTMLElement> {
     if (route === "off") return say(ownerOffReason());
     if (route === "server") {
       button.setAttribute("disabled", "");
-      return runOwner(f.frozen ? "/unfreeze" : "/freeze", undefined, () => button.removeAttribute("disabled"));
+      return owner.run(f.frozen ? "/unfreeze" : "/freeze", undefined, () => button.removeAttribute("disabled"));
     }
     if (!wallet) return say("Connect the owner's wallet first.");
     button.setAttribute("disabled", "");
@@ -686,24 +585,41 @@ function pendingRow(d: DeploymentRecord, file: string, p: PendingCosign, now: nu
     if (route === "off") return say(ownerOffReason());
     if (route === "wallet" && !wallet) return say("Connect the owner's wallet first.");
     if (!v) return;
+    // Reserved from the press: one check of the request, then at most one
+    // dispatch, which reads the lock again (owner.run).
+    button.setAttribute("disabled", "");
+    const release = () => {
+      if (ownerRoute() !== "off") button.removeAttribute("disabled");
+    };
+    let sent = false;
     try {
       // Sign only what the request says: the transaction itself is checked.
       const vault = new Vault(input, v, contextOf(d));
       const problems = await verifyPending(vault, p, await chainTime(provider));
       // The request picked is the queue file; it must name the transaction signed.
       if (file !== p.id || p.id !== p.txHash) problems.push("the request's file does not name its transaction");
-      if (problems.length > 0) return say(`Not signed: ${problems.join("; ")}`);
-      // The server's CLI checks the request again before it signs (cosignAndSubmit).
-      if (route === "server") {
-        button.setAttribute("disabled", "");
-        return await runOwner(`/cosign/${file}`, undefined, () => button.removeAttribute("disabled"));
+      if (problems.length > 0) {
+        release();
+        return say(`Not signed: ${problems.join("; ")}`);
       }
-      if (!wallet) return say("Connect the owner's wallet first.");
-      const hash = await signAndSubmitPartial(wallet, p.partialTx, (tx) => provider.submitTx(tx));
-      button.setAttribute("disabled", "");
-      await settleWalletCosign(hash, () => waitForRefill(provider, hash, vault), () => fetch(`/api/pending/${file}`, { method: "DELETE" }), say);
+      // The server's CLI checks the request again before it signs (cosignAndSubmit).
+      if (route === "server") return await owner.run(`/cosign/${file}`, undefined, release);
+      if (!wallet) {
+        release();
+        return say("Connect the owner's wallet first.");
+      }
+      let answered: string | undefined;
+      try {
+        answered = await signAndSubmitPartial(wallet, p.partialTx, (tx) => provider.submitTx(tx), () => (sent = true));
+      } catch (err) {
+        // Before the bytes went, nothing was sent; after, the answer is lost
+        // and the request's own hash is settled from the chain below.
+        if (!sent) throw err;
+      }
+      await settleWalletCosign(p.txHash, answered, () => waitForRefill(provider, p.txHash, vault), () => fetch(`/api/pending/${file}`, { method: "DELETE" }), say);
     } catch (err) {
-      say(`Failed: ${failureText(err)}`);
+      say(`Failed: ${(err as Error).message}`);
+      if (!sent) release();
     }
   });
   return h(
@@ -799,7 +715,7 @@ async function render(): Promise<void> {
   // this reading: it is dropped, history unread, rather than replacing what
   // the operator uses.
   if (generation !== renders) return;
-  if (refreshing && (ownerJobRunning || editing())) return;
+  if (refreshing && (owner.running || editing())) return;
   app.replaceChildren(
     h(
       "header",
@@ -824,15 +740,22 @@ async function render(): Promise<void> {
 const editing = () => document.activeElement instanceof HTMLInputElement;
 let refreshing = false;
 
-render().catch((err) => {
-  document.getElementById("app")!.textContent = `Could not load: ${(err as Error).message}`;
-});
+// A request an earlier load of this page sent and never learned the outcome
+// of: owner actions are off from the first drawing, and it is looked up once
+// that drawing is done, so its outcome's redraw cannot race the first one.
+const resumed = hosted ? owner.resume() : null;
+
+render()
+  .catch((err) => {
+    document.getElementById("app")!.textContent = `Could not load: ${(err as Error).message}`;
+  })
+  .finally(() => void resumed?.());
 
 // The live demo changes on its own: read it again every 90 seconds, unless an
 // owner action is running or the operator is typing in a form, and never
 // while the last reading's history is still being read.
 setInterval(() => {
-  if (!hosted || ownerJobRunning || editing() || refreshing) return;
+  if (!hosted || owner.running || editing() || refreshing) return;
   refreshing = true;
   render()
     .catch((err) => say(`Refresh failed: ${(err as Error).message}`))

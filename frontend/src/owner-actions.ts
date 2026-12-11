@@ -1,0 +1,267 @@
+import { stoppedBeforeSigning } from "agentic-defi-off-chain";
+
+// The hosted demo's owner actions (co-sign, freeze, unfreeze, limits), sent to
+// the server's owner signer and followed until their outcome is known. While
+// an action's outcome is unknown, every owner action stays off, across
+// refreshes and reloads, so no second signature is invited while the first
+// may have gone through; the page's readings go on.
+
+export type OwnerJob = { id?: string; request?: string; action?: string; state?: string; log?: string[]; error?: string };
+
+export type OwnerUi = {
+  say: (text: string) => void;
+  /** Show what is known of an action of unknown outcome, a read-only check, and, with `ack`, the operator's word that the chain was checked. */
+  recovery: (text: string, retry: () => void, ack: boolean) => void;
+  /** The action's outcome is known: the recovery line goes. */
+  resolved: () => void;
+  /** Disable every owner control already drawn. */
+  lock: () => void;
+  refresh: () => Promise<void>;
+};
+
+type Store = Pick<Storage, "getItem" | "setItem" | "removeItem" | "key" | "length">;
+
+/**
+ * Where the page keeps each owner POST it sent until its outcome is known,
+ * one entry per request id, so a tab never overwrites or removes another
+ * tab's: the key's tail is the id, the value the action.
+ */
+const SAVED = "devex-owner-request:";
+
+export function ownerActions(deps: {
+  fetch: typeof fetch;
+  /** The browser's site storage, read only when an owner action needs it: a browser that refuses it still shows the readings. */
+  storage: () => Store;
+  ui: OwnerUi;
+  /** Whether the server's signer answers and acts on the deployment this page shows. */
+  signerReady: () => boolean;
+  /** Why owner actions are off, for a press while they are. */
+  offReason: () => string;
+  wait?: (ms: number) => Promise<void>;
+}) {
+  const { ui } = deps;
+  const wait = deps.wait ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  let unresolved: string | null = null;
+  /** The saved request this page's lock is on, when it knows it. */
+  let lockedOn: string | undefined;
+  let running = false;
+
+  /** Every saved request of this browser's tabs, or "unreadable" when the storage cannot be read. */
+  function outstanding(): { requestId: string; action: string }[] | "unreadable" {
+    try {
+      const store = deps.storage();
+      const found: { requestId: string; action: string }[] = [];
+      for (let i = 0; i < store.length; i++) {
+        const k = store.key(i);
+        const requestId = k?.startsWith(SAVED) ? k.slice(SAVED.length) : "";
+        if (/^[0-9a-f]{16}$/.test(requestId)) found.push({ requestId, action: store.getItem(k!) ?? "owner action" });
+      }
+      return found;
+    } catch {
+      return "unreadable";
+    }
+  }
+
+  function save(requestId: string, action: string): boolean {
+    try {
+      deps.storage().setItem(SAVED + requestId, action);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Forget one saved request; one that cannot be forgotten now is looked up again on a later press or load. */
+  function forget(requestId: string | undefined): void {
+    if (requestId === undefined) return;
+    try {
+      deps.storage().removeItem(SAVED + requestId);
+    } catch {
+      // kept: its lookup comes again
+    }
+  }
+
+  function clear(requestId: string | undefined): void {
+    unresolved = null;
+    lockedOn = undefined;
+    ui.resolved();
+    forget(requestId);
+  }
+
+  function markUnresolved(what: string, requestId?: string): void {
+    unresolved = what;
+    lockedOn = requestId;
+    ui.lock();
+  }
+
+  /** Poll a started job until it ends; an unreadable status leaves it to be checked again, never resent. */
+  async function follow(job: OwnerJob, requestId: string | undefined): Promise<void> {
+    running = true;
+    try {
+      while (job.state === "running") {
+        // A re-check of an unresolved action says so on the recovery line instead.
+        if (!unresolved) ui.say(`Server signing: ${job.action}… ${job.log?.at(-1) ?? ""}`);
+        await wait(3000);
+        const known = job;
+        try {
+          const res = await deps.fetch(`/api/owner/jobs/${job.id}`);
+          if (res.status === 404) {
+            markUnresolved(`"${job.action}" (job ${job.id})`, requestId);
+            ui.recovery(
+              `The server keeps no record of "${job.action}" (job ${job.id}); it may have restarted, so whether it ran is unknown. Check the fleet, the queue and the vault on chain before pressing again.`,
+              () => void follow(known, requestId),
+              true,
+            );
+            return;
+          }
+          if (!res.ok) throw new Error(`status ${res.status}`);
+          job = await res.json();
+        } catch (err) {
+          markUnresolved(`"${job.action}" (job ${job.id})`, requestId);
+          ui.recovery(
+            `The status of "${job.action}" (job ${job.id}) could not be read (${(err as Error).message}); it may still finish. Do not start it again.`,
+            () => void follow(known, requestId),
+            false,
+          );
+          return;
+        }
+      }
+      // Only a refusal the signer states before signing means nothing was
+      // sent; any other stop may follow a submit, so the lock stays until
+      // the operator has read the chain.
+      const last = job.log?.at(-1) ?? "";
+      if (job.state !== "done" && !stoppedBeforeSigning(job.log ?? [])) {
+        markUnresolved(`"${job.action}" (job ${job.id})`, requestId);
+        const finished = job;
+        ui.recovery(`"${job.action}" (job ${job.id}) ${last.replace(/^failed: /, "") || "stopped"}.`, () => void follow(finished, requestId), true);
+        return;
+      }
+      clear(requestId);
+      const lines = (job.log ?? []).slice(-3).join("; ");
+      ui.say(job.state === "done" ? `Done: ${job.action}. ${lines}` : `Not run: ${job.action}. ${lines}`);
+    } finally {
+      running = false;
+    }
+    await ui.refresh();
+  }
+
+  /**
+   * After a POST whose answer was lost or unclear, find what the server did
+   * with it by the page's own request id and follow the job it started. A
+   * miss proves nothing: the signer keeps only its latest jobs and forgets
+   * them on a restart, so the outcome stays unknown and owner actions stay
+   * off until the operator has read the chain. It never sends the action again.
+   */
+  async function recover(requestId: string, action: string): Promise<void> {
+    markUnresolved(`the "${action}" press`, requestId);
+    const retry = () => void recover(requestId, action);
+    try {
+      const res = await deps.fetch(`/api/owner/requests/${requestId}`);
+      if (res.status === 404) {
+        ui.recovery(
+          `The server keeps no record of the "${action}" press (it may have restarted), so whether it ran is unknown. Check the fleet, the queue and the vault on chain before pressing again.`,
+          retry,
+          true,
+        );
+        return;
+      }
+      if (!res.ok) throw new Error(`status ${res.status}`);
+      return await follow(await res.json(), requestId);
+    } catch (err) {
+      ui.recovery(`No answer from the server (${(err as Error).message}); the action may have started. Do not press it again.`, retry, false);
+    }
+  }
+
+  async function send(path: string, body: unknown, release: () => void, requestId: string, action: string): Promise<void> {
+    let res: Response;
+    let job: OwnerJob;
+    try {
+      res = await deps.fetch(`/api/owner${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-owner-request": requestId },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      job = await res.json();
+    } catch {
+      // No answer, or not the signer's: it may or may not have started.
+      return recover(requestId, action);
+    }
+    if (res.status >= 400 && res.status < 500 && job.error) {
+      forget(requestId);
+      ui.say(`Not started: ${job.error}`);
+      release();
+      return;
+    }
+    if (!res.ok || !job.id) return recover(requestId, action);
+    await follow(job, requestId);
+  }
+
+  return {
+    /** What is unresolved, if anything: while it is, owner actions are off. */
+    get unresolved(): string | null {
+      return unresolved;
+    },
+    /** Whether an owner action is being sent or followed. */
+    get running(): boolean {
+      return running;
+    },
+    /** Whether owner actions may be sent now. */
+    ready: (): boolean => deps.signerReady() && !unresolved,
+
+    /**
+     * Start one owner action on the server and follow it. Every owner POST
+     * passes here, so the lock is read at the moment of sending, after any
+     * check that came before it: an action that became unresolved, a signer
+     * that changed or a job still running sends nothing. The request's id is
+     * saved before it is sent; a browser that cannot save it sends nothing.
+     * `release` gives the pressed control back when nothing was sent and
+     * owner actions are still on.
+     */
+    async run(path: string, body: unknown, release: () => void): Promise<void> {
+      if (!deps.signerReady() || unresolved) return void ui.say(deps.offReason());
+      if (running) {
+        ui.say("Another owner action is still running; wait for it.");
+        return release();
+      }
+      const others = outstanding();
+      if (others === "unreadable") {
+        ui.say("Not started: this browser cannot read its record of owner presses (site storage is off), so an earlier press could not be found again.");
+        return release();
+      }
+      // A press another tab or an earlier load sent, outcome unknown: it is
+      // looked up, read-only, and nothing new is sent.
+      const [other] = others;
+      if (other) return recover(other.requestId, other.action);
+      const requestId = [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("");
+      const action = path.split("/")[1]!;
+      if (!save(requestId, action)) {
+        ui.say("Not started: this browser cannot keep a record of the press (site storage is off), so a reload could not find it again.");
+        return release();
+      }
+      running = true;
+      try {
+        await send(path, body, release, requestId, action);
+      } finally {
+        running = false;
+      }
+    },
+
+    /** The operator checked the chain: owner actions go back on. */
+    acknowledge(): void {
+      clear(lockedOn);
+    },
+
+    /**
+     * On load: a request an earlier load sent and never learned the outcome
+     * of keeps owner actions off from now, and the returned lookup, run once
+     * the page is drawn, resumes reading what became of it.
+     */
+    resume(): (() => Promise<void>) | null {
+      const saved = outstanding();
+      const [r] = saved === "unreadable" ? [] : saved;
+      if (!r) return null;
+      markUnresolved(`the "${r.action}" press`, r.requestId);
+      return () => recover(r.requestId, r.action);
+    },
+  };
+}

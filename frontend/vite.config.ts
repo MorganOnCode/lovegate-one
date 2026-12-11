@@ -42,21 +42,7 @@ function networkOf(value: string | undefined): Network {
 // Authorization header only from the configured KOIOS_API_KEY.
 const KOIOS_REQUEST_HEADERS = new Set(["accept", "accept-encoding", "content-length", "content-type", "host"]);
 
-/** The last `bytes` of a growing log as whole lines: a cut-off first line is dropped. */
-function logTail(path: string, bytes: number): string[] {
-  const size = statSync(path).size;
-  const tail = Buffer.alloc(Math.min(size, bytes));
-  const fd = openSync(path, "r");
-  try {
-    readSync(fd, tail, 0, tail.length, size - tail.length);
-  } finally {
-    closeSync(fd);
-  }
-  const lines = tail.toString("utf-8").trimEnd().split("\n");
-  return size > tail.length ? lines.slice(1) : lines;
-}
-
-function localFiles(network: Network, hosted: boolean): Plugin {
+export function localFiles(network: Network, hosted: boolean): Plugin {
   // The CLI queues refills per deployment; ids are transaction hashes only.
   const pendingDir = resolve(dataRoot, "off-chain", "pending", network);
   const pendingId = /^[0-9a-f]{64}$/;
@@ -102,10 +88,11 @@ function localFiles(network: Network, hosted: boolean): Plugin {
           return req.url === "/api/live-agent" ? json(200, lines.slice(-40)) : json(200, liveStatus(lines, Date.now()));
         }
         const done = /^\/api\/pending\/([0-9a-f]{64})$/.exec(req.url ?? "");
-        // The local wallet console removes a request it co-signed itself; the
-        // hosted demo removes one only through the owner signer's decline,
-        // which checks the page's origin and refuses while a co-sign runs.
-        if (done && req.method === "DELETE" && !hosted) {
+        if (done && req.method === "DELETE") {
+          // A queued request tells the agent its refill still waits. The
+          // hosted demo co-signs on the server, whose CLI removes the entry
+          // once the refill is readable, so this server removes none.
+          if (hosted) return json(405, { error: "the owner signer removes a co-signed request; this server removes none" });
           rmSync(resolve(pendingDir, `${done[1]}.json`), { force: true });
           return json(200, { removed: done[1] });
         }

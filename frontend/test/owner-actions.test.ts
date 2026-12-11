@@ -1,0 +1,240 @@
+import { describe, expect, it } from "vitest";
+
+import { ownerActions } from "../src/owner-actions";
+
+// The hosted console's owner actions (src/owner-actions.ts). While an owner
+// action's outcome is unknown, no second one is sent: across a reload
+// (review finding recover-owner-request-after-page-reload), after a job that
+// stopped for a reason other than a refusal before signing
+// (distinguish-job-exit-from-chain-outcome), and at the moment of sending,
+// after whatever check came before it (guard-owner-dispatch-after-async-verification);
+// one tab never replaces or removes another's saved press
+// (preserve-outstanding-owner-request-across-tabs); a browser whose site
+// storage is off sends nothing (keep-console-readable-without-storage); and
+// a job that confirmed a step stays locked whatever its last line says
+// (keep-confirmed-owner-step-locked).
+
+const JOB = "9b1d4c07e2a85f36";
+const COSIGN = "c6eddfe0f627fb9961995024a206112d898ac536171acc6e79ea9485d27ab1f9";
+
+/** The browser's site storage, kept between loads of the page and shared by its tabs. */
+function siteStorage() {
+  const kept = new Map<string, string>();
+  return {
+    kept,
+    get length() {
+      return kept.size;
+    },
+    key: (i: number) => [...kept.keys()][i] ?? null,
+    getItem: (k: string) => kept.get(k) ?? null,
+    setItem: (k: string, v: string) => void kept.set(k, v),
+    removeItem: (k: string) => void kept.delete(k),
+  };
+}
+
+/** Site storage a browser refuses: every use throws, as localStorage does with storage off. */
+const refused = () => {
+  throw new DOMException("The operation is insecure.", "SecurityError");
+};
+
+type Call = { method: string; url: string; requestId?: string; storedAtSend?: string };
+
+/** One load of the page against a server answering `answer`; it records every request and what the page had saved when it went. */
+function page(storage: ReturnType<typeof siteStorage> | (() => never), answer: (c: Call) => Response | Promise<Response>, signer = { ready: true }) {
+  const calls: Call[] = [];
+  const said: string[] = [];
+  const recoveries: { text: string; ack: boolean; retry: () => void }[] = [];
+  let resolved = 0;
+  const owner = ownerActions({
+    fetch: async (input, init) => {
+      const c: Call = {
+        method: init?.method ?? "GET",
+        url: String(input),
+        requestId: (init?.headers as Record<string, string> | undefined)?.["x-owner-request"],
+        storedAtSend: typeof storage === "function" ? "" : [...storage.kept.keys()].join(),
+      };
+      calls.push(c);
+      return answer(c);
+    },
+    storage: typeof storage === "function" ? storage : () => storage,
+    signerReady: () => signer.ready,
+    offReason: () => "Owner actions are off.",
+    wait: async () => {},
+    ui: {
+      say: (t) => void said.push(t),
+      recovery: (text, retry, ack) => void recoveries.push({ text, ack, retry }),
+      resolved: () => void resolved++,
+      lock: () => {},
+      refresh: async () => {},
+    },
+  });
+  return { owner, calls, said, recoveries, resolved: () => resolved };
+}
+
+const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+const posts = (calls: Call[]) => calls.filter((c) => c.method === "POST");
+
+describe("an owner press whose answer was lost", () => {
+  it("is found again by its request id after a reload, and nothing is sent twice", async () => {
+    const storage = siteStorage();
+    // First load: the POST reaches the server, which starts the job, but the
+    // answer is lost and the lookup gets no answer either.
+    const first = page(storage, () => Promise.reject(new TypeError("Failed to fetch")));
+    let released = false;
+    await first.owner.run("/freeze", undefined, () => (released = true));
+    const [sent] = posts(first.calls);
+    expect(sent!.url).toBe("/api/owner/freeze");
+    // The press was saved before it went, under the id it went with.
+    expect(sent!.storedAtSend).toContain(sent!.requestId!);
+    expect(released).toBe(false);
+    expect(first.owner.unresolved).toBe('the "freeze" press');
+
+    // Reload: owner actions are off before anything is drawn, and the lookup
+    // asks for the same request id, read-only.
+    const finished = { id: JOB, request: sent!.requestId, action: "freeze", state: "done", log: ["fleet frozen (apply): " + COSIGN] };
+    const second = page(storage, (c) => (c.url === `/api/owner/requests/${sent!.requestId}` ? json(200, finished) : json(500, {})));
+    const lookup = second.owner.resume();
+    expect(second.owner.ready()).toBe(false);
+    expect(second.calls).toEqual([]);
+    await lookup!();
+    expect(second.calls.map((c) => `${c.method} ${c.url}`)).toEqual([`GET /api/owner/requests/${sent!.requestId}`]);
+    // The job's outcome is known: owner actions are back on and the saved press is gone.
+    expect(second.owner.ready()).toBe(true);
+    expect(storage.kept.size).toBe(0);
+
+    // A third load has nothing to look up.
+    expect(page(storage, () => json(500, {})).owner.resume()).toBeNull();
+  });
+
+  it("stays off after a reload while the server keeps no record of it, until the operator has checked the chain", async () => {
+    const storage = siteStorage();
+    const first = page(storage, () => Promise.reject(new TypeError("Failed to fetch")));
+    await first.owner.run("/unfreeze", undefined, () => {});
+    const second = page(storage, () => json(404, { error: "no such request" }));
+    await second.owner.resume()!();
+    expect(second.owner.ready()).toBe(false);
+    expect(second.recoveries.at(-1)!.ack).toBe(true);
+    second.owner.acknowledge();
+    expect(second.owner.ready()).toBe(true);
+    expect(storage.kept.size).toBe(0);
+    expect(posts(second.calls)).toEqual([]);
+  });
+});
+
+describe("an owner job that ends failed", () => {
+  /** Run one co-sign whose job ends with `last`, the signer's receipt line. */
+  async function cosignEndingWith(last: string) {
+    const storage = siteStorage();
+    const p = page(storage, (c) =>
+      c.method === "POST"
+        ? json(202, { id: JOB, request: c.requestId, action: "cosign", state: "running", log: [] })
+        : json(200, { id: JOB, action: "cosign", state: "failed", log: [last] }),
+    );
+    let released = false;
+    await p.owner.run(`/cosign/${COSIGN}`, undefined, () => (released = true));
+    return { ...p, storage, released };
+  }
+
+  it("keeps owner actions off when it may have submitted", async () => {
+    const p = await cosignEndingWith(
+      "failed: it stopped, and a transaction may already be submitted: refresh and check the fleet, the queue and the vault on chain before acting again",
+    );
+    expect(p.owner.ready()).toBe(false);
+    expect(p.recoveries.at(-1)!.ack).toBe(true);
+    expect(p.storage.kept.size).toBe(1);
+    // A second press sends nothing.
+    await p.owner.run("/freeze", undefined, () => {});
+    expect(posts(p.calls)).toHaveLength(1);
+  });
+
+  it("keeps owner actions off when the provider was over its limit after the submit", async () => {
+    const p = await cosignEndingWith(
+      `failed: it submitted transaction ${COSIGN}, but the provider was over its limit and the chain does not show it yet: outcome unknown, so check that hash before acting again`,
+    );
+    expect(p.owner.ready()).toBe(false);
+  });
+
+  it("turns owner actions back on when the signer refused before signing", async () => {
+    const p = await cosignEndingWith("failed: refused before signing: the request does not match its transaction or has expired");
+    expect(p.owner.ready()).toBe(true);
+    expect(p.recoveries).toEqual([]);
+    expect(p.storage.kept.size).toBe(0);
+  });
+});
+
+describe("an owner action checked before it is sent", () => {
+  it("sends nothing when another action became unresolved during the check", async () => {
+    const storage = siteStorage();
+    let answer: (c: Call) => Response | Promise<Response> = () => json(500, {});
+    const p = page(storage, (c) => answer(c));
+    // The co-sign's own check is under way (the page reads the request and
+    // the chain), and meanwhile a freeze's answer and lookup are lost.
+    let checked!: () => void;
+    const check = new Promise<void>((r) => (checked = r));
+    const cosign = check.then(() => p.owner.run(`/cosign/${COSIGN}`, undefined, () => {}));
+    answer = () => Promise.reject(new TypeError("Failed to fetch"));
+    await p.owner.run("/freeze", undefined, () => {});
+    checked();
+    await cosign;
+    expect(posts(p.calls).map((c) => c.url)).toEqual(["/api/owner/freeze"]);
+    expect(p.said.at(-1)).toBe("Owner actions are off.");
+  });
+
+  it("sends nothing when the signer stopped answering for this deployment during the check", async () => {
+    const signer = { ready: true };
+    const p = page(siteStorage(), () => json(500, {}), signer);
+    signer.ready = false;
+    let released = false;
+    await p.owner.run(`/cosign/${COSIGN}`, undefined, () => (released = true));
+    expect(p.calls).toEqual([]);
+    expect(released).toBe(false);
+  });
+});
+
+describe("two tabs of the hosted console", () => {
+  it("never send a second action while one tab's press is unresolved, nor remove that press", async () => {
+    const storage = siteStorage();
+    // Both tabs open; the first tab's freeze loses its answer and its lookup.
+    const first = page(storage, () => Promise.reject(new TypeError("Failed to fetch")));
+    const second = page(storage, (c) => (c.method === "POST" ? json(409, { error: "busy: freeze the fleet" }) : json(404, { error: "no such request" })));
+    await first.owner.run("/freeze", undefined, () => {});
+    const [saved] = [...storage.kept.keys()];
+    // The second tab's press sends nothing: it looks the first tab's press up, read-only.
+    await second.owner.run(`/cosign/${COSIGN}`, undefined, () => {});
+    expect(posts(second.calls)).toEqual([]);
+    expect(second.calls.map((c) => c.url)).toEqual([`/api/owner/requests/${saved!.split(":")[1]}`]);
+    expect(second.owner.ready()).toBe(false);
+    // A reload of the first tab still finds its press.
+    expect(page(storage, () => json(500, {})).owner.resume()).not.toBeNull();
+  });
+});
+
+describe("a browser with site storage off", () => {
+  it("draws the console and sends no owner action", async () => {
+    const p = page(refused, () => json(202, { id: JOB, state: "running" }));
+    expect(p.owner.resume()).toBeNull();
+    let released = false;
+    await p.owner.run("/freeze", undefined, () => (released = true));
+    expect(p.calls).toEqual([]);
+    expect(released).toBe(true);
+  });
+});
+
+describe("an owner job that confirmed a step before it failed", () => {
+  it("stays locked though its last line is a refusal before signing", async () => {
+    const storage = siteStorage();
+    const p = page(storage, (c) =>
+      c.method === "POST"
+        ? json(202, { id: JOB, action: "freeze the fleet", state: "running", log: [] })
+        : json(200, {
+            id: JOB,
+            action: "freeze the fleet",
+            state: "failed",
+            log: [`fleet frozen (propose): ${COSIGN}`, "failed: refused before signing: the request does not match its transaction or has expired"],
+          }),
+    );
+    await p.owner.run("/freeze", undefined, () => {});
+    expect(p.owner.ready()).toBe(false);
+    expect(storage.kept.size).toBe(1);
+  });
+});
