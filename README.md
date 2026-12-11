@@ -631,7 +631,7 @@ catalog; each tool costs 1 ADA a call:
 |------|-------|-----------------|
 | Spending trail | `GET /tools/trail?address=…&limit=20` | Every payment out of an address in its latest transactions, as CSV and JSON; a transaction that also spends other addresses counts net, and one whose scripts failed counts only its collateral |
 | Chain read | `GET /tools/read?address=…` | An address's UTxOs, its ADA and other assets, with no API key of the caller's own |
-| Transaction check | `POST /tools/tx-check` with `{"tx": "<CBOR hex>"}` | Whether an unsigned transaction's scripts accept it, and for each that refuses it, the script's hash, the redeemer and its message; evaluated on a node through the chain provider's Blockfrost-compatible `utils/txs/evaluate` |
+| Transaction check | `POST /tools/tx-check` with `{"tx": "<CBOR hex>"}` | Whether an unsigned transaction's scripts accept it, and for each that refuses it, the script's hash, the redeemer and its message; evaluated on a node through the chain provider's Blockfrost-compatible `utils/txs/evaluate/utxos`, against the outputs it spends as their own transactions made them, so it can be judged after those outputs are spent; signed transactions are refused |
 
 A paid route answers 402 with an invoice made for that tool and that request
 (a Blake2b digest of the tool name and its input). The agent pays the price to
@@ -652,8 +652,8 @@ just tool-gateway &                      # GATEWAY_ADDRESS from the environment 
 just rent agent-1 list                   # the free catalog
 just rent agent-1 trail <address>        # pay 1 ADA from the float, get the trail
 just rent agent-1 read <address>
-just sample-tx agent-1 2 refill.cbor cut-fee   # an unsigned refill with its fee cut
-just rent agent-1 tx-check refill.cbor   # which script refuses it, and why
+just sample-tx agent-1 2 refill.cbor cut-fee redirect   # an unsigned refill, fee cut and payout redirected
+just rent agent-1 tx-check refill.cbor   # each script that refuses it, and why
 ```
 
 With `GATEWAY_ADDRESS` set, the MCP server adds `tools_list` (the catalog) and

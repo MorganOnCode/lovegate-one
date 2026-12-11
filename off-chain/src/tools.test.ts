@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AgentClient } from "./agent.js";
 import { core } from "@meshsdk/core";
 
-import { checkPayment, type Invoice, INVOICE_LIFE_MS, invoiceMemo, requestDigest, rentTool, type ToolInput, type ToolName } from "./tools.js";
+import { checkPayment, checkTransaction, type Invoice, invoiceMemo, requestDigest, rentTool, type ToolInput, type ToolName } from "./tools.js";
 
 // The approved tool gateway plan: "A payment is tied to the tool and request
 // it was made for". A payment serves only the invoice its memo names, for that
@@ -84,7 +84,10 @@ describe("checkPayment", () => {
   it("refuses a claim after the invoice's life", async () => {
     const inv = invoiceFor("trail", trail);
     const tx = await payment(PRICE, inv.memo);
-    const late = CREATED + INVOICE_LIFE_MS + 1;
+    // The gateway's 402 advertises a 24-hour life.
+    const late = CREATED + 24 * 60 * 60 * 1000 + 1;
+    const inTime = CREATED + 24 * 60 * 60 * 1000;
+    expect(checkPayment({ ...tx, tool: "trail", input: trail, invoices: new Map([[inv.id, inv]]), used: new Set(), now: inTime })).toMatchObject({ ok: true });
     expect(checkPayment({ ...tx, tool: "trail", input: trail, invoices: new Map([[inv.id, inv]]), used: new Set(), now: late })).toEqual({
       ok: false,
       reason: "the payment's invoice has expired",
@@ -147,7 +150,9 @@ describe("rentTool before paying", () => {
   afterAll(() => server.close());
 
   const pays: string[] = [];
-  const vaultOf = (budget: { policyId: string; assetName: string }) => ({ input: { network: "preprod" }, deployment: { budget } });
+  // The provider answers its genesis as Blockfrost does: network_magic 1 is preprod, 2 preview.
+  const providerOf = (magic: number) => ({ get: async (path: string) => (path === "genesis" ? { network_magic: magic } : undefined) });
+  const vaultOf = (budget: { policyId: string; assetName: string }, magic = 1) => ({ input: { network: "preprod", provider: providerOf(magic) }, deployment: { budget } });
   const client = {
     vault: vaultOf({ policyId: "", assetName: "" }),
     pay: async (to: string) => (pays.push(to), Promise.reject(new Error("paid"))),
@@ -187,6 +192,12 @@ describe("rentTool before paying", () => {
       status: "refused",
       reason: "tools are rented on preprod only",
     });
+    // A provider configured as preprod that serves preview.
+    const previewClient = { ...client, vault: vaultOf({ policyId: "", assetName: "" }, 2) } as unknown as AgentClient;
+    expect(await rentTool(previewClient, { ...opts, gatewayUrl: url }, "read", { address: ADDRESS })).toEqual({
+      status: "refused",
+      reason: "the chain provider does not serve preprod; tools are rented on preprod only",
+    });
     expect(await rentTool(client, { ...opts, gatewayUrl: url }, "read", { address: ADDRESS }, "")).toEqual({
       status: "refused",
       reason: "paymentTx must be a transaction hash; nothing was paid",
@@ -200,6 +211,18 @@ describe("rentTool before paying", () => {
     const saved = invoiceBody;
     claimBody = { tool: "read", result: {}, receipt: { paymentTx: "da367509417e78512c99d5c1e5a02eabf05e4873161dc740a976dc0d0e69735a", invoice: inv.id, request: inv.request, price: PRICE } };
     expect(await rentTool(client, { ...opts, gatewayUrl: url }, "read", { address: ADDRESS }, mine)).toMatchObject({ status: "paid-not-served", paymentTx: mine });
+    // The right payment, but an answer for another request: not this rental.
+    const other = invoiceFor("read", { address: FLOAT });
+    claimBody = { tool: "read", result: {}, receipt: { paymentTx: mine, invoice: other.id, request: other.request, price: PRICE } };
+    expect(await rentTool(client, { ...opts, gatewayUrl: url }, "read", { address: ADDRESS }, mine)).toMatchObject({ status: "paid-not-served", paymentTx: mine });
+    // The matching answer is the rental.
+    claimBody = { tool: "read", result: { lovelace: "5" }, receipt: { paymentTx: mine, invoice: inv.id, request: inv.request, price: PRICE } };
+    expect(await rentTool(client, { ...opts, gatewayUrl: url }, "read", { address: ADDRESS }, mine)).toEqual({
+      status: "rented",
+      tool: "read",
+      result: { lovelace: "5" },
+      receipt: { paymentTx: mine, invoice: inv.id, request: inv.request, price: PRICE },
+    });
     claimBody = undefined;
     invoiceBody = saved;
   });
@@ -208,5 +231,20 @@ describe("rentTool before paying", () => {
     invoiceBody = asInvoice(invoiceFor("read", { address: ADDRESS }));
     await expect(rentTool(client, { ...opts, gatewayUrl: url }, "read", { address: ADDRESS })).rejects.toThrow("paid");
     expect(pays).toEqual([GATEWAY]);
+  });
+});
+
+describe("checkTransaction", () => {
+  it("refuses a signed transaction before sending it anywhere", async () => {
+    const tx = core.deserializeTx((await payment(PRICE)).txCbor);
+    const witnesses = tx.witnessSet();
+    const key = core.Ed25519PrivateKey.fromNormalBytes(new Uint8Array(32).fill(7));
+    const vkey = new core.VkeyWitness(key.toPublic().hex(), key.sign(core.HexBlob(tx.getId())).hex());
+    witnesses.setVkeys(core.CborSet.fromCore([vkey.toCore()], core.VkeyWitness.fromCore));
+    tx.setWitnessSet(witnesses);
+    const asked: string[] = [];
+    const provider = { get: async (u: string) => (asked.push(u), undefined), post: async (u: string) => (asked.push(u), undefined) };
+    await expect(checkTransaction(provider as never, tx.toCbor())).rejects.toThrow("checks unsigned transactions only");
+    expect(asked).toEqual([]);
   });
 });

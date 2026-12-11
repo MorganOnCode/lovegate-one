@@ -15,9 +15,11 @@ import {
   type Invoice,
   INVOICE_LIFE_MS,
   invoiceMemo,
+  isSigned,
   normalInput,
   readAddress,
   requestDigest,
+  servesPreprod,
   TOOL_INFO,
   TOOL_NAMES,
   type ToolInput,
@@ -40,7 +42,7 @@ import {
 const env = loadEnv(demoEnvFiles());
 const provider = createProvider(env.provider);
 // The resolved connection, not only the label: a local devnet labelled preprod resolves to its own network.
-if ((await resolveNetwork(env, provider)) !== "preprod") throw new Error("The tool gateway runs on preprod only");
+if ((await resolveNetwork(env, provider)) !== "preprod" || !(await servesPreprod(provider))) throw new Error("The tool gateway runs on preprod only");
 const payTo = (process.env.GATEWAY_ADDRESS ?? "").trim();
 if (!payTo) throw new Error("GATEWAY_ADDRESS is not set");
 if (!payTo.startsWith("addr_test1")) throw new Error("GATEWAY_ADDRESS must be a testnet address");
@@ -91,7 +93,8 @@ function inputOf(tool: ToolName, url: URL, body: string): ToolInput | string {
     }
     if (typeof tx !== "string" || !/^[0-9a-fA-F]+$/.test(tx)) return "tx must be transaction CBOR in hex";
     try {
-      core.deserializeTx(tx);
+      // The check forwards the transaction to the chain provider, so a signed one is never taken.
+      if (isSigned(core.deserializeTx(tx))) return "send the transaction unsigned: this tool checks unsigned transactions only";
     } catch {
       return "tx is not a transaction";
     }

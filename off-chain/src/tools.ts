@@ -1,6 +1,7 @@
-import { core, type IFetcher, type MetadataValueInput, type UTxO } from "@meshsdk/core";
+import { core, type IFetcher, type MetadataValueInput } from "@meshsdk/core";
 
 import type { AgentClient, PayResult } from "./agent.js";
+import { txCbor } from "./history.js";
 import { httpStatusOf, readAddressUTxOs } from "./providers.js";
 import { unitOf } from "./vault.js";
 
@@ -285,41 +286,48 @@ export type ScriptVerdict = {
 };
 
 type Credential = { type: number; hash: string };
-const scriptCred = (c: unknown): string | undefined => {
-  const cred = c as Credential | undefined;
-  return cred && cred.type === core.CredentialType.ScriptHash ? String(cred.hash) : undefined;
-};
+const isScript = (c: unknown) => (c as Credential | undefined)?.type === core.CredentialType.ScriptHash;
+const scriptCred = (c: unknown): string | undefined => (isScript(c) ? String((c as Credential).hash) : undefined);
+/** The ledger orders credentials script hashes first, then by hash. */
+const credOrder = (a: Credential, b: Credential) =>
+  isScript(a) !== isScript(b) ? (isScript(a) ? -1 : 1) : a.hash < b.hash ? -1 : a.hash > b.hash ? 1 : 0;
+// The ledger's Voter order: committee, then DRep, then pool voters; within each, by credential.
+const VOTER_RANK: Record<string, number> = { ccHotScriptHash: 0, ccHotKeyHash: 0, dRepScriptHash: 1, dRepKeyHash: 1, stakePoolKeyHash: 2 };
+
+type Tx = ReturnType<typeof core.deserializeTx>;
+type Spent = Map<string, ReturnType<Tx["body"]>["outputs"] extends () => (infer O)[] ? O : never>;
+const refKey = (txId: unknown, index: number) => `${String(txId)}#${index}`;
 
 /** Which script a redeemer runs: the spent output's, the withdrawal's, the policy's, the certificate's, the voter's or the proposal's. */
-async function scriptOf(provider: IFetcher, tx: ReturnType<typeof core.deserializeTx>, tag: string, index: number): Promise<string | undefined> {
+function scriptOf(tx: Tx, spent: Spent, tag: string, index: number): string | undefined {
   const body = tx.body().toCore();
   if (tag === "SPEND") {
     const input = [...body.inputs].sort((a, b) => (a.txId === b.txId ? a.index - b.index : a.txId < b.txId ? -1 : 1))[index];
-    if (!input) return undefined;
-    const out = (await provider.fetchUTxOs(String(input.txId))).find((u: UTxO) => u.input.outputIndex === input.index);
-    if (!out) throw new Error(`The chain provider did not return the spent output ${input.txId}#${input.index}`);
-    return scriptCred(core.Address.fromBech32(out.output.address).getProps().paymentPart);
+    const out = input ? spent.get(refKey(input.txId, input.index)) : undefined;
+    return out ? scriptCred(core.Address.fromBech32(out.address().toBech32()).getProps().paymentPart) : undefined;
   }
   if (tag === "REWARD") {
-    // Withdrawal redeemers index the reward accounts in the ledger's order: by their bytes.
-    const accounts = (body.withdrawals ?? [])
-      .map((w) => core.Address.fromBech32(w.stakeAddress))
-      .sort((a, b) => (a.toBytes() < b.toBytes() ? -1 : a.toBytes() > b.toBytes() ? 1 : 0));
-    const props = accounts[index]?.getProps();
-    return scriptCred(props?.delegationPart ?? props?.paymentPart);
+    const creds = (body.withdrawals ?? []).map((w) => {
+      const props = core.Address.fromBech32(w.stakeAddress).getProps();
+      return (props.delegationPart ?? props.paymentPart) as unknown as Credential;
+    });
+    return scriptCred(creds.sort(credOrder)[index]);
   }
   if (tag === "MINT") {
     const policies = [...new Set([...(body.mint?.keys() ?? [])].map((id) => String(id).slice(0, 56)))].sort();
     return policies[index];
   }
   if (tag === "CERT") {
-    // Certificates are indexed in the order the body lists them; the script is whichever credential the certificate names.
-    const cert = (body.certificates ?? [])[index] as unknown as Record<string, unknown> | undefined;
-    return cert ? Object.values(cert).map(scriptCred).find(Boolean) : undefined;
+    // Certificates are indexed as the body lists them. The authorising credential
+    // is the stake credential (a vote delegation also names its DRep, which does
+    // not sign), else the DRep's, else the committee cold credential.
+    const cert = (body.certificates ?? [])[index] as unknown as { stakeCredential?: unknown; dRepCredential?: unknown; coldCredential?: unknown } | undefined;
+    return cert ? scriptCred(cert.stakeCredential ?? cert.dRepCredential ?? cert.coldCredential) : undefined;
   }
   if (tag === "VOTE") {
-    const voter = (body.votingProcedures ?? [])[index]?.voter as unknown as { credential?: unknown } | undefined;
-    return scriptCred(voter?.credential);
+    const voters = (body.votingProcedures ?? []).map((v) => v.voter as unknown as { __typename: string; credential: Credential });
+    voters.sort((a, b) => (VOTER_RANK[a.__typename] ?? 3) - (VOTER_RANK[b.__typename] ?? 3) || credOrder(a.credential, b.credential));
+    return scriptCred(voters[index]?.credential);
   }
   if (tag === "PROPOSE") {
     const action = (body.proposalProcedures ?? [])[index]?.governanceAction as unknown as { policyHash?: string } | undefined;
@@ -331,71 +339,137 @@ async function scriptOf(provider: IFetcher, tx: ReturnType<typeof core.deseriali
 const OGMIOS_TAGS: Record<string, string> = { spend: "SPEND", mint: "MINT", publish: "CERT", withdraw: "REWARD", vote: "VOTE", propose: "PROPOSE" };
 
 type OgmiosValidator = { purpose: string; index: number };
-type OgmiosAnswer = {
-  result?: { validator: OgmiosValidator; budget: { memory: number; cpu: number } }[];
-  error?: { code: number; message: string; data?: unknown };
-};
-type OgmiosFailure = { validator: OgmiosValidator; error?: { code?: number; message?: string; data?: { traces?: unknown } } };
-
-/**
- * Evaluate a transaction through a Blockfrost-shaped provider's
- * utils/txs/evaluate, which runs it on a node through Ogmios and answers in
- * Ogmios 6's shape: every redeemer's budget, or every failing redeemer.
- */
-async function evaluateOnNode(provider: IFetcher, txCbor: string): Promise<OgmiosAnswer> {
-  const http = (provider as unknown as { _axiosInstance?: { post(url: string, body: unknown, config: unknown): Promise<{ data: unknown }> } })._axiosInstance;
-  if (!http) throw new Error("This chain provider cannot evaluate transactions");
-  const { data } = await http.post("utils/txs/evaluate?version=6", txCbor, { headers: { "Content-Type": "application/cbor" } });
-  return data as OgmiosAnswer;
-}
+type OgmiosBudget = { validator: OgmiosValidator; budget: { memory: number; cpu: number } };
+type OgmiosFailure = { validator: OgmiosValidator; error?: { code?: number; message?: string; data?: { validationError?: unknown; traces?: unknown } } };
+type OgmiosAnswer = OgmiosBudget[] | { result?: OgmiosBudget[]; error?: { code: number; message: string; data?: unknown } };
 
 /** Ogmios's code for a script that ran and failed; any other failure means the script was not judged. */
 const SCRIPT_FAILED = 3012;
 
+/** Preprod's network magic. */
+const PREPROD_MAGIC = 1;
+
+/**
+ * Whether the chain provider itself serves preprod, read from its genesis
+ * (Blockfrost and Yaci Store answer an object, Koios a list), not from the
+ * network name it was configured with.
+ */
+export async function servesPreprod(provider: IFetcher): Promise<boolean> {
+  const g = (await provider.get("genesis")) as { network_magic?: unknown } | { networkmagic?: unknown }[];
+  const magic = Array.isArray(g) ? g[0]?.networkmagic : g?.network_magic;
+  return Number(magic) === PREPROD_MAGIC;
+}
+
+/**
+ * The outputs a transaction spends, reads or puts up as collateral, each read
+ * from the transaction that made it, whose bytes are checked against its
+ * hash. They are what the transaction is judged against, spent since or not.
+ */
+async function spentOutputs(provider: IFetcher, tx: Tx): Promise<Spent> {
+  const body = tx.body().toCore();
+  const refs = [...body.inputs, ...(body.referenceInputs ?? []), ...(body.collaterals ?? [])];
+  const made = new Map<string, Tx>();
+  const spent: Spent = new Map();
+  for (const r of refs) {
+    const id = String(r.txId);
+    if (!made.has(id)) {
+      const cbor = await txCbor(provider, id);
+      if (!cbor) throw new Error(`The chain provider did not serve transaction ${id}, which made one of this transaction's inputs`);
+      made.set(id, core.deserializeTx(cbor));
+    }
+    const out = made.get(id)!.body().outputs()[r.index];
+    if (!out) throw new Error(`Transaction ${id} has no output ${r.index}`);
+    spent.set(refKey(id, r.index), out);
+  }
+  return spent;
+}
+
+/** An output in the shape Blockfrost's utils/txs/evaluate/utxos takes. */
+function blockfrostUtxo(ref: string, out: Spent extends Map<string, infer O> ? O : never): unknown {
+  const [txId, index] = ref.split("#");
+  const c = out.toCore();
+  const assets: Record<string, number> = {};
+  for (const [id, q] of c.value.assets ?? []) assets[`${String(id).slice(0, 56)}.${String(id).slice(56)}`] = Number(q);
+  const o: Record<string, unknown> = { address: c.address, value: { coins: Number(c.value.coins), assets } };
+  const datum = out.datum();
+  if (datum?.asInlineData()) o.datum = datum.asInlineData()!.toCbor();
+  else if (datum?.asDataHash()) o.datum_hash = String(datum.asDataHash());
+  const script = out.scriptRef();
+  if (script) {
+    const v3 = script.asPlutusV3();
+    const v2 = script.asPlutusV2();
+    const v1 = script.asPlutusV1();
+    if (v3) o.script = { "plutus:v3": v3.rawBytes() };
+    else if (v2) o.script = { "plutus:v2": v2.rawBytes() };
+    else if (v1) o.script = { "plutus:v1": v1.rawBytes() };
+  }
+  return [{ txId, index: Number(index) }, o];
+}
+
 /**
  * Transaction check: evaluate every script of an unsigned transaction on a
- * node, without submitting. "accepted" when every script passes, "no-scripts"
- * when there is none to run, "refused" with each failing script, since the
- * node reports every failing redeemer. Anything else (an input the node does
- * not know, a missing script, a provider failure) throws, so a caller that
- * was paid can let the same request try again.
+ * node, through a Blockfrost-shaped provider's utils/txs/evaluate/utxos
+ * (Ogmios 6 answers), without submitting. The outputs it spends are given
+ * from their own transactions' checked bytes, so a transaction is judged
+ * even after one of its inputs is spent (by the payment for this check, say).
+ * "accepted" when every script passes, "no-scripts" when there is none to
+ * run, "refused" with each failing script and the node's diagnosis. Anything
+ * else (a signed transaction, an output that cannot be read, a provider
+ * failure) throws, so a caller that was paid can let the request try again.
  */
 export async function checkTransaction(provider: IFetcher, txCbor: string) {
   const tx = core.deserializeTx(txCbor);
+  if (isSigned(tx)) throw new Error("The transaction carries signatures; this tool checks unsigned transactions only");
   const txHash = tx.getId();
+  const spent = await spentOutputs(provider, tx);
   const tagOf = (v: OgmiosValidator) => {
     const tag = OGMIOS_TAGS[v?.purpose];
     if (!tag || !Number.isInteger(v.index)) throw new Error(`The node named a redeemer this tool cannot read: ${JSON.stringify(v)}`);
     return tag;
   };
-  const answer = await evaluateOnNode(provider, txCbor);
-  if (Array.isArray(answer?.result)) {
+  const post = (provider as unknown as { post?(url: string, body: unknown): Promise<unknown> }).post;
+  if (!post) throw new Error("This chain provider cannot evaluate transactions");
+  const answer = (await post.call(provider, "utils/txs/evaluate/utxos?version=6", {
+    cbor: txCbor,
+    additionalUtxoSet: [...spent].map(([ref, out]) => blockfrostUtxo(ref, out)),
+  })) as OgmiosAnswer;
+  const result = Array.isArray(answer) ? answer : answer?.result;
+  if (Array.isArray(result)) {
     return {
-      verdict: answer.result.length === 0 ? ("no-scripts" as const) : ("accepted" as const),
+      verdict: result.length === 0 ? ("no-scripts" as const) : ("accepted" as const),
       txHash,
-      scripts: await Promise.all(
-        answer.result.map(async ({ validator, budget }) => {
-          const tag = tagOf(validator);
-          return { purpose: tag, index: validator.index, scriptHash: await scriptOf(provider, tx, tag, validator.index), budget: { mem: budget.memory, steps: budget.cpu } };
-        }),
-      ),
+      scripts: result.map(({ validator, budget }) => {
+        const tag = tagOf(validator);
+        return { purpose: tag, index: validator.index, scriptHash: scriptOf(tx, spent, tag, validator.index), budget: { mem: budget.memory, steps: budget.cpu } };
+      }),
     };
   }
+  const error = Array.isArray(answer) ? undefined : answer?.error;
   // 3010: some scripts could not pass; its data lists each redeemer and why.
-  const listed = answer?.error?.code === 3010 && Array.isArray(answer.error.data) ? (answer.error.data as OgmiosFailure[]) : [];
-  const judged = listed.length > 0 && listed.every((f) => f.error?.code === SCRIPT_FAILED);
-  if (!judged) {
-    const why = listed.length > 0 ? listed.map((f) => f.error?.message ?? "").join("; ") : (answer?.error?.message ?? "no answer");
+  const listed = error?.code === 3010 && Array.isArray(error.data) ? (error.data as OgmiosFailure[]) : [];
+  if (listed.length === 0 || !listed.every((f) => f.error?.code === SCRIPT_FAILED)) {
+    const why = listed.length > 0 ? listed.map((f) => f.error?.message ?? "").join("; ") : (error?.message ?? "no answer");
     throw new Error(`The transaction's scripts could not be run: ${why.slice(0, 400)}`);
   }
-  const failures: ScriptVerdict[] = await Promise.all(
-    listed.map(async ({ validator, error }) => {
-      const tag = tagOf(validator);
-      const traces = Array.isArray(error?.data?.traces) ? (error.data.traces as unknown[]).map(String) : [];
-      return { purpose: tag, index: validator.index, scriptHash: await scriptOf(provider, tx, tag, validator.index), message: String(error?.message ?? "").slice(0, 500), logs: traces.slice(0, 20) };
-    }),
-  );
+  const failures: ScriptVerdict[] = listed.map(({ validator, error: e }) => {
+    const tag = tagOf(validator);
+    const traces = Array.isArray(e?.data?.traces) ? (e.data.traces as unknown[]).map(String) : [];
+    const diagnosis = typeof e?.data?.validationError === "string" ? e.data.validationError : "";
+    return {
+      purpose: tag,
+      index: validator.index,
+      scriptHash: scriptOf(tx, spent, tag, validator.index),
+      message: (diagnosis ? `${e?.message ?? ""} ${diagnosis}` : String(e?.message ?? "")).trim().slice(0, 800),
+      logs: traces.slice(0, 20),
+    };
+  });
   return { verdict: "refused" as const, txHash, failures };
+}
+
+/** Whether a transaction carries key or bootstrap signatures. */
+export function isSigned(tx: Tx): boolean {
+  const w = tx.witnessSet();
+  return (w.vkeys()?.size() ?? 0) > 0 || (w.bootstraps()?.size() ?? 0) > 0;
 }
 
 // ------------------------------------------------------------ renting
@@ -460,11 +534,12 @@ export async function listTools(gatewayUrl: string): Promise<CatalogEntry[]> {
 export async function rentTool(client: AgentClient, opts: RentOptions, tool: ToolName, input: ToolInput, paymentTx?: string): Promise<RentResult> {
   const { url, init } = toolRequest(opts.gatewayUrl, tool, input);
   // Once a payment is sent, every outcome carries its hash: the payer needs it to claim again, never to pay twice.
-  const claim = async (txHash: string, invoice?: string): Promise<RentResult> => {
+  const request = requestDigest(tool, input);
+  const claim = async (txHash: string, invoice?: { id: string; price: string }): Promise<RentResult> => {
     const unserved = (gatewayStatus: number, gatewayAnswer: unknown): RentResult => ({
       status: "paid-not-served",
       paymentTx: txHash,
-      invoice,
+      invoice: invoice?.id,
       gatewayStatus,
       gatewayAnswer,
       note: "The payment was sent, but no answer was received for it (gatewayAnswer says why). Do not pay again: call tool_rent with the same input and this paymentTx to claim it.",
@@ -477,9 +552,21 @@ export async function rentTool(client: AgentClient, opts: RentOptions, tool: Too
     } catch (e) {
       return unserved(0, `no answer: ${e instanceof Error ? e.message : String(e)}`);
     }
-    const receipt = answer && typeof answer === "object" ? answer.receipt : undefined;
-    if (r.status === 200 && receipt?.paymentTx === txHash && typeof receipt.invoice === "string" && typeof receipt.request === "string" && typeof receipt.price === "string") {
-      return { status: "rented", tool, result: answer.result, receipt: { invoice: receipt.invoice, request: receipt.request, price: receipt.price, paymentTx: txHash } };
+    const body = answer && typeof answer === "object" ? (answer as typeof answer & { tool?: unknown }) : undefined;
+    const receipt = body?.receipt;
+    // Served only when the answer is for this payment, this tool, this request and, when known, this invoice at its price.
+    const matches =
+      r.status === 200 &&
+      body !== undefined &&
+      "result" in body &&
+      body.tool === tool &&
+      receipt?.paymentTx === txHash &&
+      receipt.request === request &&
+      typeof receipt.invoice === "string" &&
+      typeof receipt.price === "string" &&
+      (invoice === undefined || (receipt.invoice === invoice.id && receipt.price === invoice.price));
+    if (matches) {
+      return { status: "rented", tool, result: body!.result, receipt: { invoice: receipt!.invoice as string, request, price: receipt!.price as string, paymentTx: txHash } };
     }
     return unserved(r.status, answer);
   };
@@ -490,6 +577,13 @@ export async function rentTool(client: AgentClient, opts: RentOptions, tool: Too
     if (!/^[0-9a-f]{64}$/.test(paymentTx)) return { status: "refused", reason: "paymentTx must be a transaction hash; nothing was paid" };
     return claim(paymentTx);
   }
+  let preprod: boolean;
+  try {
+    preprod = await servesPreprod(client.vault.input.provider);
+  } catch (e) {
+    return { status: "refused", reason: `could not read which network the chain provider serves: ${e instanceof Error ? e.message : String(e)}` };
+  }
+  if (!preprod) return { status: "refused", reason: "the chain provider does not serve preprod; tools are rented on preprod only" };
   if (unitOf(client.vault.deployment.budget) !== "lovelace") {
     return { status: "refused", reason: "this vault's budget is a token; tool invoices are paid in lovelace, so this vault cannot rent tools" };
   }
@@ -510,7 +604,6 @@ export async function rentTool(client: AgentClient, opts: RentOptions, tool: Too
     return { status: "refused", reason: `the gateway asks for ${invoice.unit} on ${invoice.network}; this agent pays lovelace on ${opts.network}` };
   }
   if (invoice.tool !== tool) return { status: "refused", reason: `the invoice is for the ${invoice.tool} tool, not ${tool}` };
-  const request = requestDigest(tool, input);
   if (invoice.request !== request) return { status: "refused", reason: "the invoice is for another request than the one asked" };
   if (!/^[0-9]+$/.test(invoice.price ?? "")) return { status: "refused", reason: "the invoice has no price" };
   const price = BigInt(invoice.price!);
@@ -531,6 +624,6 @@ export async function rentTool(client: AgentClient, opts: RentOptions, tool: Too
   } catch {
     // The gateway waits for the payment itself; a claim it cannot confirm comes back as paid-not-served.
   }
-  const result = await claim(paid.txHash, invoice.id);
+  const result = await claim(paid.txHash, { id: invoice.id!, price: invoice.price! });
   return paid.refill && (result.status === "rented" || result.status === "paid-not-served") ? { ...result, refill: paid.refill } : result;
 }
