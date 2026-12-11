@@ -190,8 +190,12 @@ export async function settle(u: Unsettled, chain: SettleReads, watched: string[]
   return "landed";
 }
 
+/** A chain answer `chainReads` could not use, in its own fixed words, which a log may show. */
+class UnusableAnswer extends Error {}
+
 /** A failure as a status or a fixed category, never the provider's own words, for a log. */
 export function quietFailure(err: unknown): string {
+  if (err instanceof UnusableAnswer) return err.message;
   let status: unknown;
   try {
     status = JSON.parse(err instanceof Error ? err.message : String(err))?.status;
@@ -208,33 +212,36 @@ function notFound(err: unknown): boolean {
   return quietFailure(err) === "HTTP 404";
 }
 
-type Row = { address?: unknown; output_index?: unknown; collateral?: unknown; consumed_by_tx?: unknown };
+type Row = { address?: unknown; output_index?: unknown; outputIndex?: unknown; collateral?: unknown; consumed_by_tx?: unknown };
 
 /**
  * The reads `settle` needs, through a Blockfrost-compatible API (Blockfrost,
  * Demeter, Yaci Store): the transaction's script validity and outputs as the
  * chain shows them, address listings that fail closed (readAddressUTxOs), and
- * the chain's own time.
+ * the chain's own time. Blockfrost says valid_contract and marks spent and
+ * collateral outputs; Yaci Store says invalid and lists only the outputs
+ * proper, none marked spent.
  */
 export function chainReads(provider: IFetcher): SettleReads {
   return {
     async tx(txHash) {
-      let tx: { hash?: unknown; valid_contract?: unknown };
+      let tx: { hash?: unknown; valid_contract?: unknown; invalid?: unknown };
       try {
         tx = await provider.get(`txs/${txHash}`);
       } catch (err) {
         if (notFound(err)) return null;
         throw err;
       }
-      if (tx?.hash !== txHash || typeof tx.valid_contract !== "boolean") throw new Error("the transaction lookup answered something else");
+      if (tx?.hash !== txHash) throw new UnusableAnswer("the transaction lookup answered for another transaction");
+      const valid = typeof tx.valid_contract === "boolean" ? tx.valid_contract : typeof tx.invalid === "boolean" ? !tx.invalid : null;
+      if (valid === null) throw new UnusableAnswer("the transaction lookup did not say whether its scripts passed");
       const utxos: { outputs?: Row[] } = await provider.get(`txs/${txHash}/utxos`);
-      if (!Array.isArray(utxos?.outputs)) throw new Error("the transaction's outputs were not listed");
-      return {
-        valid: tx.valid_contract,
-        outputs: utxos.outputs
-          .filter((o) => o.collateral !== true)
-          .map((o) => ({ index: Number(o.output_index), address: String(o.address), consumed: typeof o.consumed_by_tx === "string" })),
-      };
+      if (!Array.isArray(utxos?.outputs)) throw new UnusableAnswer("the transaction's outputs were not listed");
+      const outputs = utxos.outputs
+        .filter((o) => o.collateral !== true)
+        .map((o) => ({ index: Number(o.output_index ?? o.outputIndex), address: String(o.address), consumed: typeof o.consumed_by_tx === "string" }));
+      if (outputs.some((o) => !Number.isInteger(o.index))) throw new UnusableAnswer("the transaction's outputs had no index");
+      return { valid, outputs };
     },
     async utxosAt(address) {
       return (await readAddressUTxOs(provider, address)).map((u) => `${u.input.txHash}#${u.input.outputIndex}`);

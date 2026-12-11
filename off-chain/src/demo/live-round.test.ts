@@ -14,6 +14,7 @@ import {
   LAPSE_MARGIN_MS,
   landRefill,
   markReported,
+  quietFailure,
   readJournal,
   reserveRefill,
   roundStep,
@@ -355,6 +356,21 @@ describe("the chain reads that settle a transaction", () => {
         { index: 1, address: "addr_test1b", consumed: true },
       ],
     });
+  });
+
+  // Yaci Store, the devnet's indexer, answers in its own shape.
+  it("reads Yaci Store's invalid flag and output indexes", async () => {
+    const reads = provider({
+      [`txs/${hash}`]: async () => ({ hash, invalid: true }),
+      [`txs/${hash}/utxos`]: async () => ({ hash, outputs: [{ tx_hash: hash, output_index: 1, address: "addr_test1a", amount: [] }] }),
+    });
+    expect(await reads.tx(hash)).toEqual({ valid: false, outputs: [{ index: 1, address: "addr_test1a", consumed: false }] });
+  });
+
+  it("names in fixed words an answer that does not say whether its scripts passed", async () => {
+    const reads = provider({ [`txs/${hash}`]: async () => ({ hash }) });
+    const err = await reads.tx(hash).catch((e: unknown) => e);
+    expect(quietFailure(err)).toBe("the transaction lookup did not say whether its scripts passed");
   });
 
   it("lists what an address holds as hash#index", async () => {
