@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { keepsReserve, reserveRefill, roundStep, signCallKeepingReserve } from "./live-round.js";
+import { DEFAULT_PROTOCOL_PARAMETERS, MeshWallet, OfflineFetcher, TxBuilder } from "@meshsdk/core";
+
+import { keepsReserve, LAPSE_MARGIN_MS, landRefill, reserveRefill, roundStep, settle, signCallKeepingReserve, unsettledOf } from "./live-round.js";
+import { liveStatus } from "./live-status.js";
 
 // The live demo's float drained while the owner left 9 ADA refill requests
 // unanswered: each expired, the agent kept paying 1 ADA calls, and at
@@ -27,8 +30,7 @@ describe("a live demo round", () => {
   });
 
   it("counts a call's network fee: 5.00 ADA less 1 ADA and 0.17 ADA would leave 3.83, under the reserve", () => {
-    // Round 1 of the first live run: 5.00 ADA paid a call and left 3.83 ADA
-    // (review finding cover-expired-refill-fee-reserve, second round).
+    // Round 1 of the first live run: 5.00 ADA paid a call and left 3.83 ADA.
     expect(round("5.00")).toBe("refill-reserve");
     // Up to 0.876 ADA on preprod's parameters, bounded at 1 ADA.
     expect(round("5.99")).toBe("refill-reserve");
@@ -88,7 +90,7 @@ describe("a live demo round", () => {
 
 describe("a call's built payment", () => {
   // The gate lets 6.00 ADA through on the fee's bound; the built payment's
-  // own fee decides (review finding cover-expired-refill-fee-reserve, third round).
+  // own fee decides.
   it("is paid when its fee leaves the reserve: 6.00 less 1 ADA and the 0.17 ADA measured on preprod", () => {
     expect(keepsReserve(ada("6.00"), ADA, ada("0.17"))).toBe(true);
     expect(keepsReserve(ada("6.00"), ADA, ada("1.00"))).toBe(true);
@@ -98,33 +100,81 @@ describe("a call's built payment", () => {
     expect(keepsReserve(ada("6.00"), ADA, ada("1.01"))).toBe(false);
   });
 
-  // The float's outputs the payment is built from, not a balance read earlier.
-  const outputs = (...amounts: string[]) => ({ utxos: amounts.map((a) => ({ value: { lovelace: ada(a) } })) });
-  const payment = (fee: string) => {
-    const signed: string[] = [];
-    return { signed, built: { fee: ada(fee), sign: async () => void signed.push("signed") } };
-  };
+  // The production build and signature on Mesh's own builder: a throwaway
+  // agent wallet whose float outputs are given offline, preprod's fee
+  // parameters as read through the provider (minFeeA 44, minFeeB 155381,
+  // maxTxSize 16384), and nothing sent anywhere.
+  async function float(...amounts: string[]) {
+    const fetcher = new OfflineFetcher("preprod");
+    const wallet = new MeshWallet({ networkId: 0, fetcher, key: { type: "mnemonic", words: MeshWallet.brew() as string[] } });
+    await wallet.init();
+    const address = await wallet.getChangeAddress();
+    const outputs = amounts.map((a, i) => ({ input: { txHash: "5e".repeat(32), outputIndex: i }, output: { address, amount: [{ unit: "lovelace", quantity: String(ada(a)) }] } }));
+    if (outputs.length > 0) fetcher.addUTxOs(outputs);
+    const params = { ...DEFAULT_PROTOCOL_PARAMETERS, minFeeA: 44, minFeeB: 155381, maxTxSize: 16384 };
+    return { wallet, builder: new TxBuilder({ network: "preprod", provider: fetcher, params }) };
+  }
+  const seller = async () => (await float()).wallet.getChangeAddress();
 
-  it("is signed when the outputs it is built from keep the reserve after it", async () => {
-    const p = payment("0.17");
-    expect(await signCallKeepingReserve(outputs("3.00", "3.00"), ADA, async () => p.built)).toEqual({ signed: p.built });
-    expect(p.signed).toEqual(["signed"]);
+  it("is signed by the agent's wallet when the outputs it is built from keep the reserve after it", async () => {
+    const { wallet, builder } = await float("3.00", "3.00");
+    const to = await seller();
+    const call = await signCallKeepingReserve(builder, wallet, to, ADA);
+    if (!("signed" in call)) throw new Error("refused");
+    // Every key the payment needs has signed, so it can be submitted.
+    expect(call.signed.signedTx).toBeDefined();
+    expect(call.signed.parts.some((p) => p.kind === "output" && p.output.address === to && BigInt(p.output.amount.coin) === ADA)).toBe(true);
+  });
+
+  // A submit can fail after the provider took the transaction: the agent
+  // keeps its hash and end of validity, read from the bytes it submits.
+  it("is recorded as unsettled by its own hash and end of validity", async () => {
+    const { wallet, builder } = await float("12.00");
+    const call = await signCallKeepingReserve(builder, wallet, await seller(), ADA);
+    if (!("signed" in call)) throw new Error("refused");
+    const until = call.signed.validity?.until;
+    expect(until).toBeDefined();
+    expect(unsettledOf(call.signed.signedTx!)).toEqual({ txHash: call.signed.txHash, until });
   });
 
   it("is refused before signing when those outputs would fall under the reserve", async () => {
     // 5.00 ADA held when it is built, as in the first live round, though an
     // earlier read may have said more.
-    const p = payment("0.17");
-    expect(await signCallKeepingReserve(outputs("5.00"), ADA, async () => p.built)).toEqual({ refused: { held: ada("5.00"), fee: ada("0.17") } });
-    const q = payment("1.01");
-    expect(await signCallKeepingReserve(outputs("6.00"), ADA, async () => q.built)).toEqual({ refused: { held: ada("6.00"), fee: ada("1.01") } });
-    expect([...p.signed, ...q.signed]).toEqual([]);
+    const { wallet, builder } = await float("5.00");
+    const call = await signCallKeepingReserve(builder, wallet, await seller(), ADA);
+    expect("refused" in call && call.refused.held).toBe(ada("5.00"));
+  });
+});
+
+describe("a transaction sent but not seen land", () => {
+  const sent = { txHash: "72f95fe34336b7bcecb53daad2515266aa44c6c258abec795e84008f2621a0ab", until: Date.parse("2026-12-11T10:20:00Z") };
+  const shown = (yes: boolean) => async () => yes;
+
+  it("has landed once the chain shows it, even after its validity ended", async () => {
+    expect(await settle(sent, shown(true), sent.until + 2 * LAPSE_MARGIN_MS)).toBe("landed");
+  });
+
+  it("stays open while it can still land, or an indexer may still be catching up", async () => {
+    expect(await settle(sent, shown(false), sent.until - 60_000)).toBe("open");
+    expect(await settle(sent, shown(false), sent.until + LAPSE_MARGIN_MS - 1)).toBe("open");
+    expect(await settle({ ...sent, until: null }, shown(false), sent.until + 2 * LAPSE_MARGIN_MS)).toBe("open");
+  });
+
+  it("has lapsed when the chain still lacks it a margin after its validity ended", async () => {
+    expect(await settle(sent, shown(false), sent.until + LAPSE_MARGIN_MS)).toBe("lapsed");
+  });
+
+  it("stays unsettled when the chain cannot be read", async () => {
+    const unreadable = async (): Promise<boolean> => {
+      throw new Error("its /txs read failed");
+    };
+    await expect(settle(sent, unreadable, sent.until + 2 * LAPSE_MARGIN_MS)).rejects.toThrow("its /txs read failed");
   });
 });
 
 describe("the refill asked for near the reserve", () => {
   // The live fee config: 1% of the payout with a 1 ADA floor, paid from the
-  // vault on top of the payout (review finding size-reserve-refill-within-current-budget).
+  // vault on top of the payout.
   const outflow = async (a: bigint) => a + (a / 100n > ADA ? a / 100n : ADA);
   const at = (over: Partial<Parameters<typeof reserveRefill>[0]>) =>
     reserveRefill({ cosignAbove: 8n * ADA, price: ADA, budgetLeft: 30n * ADA, ...over }, outflow);

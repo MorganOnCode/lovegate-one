@@ -245,6 +245,14 @@ export function liveStatus(lines: string[], now: number): LiveStatus {
       s.state = "waiting";
       s.waitingFor = x[1]!;
       s.doing = "Waiting for you to approve a refill";
+    } else if ((x = new RegExp(`^holding: transaction (${HASH}) was sent and is not seen on chain yet; spending nothing until it lands or lapses$`).exec(text))) {
+      // Its last transaction's outcome is not known: it spends nothing.
+      s.state = "waiting";
+      s.payment = null;
+      s.doing = `Waiting to see its transaction ${short(x[1]!)} land`;
+    } else if ((x = new RegExp(`^transaction (${HASH}) sent earlier (has landed|did not land before it lapsed)$`).exec(text))) {
+      s.state = "between";
+      event({ at, kind: "info", text: x[2] === "has landed" ? `Its transaction ${short(x[1]!)} has landed.` : `Its transaction ${short(x[1]!)} never landed and can no longer: nothing moved.`, hash: x[1]! });
     } else if ((x = new RegExp(`^removed my expired co-sign request (${HASH})$`).exec(text))) {
       s.waitingFor = null;
       s.state = "between";

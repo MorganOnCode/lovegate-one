@@ -111,6 +111,19 @@ describe("the live agent's status, read from its log", () => {
     expect(held.events.at(-1)).toMatchObject({ kind: "held" });
   });
 
+  // A transaction whose outcome is unknown holds every later round until it
+  // lands or lapses, so an unknown outcome never leads to a second withdrawal.
+  it("waits while its last transaction's outcome is unknown, then says whether it landed", () => {
+    const lines = [...start, `2026-12-11T10:14:30Z holding: transaction ${REFILL} was sent and is not seen on chain yet; spending nothing until it lands or lapses`];
+    const held = liveStatus(lines, T("2026-12-11T10:14:31Z"));
+    expect([held.state, held.payment, held.waitingFor]).toEqual(["waiting", null, null]);
+    expect(held.doing).toBe("Waiting to see its transaction 72f95fe3… land");
+    lines.push(`2026-12-11T10:15:00Z transaction ${REFILL} sent earlier did not land before it lapsed`);
+    const lapsed = liveStatus(lines, T("2026-12-11T10:15:01Z"));
+    expect(lapsed.state).toBe("between");
+    expect(lapsed.events[0]).toMatchObject({ kind: "info", text: "Its transaction 72f95fe3… never landed and can no longer: nothing moved.", hash: REFILL });
+  });
+
   it("dates a stage the log skipped with the stage after it, so the track still passes through it", () => {
     // Logs written before the signed line existed go from building to submitted.
     const s = liveStatus(

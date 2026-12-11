@@ -1,6 +1,8 @@
 // What the live demo agent does in a round, apart from the chain reads that
 // decide it, so the order of its choices can be checked on its own.
 
+import { type BuiltTx, core, type MeshWallet, output, resolveTxHash, SLOT_CONFIG_NETWORK, slotToBeginUnixTime, type TxBuilder, validity } from "@meshsdk/core";
+
 export const ADA = 1_000_000n;
 
 // The float pays each refill's own network fee and change (about 3.3 test ADA
@@ -30,20 +32,25 @@ export function keepsReserve(float: bigint, price: bigint, fee: bigint): boolean
 }
 
 /**
- * Build a call's payment from one read of the float's outputs (`payer`, the
- * snapshot `build` spends) and sign it only when those outputs, less the
- * price and the built payment's own fee, keep the reserve.
+ * Build a call's payment to `to` from one read of the float's outputs and
+ * sign it with the agent's wallet only when those outputs, less the price
+ * and the built payment's own fee, keep the reserve. The build is given that
+ * read as data, so it holds no signer of its own: the wallet signs it by name.
  */
-export async function signCallKeepingReserve<T extends { fee: bigint | string; sign(): Promise<unknown> }>(
-  payer: { readonly utxos: readonly { readonly value: { readonly lovelace: bigint } }[] },
+export async function signCallKeepingReserve(
+  builder: TxBuilder,
+  wallet: MeshWallet,
+  to: string,
   price: bigint,
-  build: () => Promise<T>,
-): Promise<{ signed: T } | { refused: { held: bigint; fee: bigint } }> {
+): Promise<{ signed: BuiltTx } | { refused: { held: bigint; fee: bigint } }> {
+  const payer = await builder.readPayer(wallet);
   const held = payer.utxos.reduce((sum, u) => sum + u.value.lovelace, 0n);
-  const built = await build();
+  // A payment with an end of validity can be known to have lapsed (settle).
+  const parts = [output({ address: to, value: [{ unit: "lovelace", quantity: price.toString() }] }), validity({ until: Date.now() + PAYMENT_TTL_MS })];
+  const built = await builder.build(parts, { payer });
   const fee = BigInt(built.fee);
   if (!keepsReserve(held, price, fee)) return { refused: { held, fee } };
-  await built.sign();
+  await built.sign({ signers: wallet });
   return { signed: built };
 }
 
@@ -66,4 +73,59 @@ export async function reserveRefill(
   // The float also pays the refill's own network fee, so less than the least
   // refill could leave it unable to pay a call while spending the last budget.
   return most >= least && (await outflowOf(most)) <= s.budgetLeft ? most : null;
+}
+
+/**
+ * Follow a refill the agent sent until it lands, in the lines the console's
+ * status feed reads (live-status.ts), the same for every refill the agent
+ * sends: its hash, amount and protocol fee once sent; landed once the chain
+ * shows it; and, when it is not seen in time, its outcome unknown, never a
+ * refusal. True once it landed.
+ */
+export async function landRefill(
+  log: (line: string) => void,
+  wait: (txHash: string) => Promise<void>,
+  r: { txHash: string; amount: bigint; fee: bigint },
+  ada: (q: bigint) => string,
+): Promise<boolean> {
+  log(`refilling the float with ${ada(r.amount)} from the vault, fee ${ada(r.fee)}: ${r.txHash}`);
+  try {
+    await wait(r.txHash);
+  } catch (err) {
+    console.error(err);
+    log(`sent a refill of the float (${r.txHash}) but did not see it land in time; no payment this round`);
+    return false;
+  }
+  log(`refilled the float from the vault: ${r.txHash}`);
+  return true;
+}
+
+const PAYMENT_TTL_MS = 10 * 60_000;
+
+// After a transaction's end of validity, how long a public indexer may still
+// lag before "not on chain" is taken as never: the margin Mesh's plans use.
+export const LAPSE_MARGIN_MS = 10 * 60_000;
+
+/**
+ * A transaction this agent handed to the provider whose landing it has not
+ * seen: its hash, and the time from which it can no longer land (null when
+ * it has no end of validity). Kept on disk from just before the submit until
+ * its outcome is known, so neither a failed read nor a restart lets the agent
+ * spend the same float or vault outputs a second time.
+ */
+export type Unsettled = { txHash: string; until: number | null };
+
+/** The record of a preprod transaction about to be submitted, from its bytes. */
+export function unsettledOf(cbor: string): Unsettled {
+  const ttl = core.deserializeTx(cbor).body().ttl();
+  return { txHash: resolveTxHash(cbor), until: ttl === undefined ? null : slotToBeginUnixTime(Number(ttl), SLOT_CONFIG_NETWORK.preprod) };
+}
+
+/**
+ * Whether an unsettled transaction has landed, can no longer land, or is
+ * still open. A read that fails throws, and the transaction stays unsettled.
+ */
+export async function settle(u: Unsettled, onChain: (txHash: string) => Promise<boolean>, now: number): Promise<"landed" | "lapsed" | "open"> {
+  if (await onChain(u.txHash)) return "landed";
+  return u.until !== null && now >= u.until + LAPSE_MARGIN_MS ? "lapsed" : "open";
 }
