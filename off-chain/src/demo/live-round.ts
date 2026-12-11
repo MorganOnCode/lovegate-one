@@ -177,6 +177,15 @@ export class RefillHold {
   async check(
     seen: (txHash: string) => Promise<boolean | null>,
   ): Promise<{ state: "none" } | { state: "landed" | "lapsed" | "pending"; txHash: string }> {
+    const settled = await this.settle(seen);
+    if (settled.state === "landed") this.release(settled.txHash);
+    return settled;
+  }
+
+  /** As `check`, but a landed transaction stays held until `release`. */
+  private async settle(
+    seen: (txHash: string) => Promise<boolean | null>,
+  ): Promise<{ state: "none" } | { state: "landed" | "lapsed" | "pending"; txHash: string }> {
     if (!this.held) return { state: "none" };
     const { txHash, until } = this.held;
     // The tip is read first: a 404 counts as absence only when the lookup
@@ -187,21 +196,30 @@ export class RefillHold {
     );
     const shown = await seen(txHash);
     const state = shown === true ? "landed" : shown === false && expired ? "lapsed" : "pending";
-    if (state !== "pending") this.set(undefined);
+    if (state === "lapsed") this.set(undefined);
     return { state, txHash };
+  }
+
+  /** Stop holding `txHash`, unless another transaction was sent since. */
+  private release(txHash: string): void {
+    if (this.held?.txHash === txHash) this.set(undefined);
   }
 
   /**
    * One round's spending, behind the hold: while a refill is held, `spend`
-   * is not called and the round only reports it.
+   * is not called and the round only reports it. One that landed is released
+   * only after `spend` has handled it (a paid call's receipt asked for), so a
+   * restart in between finds it held again rather than forgetting it.
    */
   async gate<T>(
     seen: (txHash: string) => Promise<boolean | null>,
     spend: (settled: { state: "none" | "landed" | "lapsed"; txHash?: string }) => Promise<T>,
   ): Promise<{ state: "pending"; txHash: string } | { state: "spent"; value: T }> {
-    const held = await this.check(seen);
+    const held = await this.settle(seen);
     if (held.state === "pending") return { state: "pending", txHash: held.txHash };
-    return { state: "spent", value: await spend(held as { state: "none" | "landed" | "lapsed"; txHash?: string }) };
+    const value = await spend(held as { state: "none" | "landed" | "lapsed"; txHash?: string });
+    if (held.state === "landed") this.release(held.txHash);
+    return { state: "spent", value };
   }
 }
 
@@ -285,6 +303,27 @@ export async function serveCall(sellerUrl: string, txHash: string): Promise<stri
     console.error(journalLine("seller receipt", err));
     return `payment ${txHash} confirmed; the seller's receipt could not be read`;
   }
+}
+
+/**
+ * The end of a call whose payment's submit was answered: wait for the
+ * payment, ask the seller for the call's receipt, and only then stop holding
+ * it, so a restart in between finds the paid call again. A payment not seen
+ * in time stays held, and the round that finds it on chain serves it.
+ */
+export async function finishCall(
+  hold: RefillHold,
+  txHash: string,
+  w: { confirm: (txHash: string) => Promise<void>; serve: (txHash: string) => Promise<void>; log: (line: string) => void },
+): Promise<void> {
+  try {
+    await w.confirm(txHash);
+  } catch (err) {
+    console.error(journalLine("payment confirmation", err));
+    return w.log(`payment ${txHash} submitted; its confirmation could not be read yet; nothing more is spent until the chain shows it or its validity ends`);
+  }
+  await w.serve(txHash);
+  hold.landed();
 }
 
 export type RoundStatus = { budgetLeft: bigint; float: bigint; vaultBalance: bigint; frozen: boolean };

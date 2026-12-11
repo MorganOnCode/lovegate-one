@@ -18,9 +18,10 @@ describe("whether a held refill is seen", () => {
   // A Blockfrost-compatible provider: `tx` answers the transaction's own path
   // (txs/<hash>), `listed` the address views. fetchTxInfo reads the outputs
   // path too; on preprod that second read can 404 after the first found it.
-  // `history` answers an address's recent transactions, newest first
-  // (addresses/<a>/transactions), and `moves` a transaction's inputs and
-  // outputs (txs/<hash>/utxos), each in Blockfrost's shape.
+  // `history` holds an address's transactions, which it answers as
+  // Blockfrost does a page of them from a block on, oldest first
+  // (addresses/<a>/transactions?order=asc&from=<height>), and `moves` a
+  // transaction's inputs and outputs (txs/<hash>/utxos), each in Blockfrost's shape.
   type Moves = { hash: string; inputs: Record<string, unknown>[]; outputs: Record<string, unknown>[] };
   const chain = (
     tx: () => Promise<{ hash?: unknown }>,
@@ -35,8 +36,12 @@ describe("whether a held refill is seen", () => {
         if (!moves[m]) throw notFound;
         return moves[m];
       }
-      const a = /^addresses\/(addr_test1[0-9a-z]+)\/transactions\?order=desc&count=100$/.exec(url)?.[1];
-      if (a) return history[a] ?? [];
+      const page = /^addresses\/(addr_test1[0-9a-z]+)\/transactions\?order=asc&count=(\d+)&page=(\d+)&from=(\d+)$/.exec(url);
+      if (page) {
+        const [, a, count, n, from] = page.map((x, i) => (i === 1 ? x : Number(x))) as [string, string, number, number, number];
+        const rows = (history[a] ?? []).filter((t) => t.block_height >= from).sort((x, y) => x.block_height - y.block_height || x.tx_index - y.tx_index);
+        return rows.slice((n - 1) * count, n * count);
+      }
       throw new Error(`unexpected read ${url}`);
     },
     fetchTxInfo: () => Promise.reject(notFound),
@@ -89,24 +94,25 @@ describe("whether a held refill is seen", () => {
       inputs: [input(vault.address, H, 1), input(owner, "7ebfe491358b8f55175de60b78dd6b7972722623fac658b4ace3dde850610a8b", 1)],
       outputs: [out(vault.address, 0), out(owner, 1)],
     };
-    const row = (tx_hash: string, block_height: number) => ({ tx_hash, tx_index: 0, block_height, block_time: 1_796_990_000 + block_height });
+    const row = (tx_hash: string, block_height: number, tx_index = 0) => ({ tx_hash, tx_index, block_height, block_time: 1_796_990_000 + block_height });
     // Preprod block heights near this demo's runs, the limits change two blocks after the refill.
+    const found = async () => ({ hash: H, block_height: 4_118_230, index: 0 });
     const both = { [vault.address]: [row(limits, 4_118_232), row(H, 4_118_230), row(before, 4_118_190)] };
     const floatListsIt = { [vault.deployment.float]: [H] };
 
     it("is seen when the address lists the output of a later transaction that spent the refill's output there", async () => {
       expect(
-        await seen(chain(async () => ({ hash: H }), { ...floatListsIt, [vault.address]: [limits] }, both, { [H]: refill, [limits]: limitsChange })),
+        await seen(chain(found, { ...floatListsIt, [vault.address]: [limits] }, both, { [H]: refill, [limits]: limitsChange })),
       ).toBe(true);
     });
 
     it("is unknown while the outputs view still lists the input the refill spent, though the history names the refill", async () => {
       const historyAhead = { [vault.address]: [row(H, 4_118_230), row(before, 4_118_190)] };
-      expect(await seen(chain(async () => ({ hash: H }), { ...floatListsIt, [vault.address]: [before] }, historyAhead, { [H]: refill }))).toBe(null);
+      expect(await seen(chain(found, { ...floatListsIt, [vault.address]: [before] }, historyAhead, { [H]: refill }))).toBe(null);
     });
 
     it("is unknown when the outputs read fails, which Mesh answers with an empty list, though the history names the refill", async () => {
-      expect(await seen(chain(async () => ({ hash: H }), { ...floatListsIt, [vault.address]: [] }, both, { [H]: refill, [limits]: limitsChange }))).toBe(null);
+      expect(await seen(chain(found, { ...floatListsIt, [vault.address]: [] }, both, { [H]: refill, [limits]: limitsChange }))).toBe(null);
     });
 
     it("is unknown when the history names no transaction that spent the refill's output there", async () => {
@@ -116,15 +122,47 @@ describe("whether a held refill is seen", () => {
       const sentToVault: Moves = { hash: deposit, inputs: [input(owner, "7ebfe491358b8f55175de60b78dd6b7972722623fac658b4ace3dde850610a8b", 0)], outputs: [out(vault.address, 0), out(owner, 1)] };
       const historyBehind = { [vault.address]: [row(deposit, 4_118_231), row(H, 4_118_230), row(before, 4_118_190)] };
       expect(
-        await seen(chain(async () => ({ hash: H }), { ...floatListsIt, [vault.address]: [limits, deposit] }, historyBehind, { [H]: refill, [deposit]: sentToVault })),
+        await seen(chain(found, { ...floatListsIt, [vault.address]: [limits, deposit] }, historyBehind, { [H]: refill, [deposit]: sentToVault })),
       ).toBe(null);
     });
 
     it("is unknown when the history does not name the refill", async () => {
       const historyBehind = { [vault.address]: [row(before, 4_118_190)] };
       expect(
-        await seen(chain(async () => ({ hash: H }), { ...floatListsIt, [vault.address]: [limits] }, historyBehind, { [H]: refill, [limits]: limitsChange })),
+        await seen(chain(found, { ...floatListsIt, [vault.address]: [limits] }, historyBehind, { [H]: refill, [limits]: limitsChange })),
       ).toBe(null);
+    });
+  
+    it("goes on where its last check stopped, past its read bound and the history's first page", async () => {
+      // Review finding advance-bounded-refill-search: 104 deposits someone
+      // sent to the vault's address came between the refill and the limits
+      // change that spent its output, more than one check reads and more
+      // than Blockfrost's first page of the address's history holds.
+      const deposits = Array.from({ length: 104 }, (_, i) => `d${(i + 1).toString(16).padStart(63, "0")}`);
+      const funding = "7ebfe491358b8f55175de60b78dd6b7972722623fac658b4ace3dde850610a8b";
+      const sentToVault = (hash: string, i: number): Moves => ({ hash, inputs: [input(owner, funding, i + 2)], outputs: [out(vault.address, 0)] });
+      // A limits change of its own, so no earlier test's reading of one is reused.
+      const spender = "5a0f0c3b5e6a7d8e9f00112233445566778899aabbccddeeff0011223344556a";
+      const history = { [vault.address]: [row(before, 4_118_190), row(H, 4_118_230), ...deposits.map((d, i) => row(d, 4_118_231 + Math.floor(i / 4), i % 4)), row(spender, 4_118_260)] };
+      const moves = { [H]: refill, [spender]: { ...limitsChange, hash: spender }, ...Object.fromEntries(deposits.map((d, i) => [d, sentToVault(d, i)])) };
+      const c = chain(found, { ...floatListsIt, [vault.address]: [spender, ...deposits] }, history, moves);
+      const reads: string[] = [];
+      const counted = { ...c, get: async (url: string) => (reads.push(url), c.get(url)) };
+      const answers: (boolean | null)[] = [];
+      const perCheck: number[] = [];
+      while (answers.at(-1) !== true && answers.length < 20) {
+        const before = reads.length;
+        answers.push(await refillSeen(counted as never, H, vault));
+        // Past the refill's own lookup: history pages and later transactions.
+        perCheck.push(reads.slice(before).filter((u) => u.includes("/transactions?") || (u.endsWith("/utxos") && !u.includes(H))).length);
+      }
+      expect(answers.at(-1)).toBe(true);
+      expect(answers.slice(0, -1).every((a) => a === null)).toBe(true);
+      expect(Math.max(...perCheck)).toBeLessThanOrEqual(10);
+      // Each later transaction is read once, however many checks it took.
+      const txReads = reads.filter((u) => u.endsWith("/utxos") && !u.includes(H));
+      expect(new Set(txReads).size).toBe(txReads.length);
+      expect(txReads).toHaveLength(deposits.length + 1);
     });
   });
 

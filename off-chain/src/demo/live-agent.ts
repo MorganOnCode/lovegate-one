@@ -22,7 +22,7 @@ import { chainTime, Vault } from "../vault.js";
 import { unknownSubmitHash } from "../providers.js";
 import { requirePublicPreprod } from "./live-boundary.js";
 import { chainSlot, refillSeen, sendCallPayment, txLookup } from "./live-call.js";
-import { ADA, adaText as ada, FLOAT_FEE_RESERVE, journalLine, liveRound, reconcileQueue, RefillHold, reserveRefill, serveCall } from "./live-round.js";
+import { ADA, adaText as ada, finishCall, FLOAT_FEE_RESERVE, journalLine, liveRound, reconcileQueue, RefillHold, reserveRefill, serveCall } from "./live-round.js";
 
 // The live demo's agent: the demo agent (agent.ts) on a loop that does not
 // end, so a console shows a vault at work. Each round it does one thing:
@@ -177,17 +177,9 @@ async function buyOne(): Promise<void> {
     return log(`a ${ada(CALL_PRICE)} payment for a call was sent as ${sent.txHash}, outcome unknown; nothing more is spent until the chain shows it or its validity ends`);
   }
   log(`submitted a ${ada(CALL_PRICE)} payment for a call: ${sent.txHash}`);
-  // The payment is already sent: a failed read below leaves it unverified,
-  // never reported as a failure before any rule ran, and never paid again.
-  // A later round that finds it asks the seller for this call's receipt.
-  try {
-    await waitForTx(provider, sent.txHash);
-    paymentHold.landed();
-  } catch (err) {
-    console.error(journalLine("payment confirmation", err));
-    return log(`payment ${sent.txHash} submitted; its confirmation could not be read yet; nothing more is spent until the chain shows it or its validity ends`);
-  }
-  log(await serveCall(sellerUrl, sent.txHash));
+  // The payment is already sent: a failed read leaves it unverified, never
+  // reported as a failure before any rule ran, and never paid again.
+  await finishCall(paymentHold, sent.txHash, { confirm: (h) => waitForTx(provider, h), serve: async (h) => log(await serveCall(sellerUrl, h)), log });
 }
 
 // A refill or call payment sent but not seen landing: while either is held

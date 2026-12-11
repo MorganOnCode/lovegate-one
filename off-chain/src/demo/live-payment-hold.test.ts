@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -9,15 +9,18 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { type ChainProvider, newMnemonic, walletFromMnemonic } from "../node.js";
 import { CALL_VALIDITY_SLOTS, sendCallPayment } from "./live-call.js";
-import { ADA, liveRound, RefillHold, type RoundStatus, serveCall, validityEnd } from "./live-round.js";
+import { ADA, finishCall, liveRound, RefillHold, type RoundStatus, serveCall, validityEnd } from "./live-round.js";
 
-// Review findings exercise-production-payment-hold and
-// complete-recovered-call-with-original-payment: a call payment whose submit
-// answer is lost goes out through the live agent's own payment step, is held
-// through a restart, keeps the agent from spending or handing its float to
-// another task, and once the chain shows it, its call is served by its hash
-// without paying again. The payment is a real Mesh transaction, built and
-// signed from a disposable wallet; the chain and the seller are stand-ins.
+// Review findings exercise-production-payment-hold,
+// complete-recovered-call-with-original-payment, observe-hold-at-dispatch and
+// retain-payment-through-seller-handoff: a call payment goes out through the
+// live agent's own payment step, held on disk before its bytes reach the
+// submitter. One whose answer is lost is held through a restart, keeps the
+// agent from spending or handing its float to another task, and once the
+// chain shows it, its call is served by its hash without paying again. Either
+// way the payment stays held until its receipt has been asked for. The
+// payment is a real Mesh transaction, built and signed from a disposable
+// wallet; the chain and the seller are stand-ins.
 
 // agent-3's float on preprod when the first live run paid its calls, and its vault.
 const FLOAT_AT_START = 12_070_000n;
@@ -40,36 +43,52 @@ beforeAll(async () => {
 });
 afterAll(() => new Promise<void>((r) => server.close(() => r())));
 
+/**
+ * agent-3's float as a disposable wallet with one output, a seller's address,
+ * and a submitter that takes the bytes and then answers (`answer`) or drops
+ * the connection. At the moment the bytes arrive it reads the saved hold.
+ */
+async function float(holdFile: string, answer: boolean) {
+  const submitted: string[] = [];
+  const heldAtSubmit: unknown[] = [];
+  let floatAddress = "";
+  const provider = {
+    fetchAddressUTxOs: async (address: string) =>
+      address === floatAddress ? [{ input: { txHash: FLOAT_INPUT, outputIndex: 0 }, output: { address, amount: [{ unit: "lovelace", quantity: FLOAT_AT_START.toString() }] } }] : [],
+    fetchProtocolParameters: async () => DEFAULT_PROTOCOL_PARAMETERS,
+    submitTx: async (tx: string) => {
+      submitted.push(tx);
+      heldAtSubmit.push(existsSync(holdFile) ? JSON.parse(readFileSync(holdFile, "utf8")) : undefined);
+      if (answer) return resolveTxHash(tx);
+      throw JSON.stringify({ code: "ECONNRESET", message: "socket hang up" });
+    },
+  } as unknown as ChainProvider;
+  const wallet = await walletFromMnemonic(provider, 0, newMnemonic());
+  floatAddress = await wallet.getChangeAddress();
+  const sellerAddress = await (await walletFromMnemonic(provider, 0, newMnemonic())).getChangeAddress();
+  return { provider, wallet, sellerAddress, submitted, heldAtSubmit };
+}
+
 describe("a call payment whose submit answer was lost", () => {
   it("is held through a restart and a pause request, then its call is served by its hash, with one submit", async () => {
     const dir = mkdtempSync(join(tmpdir(), "live-payment-hold-"));
     const holdFile = join(dir, "live-agent-held-payment-agent-3.json");
     const pauseFile = join(dir, "live-agent-pause-agent-3");
     const chain = { slot: TIP, found: null as boolean | null };
-    const submitted: string[] = [];
-    let floatAddress = "";
-    // The node takes the payment, then the connection drops before its answer arrives.
-    const provider = {
-      fetchAddressUTxOs: async (address: string) =>
-        address === floatAddress ? [{ input: { txHash: FLOAT_INPUT, outputIndex: 0 }, output: { address, amount: [{ unit: "lovelace", quantity: FLOAT_AT_START.toString() }] } }] : [],
-      fetchProtocolParameters: async () => DEFAULT_PROTOCOL_PARAMETERS,
-      submitTx: async (tx: string) => {
-        submitted.push(tx);
-        throw JSON.stringify({ code: "ECONNRESET", message: "socket hang up" });
-      },
-    } as unknown as ChainProvider;
-    const wallet = await walletFromMnemonic(provider, 0, newMnemonic());
-    floatAddress = await wallet.getChangeAddress();
-    const sellerAddress = await (await walletFromMnemonic(provider, 0, newMnemonic())).getChangeAddress();
+    const { provider, wallet, sellerAddress, submitted, heldAtSubmit } = await float(holdFile, false);
 
     const lines: string[] = [];
     const steps: string[] = [];
+    const heldWhileServed: unknown[] = [];
     const refills = new RefillHold(async () => chain.slot);
     const round = (n: number, payments: RefillHold) =>
       liveRound(n, {
         refills: { hold: refills, seen: async () => null },
         payments: { hold: payments, seen: async () => chain.found },
-        serve: async (h) => void lines.push(await serveCall(seller.url, h)),
+        serve: async (h) => {
+          heldWhileServed.push(existsSync(holdFile) ? JSON.parse(readFileSync(holdFile, "utf8")).txHash : undefined);
+          lines.push(await serveCall(seller.url, h));
+        },
         waiting: async () => undefined,
         status: async () => STATUS,
         act: async (step) => {
@@ -90,6 +109,8 @@ describe("a call payment whose submit answer was lost", () => {
     expect(lines.at(-1)).toBe("buy: unknown");
     expect(submitted).toHaveLength(1);
     const txHash = resolveTxHash(submitted[0]!);
+    // Already saved when the bytes reached the submitter, with the validity end signed into them.
+    expect(heldAtSubmit).toEqual([{ txHash, until: validityEnd(submitted[0]!) }]);
 
     // The agent restarts: the hold comes back from its file, with the
     // validity end signed into the bytes that were sent.
@@ -108,6 +129,8 @@ describe("a call payment whose submit answer was lost", () => {
     await round(5, payments);
     expect(lines.slice(-2)).toEqual([`payment ${txHash} is on chain`, `payment ${txHash} confirmed; seller receipt served`]);
     expect(seller.requests).toEqual([txHash]);
+    // Still held on disk while the receipt was asked for, released after.
+    expect(heldWhileServed).toEqual([txHash]);
     expect(payments.open).toBeUndefined();
     expect(existsSync(holdFile)).toBe(false);
 
@@ -117,5 +140,33 @@ describe("a call payment whose submit answer was lost", () => {
     expect(steps).toEqual(["buy"]);
     expect(submitted).toHaveLength(1);
     expect(lines.filter((l) => l.startsWith("paused"))).toHaveLength(1);
+  });
+});
+
+describe("a call payment whose submit was answered", () => {
+  it("stays held until the seller has been asked for its receipt", async () => {
+    const holdFile = join(mkdtempSync(join(tmpdir(), "live-payment-hold-")), "live-agent-held-payment-agent-3.json");
+    const { provider, wallet, sellerAddress, submitted, heldAtSubmit } = await float(holdFile, true);
+    const payments = new RefillHold(async () => TIP, holdFile);
+    const sent = await sendCallPayment(payments, { network: "preprod", provider }, wallet, sellerAddress, ADA, TIP);
+    if ("refused" in sent || sent.status !== "submitted") throw new Error(`expected an answered submit, got ${JSON.stringify(sent, (_, v) => (typeof v === "bigint" ? String(v) : v))}`);
+    expect(sent.txHash).toBe(resolveTxHash(submitted[0]!));
+    expect(heldAtSubmit).toEqual([{ txHash: sent.txHash, until: TIP + CALL_VALIDITY_SLOTS }]);
+
+    const lines: string[] = [];
+    const heldWhileServed: unknown[] = [];
+    await finishCall(payments, sent.txHash, {
+      confirm: async () => {},
+      serve: async (h) => {
+        heldWhileServed.push(existsSync(holdFile) ? JSON.parse(readFileSync(holdFile, "utf8")).txHash : undefined);
+        lines.push(await serveCall(seller.url, h));
+      },
+      log: (line) => lines.push(line),
+    });
+    expect(heldWhileServed).toEqual([sent.txHash]);
+    expect(lines).toEqual([`payment ${sent.txHash} confirmed; seller receipt served`]);
+    expect(payments.open).toBeUndefined();
+    expect(existsSync(holdFile)).toBe(false);
+    expect(submitted).toHaveLength(1);
   });
 });
