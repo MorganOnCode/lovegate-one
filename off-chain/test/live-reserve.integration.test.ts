@@ -4,9 +4,10 @@
 // pay a refill's own fee and no refill could be built again. Here a request is queued from that float
 // and left to expire; a later round's replacement must still build, wait for
 // the owner (8 ADA plus the protocol fee is above the 8 ADA co-sign amount),
-// and land once the owner co-signs; the next call is then built and signed
-// as the agent builds it. A float of 2 ADA cannot build that replacement at
-// all. Runs only when a devnet is up.
+// and land once the owner co-signs; the next call is then paid
+// through the agent's own payment step. A float of 2 ADA cannot build that
+// replacement at all. A refill whose submit answer is lost is held, and no
+// second refill is sent for it. Runs only when a devnet is up.
 
 import { existsSync } from "node:fs";
 
@@ -16,8 +17,8 @@ import { describe, expect, it } from "vitest";
 
 import { AgentClient, cosignAndSubmit, type PendingCosign } from "../src/agent.js";
 import { hasBundledBlueprint } from "../src/blueprint.js";
-import { checkedCallPayment } from "../src/demo/live-call.js";
-import { ADA as LIVE_ADA, FLOAT_FEE_RESERVE, reserveRefill, roundStep } from "../src/demo/live-round.js";
+import { checkedCallPayment, refillSeen } from "../src/demo/live-call.js";
+import { ADA as LIVE_ADA, FLOAT_FEE_RESERVE, RefillHold, reserveRefill, roundStep } from "../src/demo/live-round.js";
 import {
   ADA_BUDGET,
   type BudgetAsset,
@@ -92,7 +93,7 @@ async function liveVault(floatAda: string) {
   await submit(provider, await vault.create(owner.wallet, [{ unit: "lovelace", quantity: (100n * ADA).toString() }]));
   const queued: PendingCosign[] = [];
   const client = new AgentClient(vault, agent.wallet, { onCosign: async (p) => void queued.push(p) });
-  return { provider, network, owner, seller, agent, deployment, vault, queued, client };
+  return { provider, network, input, ctx, owner, seller, agent, deployment, vault, queued, client };
 }
 
 const lovelaceAt = async (provider: YaciProvider, address: string) =>
@@ -165,6 +166,56 @@ const lovelaceAt = async (provider: YaciProvider, address: string) =>
       expect(await client.floatBalance()).toBe(2n * ADA);
       await expect(client.requestRefill(deployment.cosignAbove)).rejects.toThrow(/lovelace are missing/);
       expect(queued).toEqual([]);
+    },
+    15 * 60_000,
+  );
+  it(
+    "holds a refill whose submit answer is lost and sends no second one",
+    async () => {
+      // Review finding retain-unresolved-refill-across-rounds: the node takes
+      // the refill, then the connection drops before the answer arrives.
+      const { provider, input, ctx, agent, deployment, vault } = await liveVault("10");
+      let submits = 0;
+      const lossy = new Proxy(provider, {
+        get(target, prop) {
+          if (prop === "submitTx") {
+            return async (tx: string) => {
+              submits++;
+              await target.submitTx(tx);
+              throw JSON.stringify({ code: "ECONNRESET", message: "socket hang up" });
+            };
+          }
+          const v = Reflect.get(target, prop, target);
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      });
+      // The live agent's wiring: its vault submits through the hold's watched provider.
+      const hold = new RefillHold(20_000 + 60_000);
+      const watched = new AgentClient(new Vault({ ...input, provider: hold.watch(lossy) }, deployment, ctx), agent.wallet);
+      const vaultBefore = (await vault.read())!.lovelace;
+      const quote = await watched.refillCost(5n * ADA);
+
+      // Round 1: the refill goes out and its answer is lost.
+      const sent = await hold.send(() => watched.requestRefill(5n * ADA));
+      if (!("txHash" in sent) || sent.status !== "unknown") throw new Error(`expected an unknown outcome, got ${JSON.stringify(sent)}`);
+      expect(hold.open?.txHash).toBe(sent.txHash);
+      // Round 2 reconciles first and issues no write: it is either still
+      // unseen or seen landing, never a reason to build another refill.
+      const second = await hold.check((h) => refillSeen(provider, h, vault), () => chainTime(provider));
+      expect(["pending", "landed"]).toContain(second.state);
+      if (second.state === "pending") {
+        await poll(
+          () => hold.check((h) => refillSeen(provider, h, vault), () => chainTime(provider)),
+          (r) => r.state === "landed",
+          120,
+        );
+      }
+      expect(submits).toBe(1);
+      expect(hold.open).toBeUndefined();
+      expect((await vault.read())!.lovelace).toBe(vaultBefore - quote.outflow);
+      expect((await provider.fetchAddressUTxOs(agent.address)).some((u) => u.input.txHash === sent.txHash)).toBe(true);
+      // A transaction the chain has never seen answers the provider's 404: absent, not unknown.
+      expect(await refillSeen(provider, "00".repeat(32), vault)).toBe(false);
     },
     15 * 60_000,
   );

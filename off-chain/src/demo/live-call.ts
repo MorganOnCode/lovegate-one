@@ -1,7 +1,7 @@
 import { type NetworkInput, output, type Signer, TxBuilder } from "@meshsdk/core";
 
 import type { ChainProvider } from "../node.js";
-import { signCallKeepingReserve } from "./live-round.js";
+import { absentOrUnknown, signCallKeepingReserve } from "./live-round.js";
 
 /**
  * The live agent's payment for one call: built from one read of the float's
@@ -23,4 +23,32 @@ export async function checkedCallPayment(
     () => builder.build([output({ address: seller, value: [{ unit: "lovelace", quantity: price.toString() }] })], { payer }),
     (built) => built.sign({ signers: wallet }),
   );
+}
+
+/**
+ * Whether a held refill is on chain where the agent's next decision reads:
+ * true once the transaction answers with its own hash and both the float's
+ * and the vault's address views list its outputs; false only for the
+ * provider's explicit 404 for that transaction; null for anything else (a
+ * failed read, an empty or other answer, or an address view still behind),
+ * which proves nothing.
+ */
+export async function refillSeen(
+  provider: Pick<ChainProvider, "fetchTxInfo" | "fetchAddressUTxOs">,
+  txHash: string,
+  vault: { address: string; deployment: { float: string } },
+): Promise<boolean | null> {
+  let info: { hash?: unknown } | undefined;
+  try {
+    info = await provider.fetchTxInfo(txHash);
+  } catch (err) {
+    return absentOrUnknown(err);
+  }
+  if (info?.hash !== txHash) return null;
+  try {
+    const lists = async (address: string) => (await provider.fetchAddressUTxOs(address)).some((u) => u.input.txHash === txHash);
+    return (await lists(vault.deployment.float)) && (await lists(vault.address)) ? true : null;
+  } catch {
+    return null;
+  }
 }

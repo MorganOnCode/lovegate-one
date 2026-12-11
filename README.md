@@ -400,11 +400,13 @@ relayed for this network:
   or 6 ADA when that is more, cut to what the budget left pays with its
   protocol fee; when not even 6 ADA fits, it asks for none and says so. A
   refill it sends is logged with its hash before it waits for it to land. A
-  refill not seen landing, or one whose submit answered with an unknown
-  outcome, is held by its hash and never sent again: each round first looks
-  it up, and the agent spends nothing until the chain shows it, or shows it
-  absent after its validity has ended. A lookup that fails keeps it held, and
-  the round reads the vault and float only after that. With the
+  refill is held by its hash from the moment its bytes go to the submitter,
+  so one whose answer is lost, times out or fails after sending is never sent
+  again: each round first looks it up, and the agent spends nothing until the
+  chain shows the transaction and both the float's and the vault's addresses
+  list it, or until the provider answers that it does not exist after its
+  validity has ended. Any other answer keeps it held, and the round reads the
+  vault and float only after that. With the
   protocol fee a co-sign-sized refill is above the co-sign amount, so it
   waits for the owner too; an unanswered request that expires never leaves
   the float unable to build its replacement.

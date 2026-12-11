@@ -4,7 +4,6 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { unknownSubmitHash } from "../providers.js";
 import { absentOrUnknown, keepsReserve, RefillHold, reserveRefill, roundStep, signCallKeepingReserve } from "./live-round.js";
 
 // The live demo's float drained while the owner left 9 ADA refill requests
@@ -179,23 +178,28 @@ describe("a refill sent but not seen landing", () => {
   const H = "72f95fe34336b7bcecb53daad2515266aa44c6c258abec795e84008f2621a0ab";
   const sentAt = Date.parse("2026-12-11T10:14:00Z");
   const validity = 11 * 60_000;
-  // The paced provider's error for a submit it sent but could not confirm (providers.ts).
-  const unknownSubmit = () => Promise.reject(new Error(JSON.stringify({ outcome: "unknown", txHash: H })));
   // What Mesh throws (parseHttpError's JSON text) for a lookup the provider
-  // answered 404, and for one it could not answer.
+  // answered 404, for one it could not answer, and for a 502 from a gateway.
   const notFound = JSON.stringify({ data: { status_code: 404, error: "Not Found" }, headers: {}, status: 404 });
   const unreachable = JSON.stringify({ code: "ECONNRESET", message: "socket hang up" });
+  const badGateway = JSON.stringify({ data: "<html>502 Bad Gateway</html>", headers: {}, status: 502 });
+  // A refill whose bytes went to the submitter (as the watched provider
+  // reports them) and whose answer was then lost.
+  const lostAfterSend = (hold: RefillHold, err: string) => async () => {
+    hold.dispatching(H);
+    throw err;
+  };
 
-  it("holds a submit whose outcome is unknown, and the next round sends nothing while it cannot be read", async () => {
+  it("holds a refill whose submit answer was lost, and the next round sends nothing while it cannot be read", async () => {
     const hold = new RefillHold(validity, () => sentAt);
     const requests: string[] = [];
     const round = async (seen: () => Promise<boolean | null>, now: number) => {
       const held = await hold.check(seen, async () => now);
       if (held.state === "pending") return held;
       requests.push("refill");
-      return hold.send(unknownSubmit, unknownSubmitHash);
+      return hold.send(lostAfterSend(hold, unreachable));
     };
-    // Round 1: nothing held; the submit's outcome is unknown and it is held by its hash.
+    // Round 1: nothing held; the connection drops after the bytes left, so it is held by its hash.
     expect(await round(async () => null, sentAt)).toEqual({ status: "unknown", txHash: H });
     // Round 2, after its validity: the lookup fails, which proves nothing, so no write.
     expect(await round(async () => absentOrUnknown(unreachable), sentAt + validity + 1)).toEqual({ state: "pending", txHash: H });
@@ -204,7 +208,10 @@ describe("a refill sent but not seen landing", () => {
 
   it("holds an acknowledged refill until the chain shows it", async () => {
     const hold = new RefillHold(validity, () => sentAt);
-    await hold.send(async () => ({ status: "submitted", txHash: H }), unknownSubmitHash);
+    await hold.send(async () => {
+      hold.dispatching(H);
+      return { status: "submitted", txHash: H };
+    });
     expect(await hold.check(async () => absentOrUnknown(notFound), async () => sentAt + 1)).toEqual({ state: "pending", txHash: H });
     expect(await hold.check(async () => true, async () => sentAt + 2)).toEqual({ state: "landed", txHash: H });
     expect(await hold.check(async () => true, async () => sentAt + 3)).toEqual({ state: "none" });
@@ -212,15 +219,16 @@ describe("a refill sent but not seen landing", () => {
 
   it("releases a refill the chain shows absent after its validity ended", async () => {
     const hold = new RefillHold(validity, () => sentAt);
-    await hold.send(unknownSubmit, unknownSubmitHash);
+    expect(await hold.send(lostAfterSend(hold, badGateway))).toEqual({ status: "unknown", txHash: H });
+    expect(await hold.check(async () => absentOrUnknown(notFound), async () => sentAt + validity - 1)).toEqual({ state: "pending", txHash: H });
     expect(await hold.check(async () => absentOrUnknown(notFound), async () => sentAt + validity + 1)).toEqual({ state: "lapsed", txHash: H });
   });
 
-  it("holds nothing for a request that waits for the owner, and passes on a failure that sent nothing", async () => {
+  it("holds nothing for a request that waits for the owner, and passes on a failure before anything was sent", async () => {
     const hold = new RefillHold(validity, () => sentAt);
-    await hold.send(async () => ({ status: "needs-cosign" }), unknownSubmitHash);
+    await hold.send(async () => ({ status: "needs-cosign" }));
     expect(hold.open).toBeUndefined();
-    await expect(hold.send(() => Promise.reject(new Error("1508429 lovelace are missing")), unknownSubmitHash)).rejects.toThrow(/missing/);
+    await expect(hold.send(() => Promise.reject(new Error("1508429 lovelace are missing")))).rejects.toThrow(/missing/);
     expect(hold.open).toBeUndefined();
   });
 });

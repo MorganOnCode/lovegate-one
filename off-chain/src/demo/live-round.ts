@@ -1,11 +1,7 @@
 // What the live demo agent does in a round, apart from the chain reads that
 // decide it, so the order of its choices can be checked on its own.
 
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-
-import { readAddressUTxOs } from "../providers.js";
-import { chainTime } from "../vault.js";
-import { type BuiltTx, core, type IFetcher, type MeshWallet, output, resolveTxHash, SLOT_CONFIG_NETWORK, slotToBeginUnixTime, type TxBuilder, validity } from "@meshsdk/core";
+import { resolveTxHash } from "@meshsdk/core";
 
 export const ADA = 1_000_000n;
 
@@ -73,41 +69,63 @@ export function absentOrUnknown(err: unknown): false | null {
 
 /**
  * A refill the agent sent and has not seen land. Its hash is held from the
- * moment it is known, before any read that can fail, and while it is held
- * the agent builds no other refill: it is released only once the chain shows
- * it, or once its validity has ended with the chain showing it absent. A
- * lookup that fails proves nothing and keeps it held.
+ * moment its bytes go to the submitter, before the submit can answer or fail,
+ * and while it is held the agent builds no other refill: it is released only
+ * once the chain shows it, or once its validity has ended with the chain
+ * showing it absent. A lookup that fails proves nothing and keeps it held.
  */
 export class RefillHold {
   open: { txHash: string; until: number } | undefined;
+  private dispatched: string | undefined;
 
   /**
    * `validityMs` bounds how long after its build a sent refill can still land
-   * (its validity, with a margin); `wallNow` is read after the build, so the
-   * bound it gives is never earlier than the refill's own.
+   * (its validity, with a margin); `wallNow` is read at the submit, after the
+   * build, so the bound it gives is never earlier than the refill's own.
    */
   constructor(
     private readonly validityMs: number,
     private readonly wallNow: () => number = Date.now,
   ) {}
 
-  /** Send one refill through `request`; a submit whose outcome is unknown is held by its hash. */
-  async send<R extends { status: string }>(
-    request: () => Promise<R>,
-    unknownHash: (err: unknown) => string | null,
-  ): Promise<R | { status: "unknown"; txHash: string }> {
-    let r: R;
+  /**
+   * The provider a refill is built and submitted through: every submit is
+   * held by its hash first. A lost answer, a timeout or a 5xx after the bytes
+   * left cannot tell whether the transaction reached the node.
+   */
+  watch<P extends { submitTx(tx: string): Promise<string> }>(provider: P): P {
+    return new Proxy(provider, {
+      get: (target, prop) => {
+        if (prop === "submitTx") {
+          return (tx: string) => {
+            this.dispatching(resolveTxHash(tx));
+            return target.submitTx(tx);
+          };
+        }
+        const v = Reflect.get(target, prop, target);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+  }
+
+  /** A refill's bytes are about to go to the submitter. */
+  dispatching(txHash: string): void {
+    this.dispatched = txHash;
+    this.open = { txHash, until: this.wallNow() + this.validityMs };
+  }
+
+  /**
+   * Send one refill through `request`. A failure after its bytes were
+   * dispatched is an unknown outcome, already held; one before is rethrown.
+   */
+  async send<R>(request: () => Promise<R>): Promise<R | { status: "unknown"; txHash: string }> {
+    this.dispatched = undefined;
     try {
-      r = await request();
+      return await request();
     } catch (err) {
-      const txHash = unknownHash(err);
-      if (!txHash) throw err;
-      this.open = { txHash, until: this.wallNow() + this.validityMs };
-      return { status: "unknown", txHash };
+      if (this.dispatched === undefined) throw err;
+      return { status: "unknown", txHash: this.dispatched };
     }
-    const sent = (r as { status: string; txHash?: unknown }).txHash;
-    if (r.status === "submitted" && typeof sent === "string") this.open = { txHash: sent, until: this.wallNow() + this.validityMs };
-    return r;
   }
 
   /** The held refill was seen landing. */

@@ -21,8 +21,8 @@ import {
 import { chainTime, SPEND_TTL_MS, Vault } from "../vault.js";
 import { unknownSubmitHash } from "../providers.js";
 import { requirePublicPreprod } from "./live-boundary.js";
-import { checkedCallPayment } from "./live-call.js";
-import { absentOrUnknown, ADA, FLOAT_FEE_RESERVE, RefillHold, reserveRefill, roundStep } from "./live-round.js";
+import { checkedCallPayment, refillSeen } from "./live-call.js";
+import { ADA, FLOAT_FEE_RESERVE, RefillHold, reserveRefill, roundStep } from "./live-round.js";
 
 // The live demo's agent: the demo agent (agent.ts) on a loop that does not
 // end, so a console shows a vault at work. Each round it does one thing:
@@ -137,7 +137,7 @@ function client() {
   const v = d?.vaults.find((x) => x.name === name);
   if (!d || !v) throw new Error(`No vault ${name} in deployments/${record}.json`);
   if (v.budget.policyId !== "") throw new Error(`${name} budgets a token; the live agent pays ADA`);
-  return { d, agent: new AgentClient(new Vault({ provider, network }, v, contextOf(d)), wallet, { onCosign: queueWriter(d) }) };
+  return { d, agent: new AgentClient(new Vault({ provider: hold.watch(provider), network }, v, contextOf(d)), wallet, { onCosign: queueWriter(d) }) };
 }
 
 /**
@@ -231,18 +231,9 @@ async function redeem(txHash: string): Promise<void> {
 // margin covers slot rounding.
 const hold = new RefillHold(SPEND_TTL_MS + 60_000);
 
-/** On chain (true), shown absent by a 404 (false), or unknown when the lookup failed (null). */
-async function txSeen(txHash: string): Promise<boolean | null> {
-  try {
-    return (await provider.fetchUTxOs(txHash)).length > 0;
-  } catch (err) {
-    return absentOrUnknown(err);
-  }
-}
-
 /** Send a refill through the hold and follow it: its hash reaches the panel before any wait. */
 async function sendRefill(agent: AgentClient, amount: bigint, what: string): Promise<void> {
-  const r = await hold.send(() => agent.requestRefill(amount), unknownSubmitHash);
+  const r = await hold.send(() => agent.requestRefill(amount));
   if (r.status === "unknown") return log(`${what}: sent as ${r.txHash}, outcome unknown; nothing more is sent until the chain shows it or its validity ends`);
   if (r.status === "needs-cosign") return log(`asked the owner to co-sign ${what}: ${r.pending.id}`);
   log(`sent ${what} without a co-sign: ${r.txHash}; waiting for it to land`);
@@ -293,13 +284,13 @@ log(`live agent for ${name} on ${env.network}: a round every ${roundMs / 1000} s
 for (let round = 1; ; round++) {
   try {
     // Reconcile a held refill first, so this round's balances are read after it.
-    const held = await hold.check(txSeen, () => chainTime(provider));
+    const { d, agent } = client();
+    const held = await hold.check((h) => refillSeen(provider, h, agent.vault), () => chainTime(provider));
     if (held.state === "pending") {
       log(`round ${round}: refill ${held.txHash} is not seen on chain yet; spending nothing until it lands or its validity ends`);
     } else {
       if (held.state === "landed") log(`refill ${held.txHash} landed`);
       if (held.state === "lapsed") log(`refill ${held.txHash} did not land before its validity ended; it can no longer land`);
-      const { d, agent } = client();
       const s = await agent.status();
       log(`round ${round}: budget left ${ada(s.budgetLeft)}, float ${ada(s.float)}, in the vault ${ada(s.vaultBalance)}${s.frozen ? ", fleet FROZEN" : ""}`);
       const waiting = waitingRequest(d, await chainTime(provider));
