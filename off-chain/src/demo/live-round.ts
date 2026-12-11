@@ -3,6 +3,8 @@
 
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 
+import { readAddressUTxOs } from "../providers.js";
+import { chainTime } from "../vault.js";
 import { type BuiltTx, core, type IFetcher, type MeshWallet, output, resolveTxHash, SLOT_CONFIG_NETWORK, slotToBeginUnixTime, type TxBuilder, validity } from "@meshsdk/core";
 
 export const ADA = 1_000_000n;
@@ -94,7 +96,7 @@ export async function landRefill(
   try {
     await wait(r.txHash);
   } catch (err) {
-    console.error(err);
+    console.error(`waiting for refill ${r.txHash}: ${quietFailure(err)}`);
     log(`sent a refill of the float (${r.txHash}) but did not see it land in time; no payment this round`);
     return false;
   }
@@ -149,67 +151,95 @@ export function unsettledOf(cbor: string, intent: Intent): Unsettled {
 
 /** The chain reads settling needs; each throws when the chain cannot be read. */
 export type SettleReads = {
-  /** The outputs a transaction created, or null when the chain does not show it. */
-  outputsOf(txHash: string): Promise<{ address: string; lovelace: bigint }[] | null>;
-  /** The outputs an address holds now, as hash#index. */
+  /** The transaction as the chain shows it, or null when it does not show it. */
+  tx(txHash: string): Promise<{ valid: boolean; outputs: { index: number; address: string; consumed: boolean }[] } | null>;
+  /** The outputs an address holds now, as hash#index; a failed read throws, never answers empty. */
   utxosAt(address: string): Promise<string[]>;
+  /** The chain's time at its latest block, in ms. */
+  now(): Promise<number>;
 };
 
 /**
  * Where an unsettled transaction stands, read where the next round reads:
- * - landed: the chain shows every output it pays, and none of the outputs it
- *   spends is still listed at the `watched` addresses (the float and the
- *   vault), so balances read now already count it;
- * - lagging: it landed, but an address index still lists what it spent;
- * - failed: the chain shows it without the outputs it pays, so its scripts
- *   failed and only its collateral moved;
- * - lapsed: still not on chain a margin after its end of validity;
- * - open: not on chain yet, and it may still land.
+ * - landed: the chain shows it with its scripts passed, and at each `watched`
+ *   address (the float and the vault) the index lists none of the outputs it
+ *   spent and every output it made there, unless a later transaction has
+ *   already spent that output; balances read now count it;
+ * - lagging: it landed, but an address index is behind it;
+ * - failed: the chain shows it with its scripts failed: only its collateral moved;
+ * - lapsed: the chain's own time is a margin past its end of validity and it
+ *   is still not shown;
+ * - open: not shown yet, and it may still land.
  * A read that fails throws, and the transaction stays unsettled.
  */
-export async function settle(u: Unsettled, chain: SettleReads, watched: string[], now: number): Promise<"landed" | "lagging" | "failed" | "lapsed" | "open"> {
-  const made = await chain.outputsOf(u.txHash);
-  if (made === null) return u.until !== null && now >= u.until + LAPSE_MARGIN_MS ? "lapsed" : "open";
-  const left = made.map((o) => `${o.address} ${o.lovelace}`);
-  for (const o of u.outputs) {
-    const i = left.indexOf(`${o.address} ${o.lovelace}`);
-    if (i < 0) return "failed";
-    left.splice(i, 1);
+export async function settle(u: Unsettled, chain: SettleReads, watched: string[]): Promise<"landed" | "lagging" | "failed" | "lapsed" | "open"> {
+  const shown = await chain.tx(u.txHash);
+  if (shown === null) {
+    if (u.until === null) return "open";
+    const now = await chain.now();
+    if (!Number.isFinite(now)) throw new Error("the chain's time could not be read");
+    return now >= u.until + LAPSE_MARGIN_MS ? "lapsed" : "open";
   }
+  if (!shown.valid) return "failed";
   for (const address of watched) {
     const held = await chain.utxosAt(address);
     if (u.inputs.some((i) => held.includes(i))) return "lagging";
+    const made = shown.outputs.filter((o) => o.address === address && !o.consumed);
+    if (made.some((o) => !held.includes(`${u.txHash}#${o.index}`))) return "lagging";
   }
   return "landed";
 }
 
-/** The reads `settle` needs, through a Mesh provider; a 404 or no outputs for the transaction means the chain does not show it. */
-export function chainReads(provider: Pick<IFetcher, "fetchUTxOs" | "fetchAddressUTxOs">): SettleReads {
+/** A failure as a status or a fixed category, never the provider's own words, for a log. */
+export function quietFailure(err: unknown): string {
+  let status: unknown;
+  try {
+    status = JSON.parse(err instanceof Error ? err.message : String(err))?.status;
+  } catch {
+    status = undefined;
+  }
+  if (typeof status === "number") return `HTTP ${status}`;
+  const e = err as { name?: unknown; code?: unknown };
+  return [typeof e?.name === "string" ? e.name : "Error", typeof e?.code === "string" ? e.code : ""].filter(Boolean).join(" ");
+}
+
+/** Whether a Mesh provider error is an HTTP 404. */
+function notFound(err: unknown): boolean {
+  return quietFailure(err) === "HTTP 404";
+}
+
+type Row = { address?: unknown; output_index?: unknown; collateral?: unknown; consumed_by_tx?: unknown };
+
+/**
+ * The reads `settle` needs, through a Blockfrost-compatible API (Blockfrost,
+ * Demeter, Yaci Store): the transaction's script validity and outputs as the
+ * chain shows them, address listings that fail closed (readAddressUTxOs), and
+ * the chain's own time.
+ */
+export function chainReads(provider: IFetcher): SettleReads {
   return {
-    async outputsOf(txHash) {
+    async tx(txHash) {
+      let tx: { hash?: unknown; valid_contract?: unknown };
       try {
-        const made = await provider.fetchUTxOs(txHash);
-        // A provider may answer an unknown hash with no outputs rather than a
-        // 404: that is "not shown", never "shown without what it pays".
-        if (made.length === 0) return null;
-        return made.map((u) => ({
-          address: u.output.address,
-          lovelace: BigInt(u.output.amount.find((a) => a.unit === "lovelace")?.quantity ?? "0"),
-        }));
+        tx = await provider.get(`txs/${txHash}`);
       } catch (err) {
-        let status: unknown;
-        try {
-          status = JSON.parse(String(err))?.status;
-        } catch {
-          // not the provider's JSON error: rethrown below
-        }
-        if (status === 404) return null;
+        if (notFound(err)) return null;
         throw err;
       }
+      if (tx?.hash !== txHash || typeof tx.valid_contract !== "boolean") throw new Error("the transaction lookup answered something else");
+      const utxos: { outputs?: Row[] } = await provider.get(`txs/${txHash}/utxos`);
+      if (!Array.isArray(utxos?.outputs)) throw new Error("the transaction's outputs were not listed");
+      return {
+        valid: tx.valid_contract,
+        outputs: utxos.outputs
+          .filter((o) => o.collateral !== true)
+          .map((o) => ({ index: Number(o.output_index), address: String(o.address), consumed: typeof o.consumed_by_tx === "string" })),
+      };
     },
     async utxosAt(address) {
-      return (await provider.fetchAddressUTxOs(address)).map((u) => `${u.input.txHash}#${u.input.outputIndex}`);
+      return (await readAddressUTxOs(provider, address)).map((u) => `${u.input.txHash}#${u.input.outputIndex}`);
     },
+    now: () => chainTime(provider),
   };
 }
 
@@ -224,22 +254,26 @@ function writeJournal(file: string, u: Unsettled): void {
 
 /**
  * Record every submit through `provider` in `file` before it is sent, with
- * the intent `intent` gives for it from the outputs it pays. A submit with no
- * intent is refused before anything is sent, as is one while another
- * transaction is unsettled.
+ * the intent `intent` gives for it from the outputs it pays, and tell `sent`
+ * its hash. A submit with no intent is refused before anything is sent, as is
+ * any submit at all, the same bytes again included, while a transaction is
+ * unsettled.
  */
 export function journalSubmits(
   provider: { submitTx(cbor: string): Promise<string> },
   file: string,
   intent: (outputs: Unsettled["outputs"]) => Intent | null,
+  sent: (txHash: string) => void = () => {},
 ): void {
   const submit = provider.submitTx.bind(provider);
   provider.submitTx = async (cbor: string) => {
     const meant = intent(unsettledOf(cbor, { kind: "payment", amount: 0n, fee: 0n }).outputs);
     if (!meant) throw new Error("a submit with no intent recorded; nothing was sent");
     const open = readJournal(file);
-    if (open && open.txHash !== resolveTxHash(cbor)) throw new Error(`transaction ${open.txHash} is not settled yet; nothing was sent`);
-    writeJournal(file, unsettledOf(cbor, meant));
+    if (open) throw new Error(`transaction ${open.txHash} is not settled yet; nothing was sent`);
+    const u = unsettledOf(cbor, meant);
+    writeJournal(file, u);
+    sent(u.txHash);
     return submit(cbor);
   };
 }
@@ -259,7 +293,6 @@ export async function holdForJournal(
   file: string,
   chain: SettleReads,
   watched: string[],
-  now: number,
   log: (line: string) => void,
   late: (u: Unsettled) => Promise<void>,
 ): Promise<boolean> {
@@ -267,9 +300,9 @@ export async function holdForJournal(
   if (!u) return false;
   let outcome: Awaited<ReturnType<typeof settle>>;
   try {
-    outcome = await settle(u, chain, watched, now);
+    outcome = await settle(u, chain, watched);
   } catch (err) {
-    console.error(err);
+    console.error(`settling transaction ${u.txHash}: ${quietFailure(err)}`);
     log(`holding: transaction ${u.txHash} could not be looked up on chain; spending nothing until it can`);
     return true;
   }

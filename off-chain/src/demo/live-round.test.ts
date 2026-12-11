@@ -170,10 +170,17 @@ describe("a transaction the agent sent and has not settled", () => {
     return { built, float: await wallet.getChangeAddress(), outputs, input: `${"5e".repeat(32)}#0` };
   }
   const journalFile = () => join(mkdtempSync(join(tmpdir(), "live-journal-")), "journal.json");
-  const reads = (made: { address: string; lovelace: string }[] | null, at: Record<string, string[]> = {}): SettleReads => ({
-    outputsOf: async () => made && made.map((o) => ({ address: o.address, lovelace: BigInt(o.lovelace) })),
+  /** The chain as `settle` reads it: the transaction shown with these outputs (or not at all), what each address lists, and its time. */
+  const reads = (
+    made: { address: string; lovelace: string }[] | null,
+    at: Record<string, string[]> = {},
+    opts: { valid?: boolean; consumed?: number[]; now?: number } = {},
+  ): SettleReads => ({
+    tx: async () => made && { valid: opts.valid ?? true, outputs: made.map((o, index) => ({ index, address: o.address, consumed: (opts.consumed ?? []).includes(index) })) },
     utxosAt: async (address) => at[address] ?? [],
+    now: async () => opts.now ?? 0,
   });
+  const changeOf = (outputs: { address: string }[], float: string) => outputs.findIndex((o) => o.address === float);
 
   it("is recorded before the provider is asked: hash, end of validity, what it spends and what it pays", async () => {
     const { built, outputs, input } = await sent();
@@ -185,13 +192,16 @@ describe("a transaction the agent sent and has not settled", () => {
         throw new Error("socket hang up");
       },
     };
-    journalSubmits(provider, file, () => ({ kind: "payment", amount: ADA, fee: 0n }));
+    const told: string[] = [];
+    journalSubmits(provider, file, () => ({ kind: "payment", amount: ADA, fee: 0n }), (h) => told.push(h));
     await expect(provider.submitTx(built.signedTx!)).rejects.toThrow("socket hang up");
     expect(seen).toEqual({ txHash: built.txHash, until: built.validity?.until, kind: "payment", amount: "1000000", fee: "0", inputs: [input], outputs });
     expect(readJournal(file)).toEqual(seen);
+    // The agent hears the hash before the provider answers, so a lost answer reads as sent.
+    expect(told).toEqual([built.txHash]);
   });
 
-  it("refuses another submit while one is unsettled, before the provider is asked", async () => {
+  it("refuses every submit while one is unsettled, the same bytes again included, before the provider is asked", async () => {
     const first = await sent();
     const other = await sent();
     const file = journalFile();
@@ -199,31 +209,42 @@ describe("a transaction the agent sent and has not settled", () => {
     const provider = { submitTx: async (cbor: string) => (asked.push(cbor), "") };
     journalSubmits(provider, file, () => ({ kind: "payment", amount: ADA, fee: 0n }));
     await provider.submitTx(first.built.signedTx!);
+    markReported(file, first.built.txHash);
     await expect(provider.submitTx(other.built.signedTx!)).rejects.toThrow(`transaction ${first.built.txHash} is not settled yet; nothing was sent`);
+    await expect(provider.submitTx(first.built.signedTx!)).rejects.toThrow(`transaction ${first.built.txHash} is not settled yet; nothing was sent`);
     expect(asked).toEqual([first.built.signedTx]);
+    // The journal still says it was reported: a second delivery does not reset it.
+    expect(readJournal(file)?.reported).toBe(true);
   });
 
-  it("has landed once the chain shows what it pays and the float no longer lists what it spent", async () => {
+  it("has landed once the float lists its change and no longer lists what it spent", async () => {
     const { built, outputs, float, input } = await sent();
     const u = unsettledOf(built.signedTx!, { kind: "payment", amount: ADA, fee: 0n });
-    expect(await settle(u, reads(outputs, { [float]: ["ab".repeat(32) + "#1"] }), [float], 0)).toBe("landed");
-    expect(await settle(u, reads(outputs, { [float]: [input] }), [float], 0)).toBe("lagging");
+    const change = `${built.txHash}#${changeOf(outputs, float)}`;
+    expect(await settle(u, reads(outputs, { [float]: [change] }), [float])).toBe("landed");
+    expect(await settle(u, reads(outputs, { [float]: [input, change] }), [float])).toBe("lagging");
+    // An index behind the transaction lists neither: empty is not landed.
+    expect(await settle(u, reads(outputs, { [float]: [] }), [float])).toBe("lagging");
+    // Its change already spent by a later transaction is not looked for.
+    expect(await settle(u, reads(outputs, { [float]: [] }, { consumed: [changeOf(outputs, float)] }), [float])).toBe("landed");
   });
 
-  it("has failed when the chain shows it without what it pays", async () => {
+  it("has failed when the chain shows its scripts failed", async () => {
     const { built, outputs, float } = await sent();
     const u = unsettledOf(built.signedTx!, { kind: "refill", amount: 8n * ADA, fee: ADA });
-    expect(await settle(u, reads(outputs.slice(1)), [float], 0)).toBe("failed");
+    expect(await settle(u, reads(outputs, {}, { valid: false }), [float])).toBe("failed");
   });
 
-  it("stays open while it can still land, and has lapsed a margin after its end of validity", async () => {
+  it("stays open while the chain's time allows it to land, and has lapsed a margin after its end of validity", async () => {
     const { built, float } = await sent();
     const u = unsettledOf(built.signedTx!, { kind: "payment", amount: ADA, fee: 0n });
     const until = built.validity!.until!;
-    expect(await settle(u, reads(null), [float], until - 60_000)).toBe("open");
-    expect(await settle(u, reads(null), [float], until + LAPSE_MARGIN_MS - 1)).toBe("open");
-    expect(await settle(u, reads(null), [float], until + LAPSE_MARGIN_MS)).toBe("lapsed");
-    expect(await settle({ ...u, until: null }, reads(null), [float], until + 2 * LAPSE_MARGIN_MS)).toBe("open");
+    expect(await settle(u, reads(null, {}, { now: until - 60_000 }), [float])).toBe("open");
+    expect(await settle(u, reads(null, {}, { now: until + LAPSE_MARGIN_MS - 1 }), [float])).toBe("open");
+    expect(await settle(u, reads(null, {}, { now: until + LAPSE_MARGIN_MS }), [float])).toBe("lapsed");
+    expect(await settle({ ...u, until: null }, reads(null, {}, { now: until + 2 * LAPSE_MARGIN_MS }), [float])).toBe("open");
+    // A tip that cannot be read keeps it unsettled.
+    await expect(settle(u, { ...reads(null), now: async () => Number.NaN }, [float])).rejects.toThrow("the chain's time could not be read");
   });
 
   it("holds the round while the chain cannot be read, then hands a late confirmation over once", async () => {
@@ -238,22 +259,48 @@ describe("a transaction the agent sent and has not settled", () => {
     await expect(provider.submitTx(built.signedTx!)).rejects.toThrow();
     const lines: string[] = [];
     const late: string[] = [];
-    const round = (r: SettleReads) => holdForJournal(file, r, [float], 0, (l) => lines.push(l), async (u) => void late.push(u.txHash));
+    const round = (r: SettleReads) => holdForJournal(file, r, [float], (l) => lines.push(l), async (u) => void late.push(u.txHash));
     const unreadable: SettleReads = {
-      outputsOf: async () => {
+      ...reads(null),
+      tx: async () => {
         throw new Error("its /txs read failed");
       },
-      utxosAt: async () => [],
     };
+    const change = { [float]: [`${built.txHash}#${changeOf(outputs, float)}`] };
     expect(await round(unreadable)).toBe(true);
     expect(await round(reads(null))).toBe(true);
-    expect(await round(reads(outputs))).toBe(false);
-    expect(await round(reads(outputs))).toBe(false);
+    expect(await round(reads(outputs, change))).toBe(false);
+    expect(await round(reads(outputs, change))).toBe(false);
     expect(late).toEqual([built.txHash]);
     expect(lines).toEqual([
       `holding: transaction ${built.txHash} could not be looked up on chain; spending nothing until it can`,
       `holding: transaction ${built.txHash} was sent and is not seen on chain yet; spending nothing until it lands or lapses`,
     ]);
+  });
+
+  it("logs a failed lookup as its status and the transaction, never the provider's words", async () => {
+    const { built, float } = await sent();
+    const file = journalFile();
+    const provider = { submitTx: async (_c: string) => "" };
+    journalSubmits(provider, file, () => ({ kind: "payment", amount: ADA, fee: 0n }));
+    await provider.submitTx(built.signedTx!);
+    // A provider error as Mesh throws it, carrying its answer's body and headers.
+    const marker = "disposable-marker-7f3a";
+    const failing: SettleReads = {
+      ...reads(null),
+      tx: async () => {
+        throw JSON.stringify({ data: { message: marker }, headers: { project_id: marker }, status: 429 });
+      },
+    };
+    const errors: string[] = [];
+    const error = console.error;
+    console.error = (...args: unknown[]) => void errors.push(args.map(String).join(" "));
+    try {
+      await holdForJournal(file, failing, [float], () => {}, async () => {});
+    } finally {
+      console.error = error;
+    }
+    expect(errors).toEqual([`settling transaction ${built.txHash}: HTTP 429`]);
   });
 
   it("adds nothing to the log for a confirmation already reported", async () => {
@@ -264,7 +311,8 @@ describe("a transaction the agent sent and has not settled", () => {
     await provider.submitTx(built.signedTx!);
     markReported(file, built.txHash);
     const late: string[] = [];
-    expect(await holdForJournal(file, reads(outputs), [float], 0, () => {}, async (u) => void late.push(u.txHash))).toBe(false);
+    const change = { [float]: [`${built.txHash}#${changeOf(outputs, float)}`] };
+    expect(await holdForJournal(file, reads(outputs, change), [float], () => {}, async (u) => void late.push(u.txHash))).toBe(false);
     expect([late, readJournal(file)]).toEqual([[], null]);
   });
 });
@@ -273,20 +321,50 @@ describe("a transaction the agent sent and has not settled", () => {
 // is thrown as JSON text with its status.
 describe("the chain reads that settle a transaction", () => {
   const thrown = (status: number) => JSON.stringify({ data: { status_code: status, error: "Not Found", message: "The requested component has not been found." }, headers: {}, status });
-  const fetching = (answer: () => Promise<unknown[]>) =>
-    chainReads({ fetchUTxOs: answer as never, fetchAddressUTxOs: async () => [{ input: { txHash: "ab".repeat(32), outputIndex: 1 }, output: { address: "addr_test1", amount: [] } }] });
+  const hash = "ab".repeat(32);
+  /** A Blockfrost-compatible provider answering each path from `answers`; a path it lacks throws a 500. */
+  const provider = (answers: Record<string, () => Promise<unknown>>, listed: unknown[] = []) =>
+    chainReads({
+      get: async (url: string) => (answers[url] ?? (async () => Promise.reject(thrown(500))))(),
+      fetchAddressUTxOs: async () => listed,
+    } as never);
 
-  it("reads a 404, or no outputs, as the chain not showing the transaction", async () => {
-    expect(await fetching(async () => Promise.reject(thrown(404))).outputsOf("ab".repeat(32))).toBeNull();
-    expect(await fetching(async () => []).outputsOf("ab".repeat(32))).toBeNull();
+  it("reads a 404 as the chain not showing the transaction", async () => {
+    expect(await provider({ [`txs/${hash}`]: async () => Promise.reject(thrown(404)) }).tx(hash)).toBeNull();
   });
 
   it("throws on any other failure, so the transaction stays unsettled", async () => {
-    await expect(fetching(async () => Promise.reject(thrown(429))).outputsOf("ab".repeat(32))).rejects.toBe(thrown(429));
+    await expect(provider({ [`txs/${hash}`]: async () => Promise.reject(thrown(429)) }).tx(hash)).rejects.toBe(thrown(429));
+  });
+
+  it("reads its scripts' result and its outputs, leaving out collateral", async () => {
+    const reads = provider({
+      [`txs/${hash}`]: async () => ({ hash, valid_contract: false }),
+      [`txs/${hash}/utxos`]: async () => ({
+        outputs: [
+          { address: "addr_test1a", output_index: 0, collateral: false, consumed_by_tx: null },
+          { address: "addr_test1b", output_index: 1, collateral: false, consumed_by_tx: "cd".repeat(32) },
+          { address: "addr_test1c", output_index: 2, collateral: true, consumed_by_tx: null },
+        ],
+      }),
+    });
+    expect(await reads.tx(hash)).toEqual({
+      valid: false,
+      outputs: [
+        { index: 0, address: "addr_test1a", consumed: false },
+        { index: 1, address: "addr_test1b", consumed: true },
+      ],
+    });
   });
 
   it("lists what an address holds as hash#index", async () => {
-    expect(await fetching(async () => []).utxosAt("addr_test1")).toEqual([`${"ab".repeat(32)}#1`]);
+    const reads = provider({}, [{ input: { txHash: hash, outputIndex: 1 }, output: { address: "addr_test1", amount: [] } }]);
+    expect(await reads.utxosAt("addr_test1")).toEqual([`${hash}#1`]);
+  });
+
+  it("throws when an address listing fails, rather than reading it as empty", async () => {
+    // Mesh's provider answers [] when its request fails; the listing behind it fails too.
+    await expect(provider({}, []).utxosAt("addr_test1")).rejects.toThrow("Could not read addr_test1");
   });
 });
 

@@ -11,9 +11,10 @@ import { join } from "node:path";
 
 import { config as loadDotenv } from "dotenv";
 import { TxBuilder, YaciProvider } from "@meshsdk/core";
+import { TxPlanError } from "@meshsdk/transaction";
 import { describe, expect, it } from "vitest";
 
-import { chainReads, holdForJournal, journalSubmits, readJournal, signCallKeepingReserve } from "../src/demo/live-round.js";
+import { chainReads, holdForJournal, journalSubmits, readJournal, type SettleReads, signCallKeepingReserve } from "../src/demo/live-round.js";
 import { devnetNetwork, fundedAccount, poll, waitForHash } from "./devnet.js";
 
 for (const path of ["../.env", ".env.local", ".env"]) {
@@ -25,6 +26,13 @@ const canRun = indexerUrl !== "";
 
 const ADA = 1_000_000n;
 const intent = () => ({ kind: "payment" as const, amount: ADA, fee: 0n });
+
+/**
+ * The agent's chain reads on the devnet. Its end of validity is a preprod
+ * time worked out from a devnet slot, so the chain's own time never reads as
+ * past it here: a payment not yet indexed stays open, never lapsed.
+ */
+const devnetReads = (provider: YaciProvider): SettleReads => ({ ...chainReads(provider), now: async () => 0 });
 
 /** What `seller` holds from transaction `txHash`, in lovelace. */
 async function paidBy(provider: YaciProvider, seller: string, txHash: string): Promise<bigint[]> {
@@ -52,11 +60,9 @@ async function paidBy(provider: YaciProvider, seller: string, txHash: string): P
       await waitForHash(real, call.signed.txHash);
       expect(await paidBy(real, seller.address, call.signed.txHash)).toEqual([ADA]);
       // The next round settles it once the float's index shows the spend.
-      // `now` 0: the devnet's slots are not preprod's, so its end of validity
-      // is not read as a time here.
       const quiet: string[] = [];
       await poll(
-        () => holdForJournal(journal, chainReads(real), [agent.address], 0, (l) => quiet.push(l), async () => {}),
+        () => holdForJournal(journal, devnetReads(real), [agent.address], (l) => quiet.push(l), async () => {}),
         (held) => !held,
         60,
         1000,
@@ -87,14 +93,27 @@ async function paidBy(provider: YaciProvider, seller: string, txHash: string): P
       journalSubmits(fresh, journal, intent);
       const again = await signCallKeepingReserve(new TxBuilder({ network, provider: fresh }), agent.wallet, seller.address, ADA);
       if (!("signed" in again)) throw new Error("the float refused a third 1 ADA call");
-      // Built and signed, but refused before the provider is asked.
-      await expect(again.signed.submit()).rejects.toThrow(`transaction ${lost.signed.txHash} is not settled yet; nothing was sent`);
+      // Built and signed, but refused before the provider is asked: Mesh
+      // wraps the journal's refusal in a TxPlanError and keeps it as cause.
+      const refused = await again.signed.submit().then(
+        () => null,
+        (err: unknown) => err,
+      );
+      expect(refused).toBeInstanceOf(TxPlanError);
+      expect(((refused as TxPlanError).cause as Error).message).toBe(`transaction ${lost.signed.txHash} is not settled yet; nothing was sent`);
+      expect(dispatched).toEqual([]);
+      // The same bytes again are refused the same way.
+      const same = await fresh.submitTx(lost.signed.signedTx!).then(
+        () => null,
+        (err: unknown) => err as Error,
+      );
+      expect(same?.message).toBe(`transaction ${lost.signed.txHash} is not settled yet; nothing was sent`);
       expect(dispatched).toEqual([]);
 
       const lines: string[] = [];
       const late: string[] = [];
       await poll(
-        () => holdForJournal(journal, chainReads(fresh), [agent.address], 0, (l) => lines.push(l), async (u) => void late.push(u.txHash)),
+        () => holdForJournal(journal, devnetReads(fresh), [agent.address], (l) => lines.push(l), async (u) => void late.push(u.txHash)),
         (held) => !held,
         60,
         1000,
