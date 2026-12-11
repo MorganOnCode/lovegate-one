@@ -40,6 +40,14 @@ function networkOf(value: string | undefined): Network {
 // Request headers the relay passes to Koios: no cookie, origin, referer or
 // Authorization of the local page leaves the machine. Koios gets an
 // Authorization header only from the configured KOIOS_API_KEY.
+/**
+ * Mesh's packages, resolved from the console's own install, the linked
+ * off-chain package's imports included. That package checks a provider's kind
+ * by its class (KoiosProvider), which a second copy of Mesh would not match:
+ * a Koios provider the page made would then be read with Blockfrost's paths.
+ */
+export const MESH_PACKAGES = ["@meshsdk/core", "@meshsdk/core-cst", "@meshsdk/common", "@meshsdk/provider", "@meshsdk/transaction", "@meshsdk/wallet"];
+
 const KOIOS_REQUEST_HEADERS = new Set(["accept", "accept-encoding", "content-length", "content-type", "host"]);
 
 export function localFiles(network: Network, hosted: boolean): Plugin {
@@ -172,7 +180,8 @@ export default defineConfig(({ command, mode, isPreview }) => {
   const { pageKeys: keys, relay: blockfrost } =
     command === "serve" && !isPreview ? consoleProvider(env, network, relay) : { pageKeys: {}, relay: null };
   return {
-    envDir: envRoot,
+    envDir: root,
+    resolve: { dedupe: MESH_PACKAGES },
     // No variable reaches the page by prefix; the network and keys go through define.
     envPrefix: ["AGENT_CONSOLE_UNUSED_"],
     define: { __PROVIDER_KEYS__: JSON.stringify(keys), __NETWORK__: JSON.stringify(network), __OWNER_RELAY__: JSON.stringify(relay), __BLOCKFROST_RELAY__: JSON.stringify(blockfrost !== null) },
