@@ -463,9 +463,11 @@ describe("the operator's word that the chain was checked", () => {
   it("keeps owner actions off, the press saved, when the signer's read without a receipt is of another fleet", async () => {
     // The signer was replaced by one acting on a new fleet since this page last read it.
     const NEW = "preprod:4d1e2c3b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f00f#0";
-    const { p, storage } = await failedFreeze(() => json(404, { error: "no action of unknown outcome has that job id" }), { fleet: NEW, unresolved: null });
+    // The page shows this fleet; its last reading of the signer named it too.
+    const signer = { ready: true, fleet: FLEET, shown: FLEET as string | null };
+    const { p, storage } = await failedFreeze(() => json(404, { error: "no action of unknown outcome has that job id" }), { fleet: NEW, unresolved: null }, signer);
     // A reading of the signer the page started before this acknowledgment.
-    const older = p.owner.signerReading();
+    const before = p.owner.signerReading();
     expect(await p.owner.acknowledge()).toBe(false);
     expect(p.owner.ready()).toBe(false);
     expect(p.recoveries.at(-1)!.text).toContain("the signer now acts on another fleet");
@@ -483,11 +485,29 @@ describe("the operator's word that the chain was checked", () => {
     expect(p.recoveries.at(-1)).toMatchObject({ ack: false });
     expect(await p.owner.acknowledge()).toBe(false);
     expect(posts(p.calls).length).toBe(sent);
-    older();
-    p.owner.redraw();
+    // The reading started before the acknowledgment's lands naming this fleet: it is not fresh.
+    before(() => (signer.fleet = FLEET));
     expect(p.recoveries.at(-1)).toMatchObject({ ack: false });
-    // Only a reading started after it, here naming this fleet again, offers it.
-    p.owner.signerReading()();
+    // Two later readings answering in the order they started: this fleet,
+    // which offers the acknowledgment, then the replacement's, which takes it away.
+    const first = p.owner.signerReading();
+    const second = p.owner.signerReading();
+    first(() => (signer.fleet = FLEET));
+    expect(p.recoveries.at(-1)).toMatchObject({ ack: true });
+    second(() => (signer.fleet = NEW));
+    expect(p.recoveries.at(-1)).toMatchObject({ ack: false });
+    // Two readings answering out of order: the newer names the replacement's
+    // fleet, then the older's answer naming this fleet is dropped.
+    const older = p.owner.signerReading();
+    const newer = p.owner.signerReading();
+    newer(() => (signer.fleet = NEW));
+    older(() => (signer.fleet = FLEET));
+    expect(signer.fleet).toBe(NEW);
+    expect(p.recoveries.at(-1)).toMatchObject({ ack: false });
+    expect(await p.owner.acknowledge()).toBe(false);
+    expect(posts(p.calls).length).toBe(sent);
+    // A reading started after them, naming this fleet again, offers it.
+    p.owner.signerReading()(() => (signer.fleet = FLEET));
     expect(p.recoveries.at(-1)).toMatchObject({ ack: true });
   });
 

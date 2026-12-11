@@ -80,6 +80,8 @@ export function ownerActions(deps: {
   let running = false;
   /** Readings of the signer the page started (signerReading). */
   let reads = 0;
+  /** The newest of those whose answer was published: an older answer landing after it is dropped. */
+  let published = 0;
   /**
    * Set, to the readings started by then, when an acknowledgment's own read
    * found the signer acting on another fleet than the page's last reading of
@@ -436,16 +438,20 @@ export function ownerActions(deps: {
     held: hold,
 
     /**
-     * The page starts a reading of the signer; call the answer once that
-     * reading is what `ackFleet` answers from. A reading started after an
-     * acknowledgment found the signer on another fleet ends that staleness,
-     * and the recovery line is drawn again from it.
+     * The page starts a reading of the signer, and passes the answer's
+     * publication of signer and hold state to the function returned. An
+     * answer that lands after a newer reading's answer is dropped, so
+     * readings that overlap never put an older signer state back. A reading
+     * started after an acknowledgment found the signer on another fleet ends
+     * that staleness, and the recovery line is drawn again from it.
      */
-    signerReading(): () => void {
+    signerReading(): (publish: () => void) => void {
       const n = ++reads;
-      return () => {
-        if (staleSince === null || n <= staleSince) return;
-        staleSince = null;
+      return (publish) => {
+        if (n < published) return;
+        published = n;
+        publish();
+        if (staleSince !== null && n > staleSince) staleSince = null;
         redraw();
       };
     },

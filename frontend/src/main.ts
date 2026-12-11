@@ -158,27 +158,29 @@ let shownFleet: string | null = null;
 async function readOwnerSigner(d: DeploymentRecord): Promise<void> {
   if (!hosted) return;
   let info: { connection?: string; fleet?: string | null; latest?: string | null; unresolved?: string | null; unresolvedFleet?: string | null } | null = null;
-  const landed = owner.signerReading();
+  const publish = owner.signerReading();
   try {
     const res = await fetch("/api/owner/info");
     info = res.ok && (res.headers.get("content-type") ?? "").includes("json") ? await res.json() : null;
   } catch {
     info = null;
   }
-  // Assigned together, after the read, so no click sees a half-updated state.
-  if (info?.fleet && info.fleet === fleetIdentity(d) && info.connection?.startsWith(`${network} via `)) {
-    ownerSigner = { connection: info.connection, fleet: info.fleet, latest: typeof info.latest === "string" ? info.latest : null };
-    signerMismatch = "";
-  } else {
-    ownerSigner = null;
-    signerMismatch = info
-      ? "This server's owner signer acts on another deployment or network than this page shows, so owner actions are off."
-      : "This server's owner signer is not answering, so owner actions are off until it does.";
-  }
-  landed();
-  // A job the signer holds as of unknown outcome keeps owner actions off
-  // before any control is drawn, though this page never pressed it.
-  if (typeof info?.unresolved === "string") owner.held(info.unresolved, info.unresolvedFleet ?? undefined);
+  // Published together, after the read, so no click sees a half-updated
+  // state, and not at all when a newer reading's answer landed first.
+  publish(() => {
+    if (info?.fleet && info.fleet === fleetIdentity(d) && info.connection?.startsWith(`${network} via `)) {
+      ownerSigner = { connection: info.connection, fleet: info.fleet, latest: typeof info.latest === "string" ? info.latest : null };
+      signerMismatch = "";
+    } else {
+      ownerSigner = null;
+      signerMismatch = info
+        ? "This server's owner signer acts on another deployment or network than this page shows, so owner actions are off."
+        : "This server's owner signer is not answering, so owner actions are off until it does.";
+    }
+    // A job the signer holds as of unknown outcome keeps owner actions off
+    // before any control is drawn, though this page never pressed it.
+    if (typeof info?.unresolved === "string") owner.held(info.unresolved, info.unresolvedFleet ?? undefined);
+  });
 }
 
 /**
