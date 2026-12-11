@@ -11,12 +11,13 @@
 import { existsSync } from "node:fs";
 
 import { config as loadDotenv } from "dotenv";
-import { type NetworkInput, output, TxBuilder, YaciProvider } from "@meshsdk/core";
+import { type NetworkInput, YaciProvider } from "@meshsdk/core";
 import { describe, expect, it } from "vitest";
 
 import { AgentClient, cosignAndSubmit, type PendingCosign } from "../src/agent.js";
 import { hasBundledBlueprint } from "../src/blueprint.js";
-import { ADA as LIVE_ADA, FLOAT_FEE_RESERVE, reserveRefill, roundStep, signCallKeepingReserve } from "../src/demo/live-round.js";
+import { checkedCallPayment } from "../src/demo/live-call.js";
+import { ADA as LIVE_ADA, FLOAT_FEE_RESERVE, reserveRefill, roundStep } from "../src/demo/live-round.js";
 import {
   ADA_BUDGET,
   type BudgetAsset,
@@ -140,17 +141,10 @@ const lovelaceAt = async (provider: YaciProvider, address: string) =>
       expect((await vault.read())!.lovelace).toBe(vaultBefore - quote.outflow);
       expect(roundStep({ frozen: false, waiting: false, round: 4, cosignEvery: 6, float: floatAfter, price: LIVE_ADA })).toBe("buy");
 
-      // The next call, built and signed as the live agent builds it: from one
-      // read of the float, signed by the agent's wallet once the reserve holds.
+      // The next call, through the live agent's own payment step: built from
+      // one read of the float and signed by the agent's wallet once the reserve holds.
       const sellerBefore = await lovelaceAt(provider, seller.address);
-      const builder = new TxBuilder({ network, provider });
-      const payer = await builder.readPayer(agent.wallet);
-      const call = await signCallKeepingReserve(
-        payer,
-        LIVE_ADA,
-        () => builder.build([output({ address: seller.address, value: [{ unit: "lovelace", quantity: LIVE_ADA.toString() }] })], { payer }),
-        (built) => built.sign({ signers: agent.wallet }),
-      );
+      const call = await checkedCallPayment({ network, provider }, agent.wallet, seller.address, LIVE_ADA);
       if (!("signed" in call)) throw new Error(`the call was refused at ${call.refused.held} lovelace`);
       await call.signed.submit();
       await waitForHash(provider, call.signed.txHash);

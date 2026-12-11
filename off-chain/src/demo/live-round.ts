@@ -58,12 +58,79 @@ export async function signCallKeepingReserve<T extends { fee: bigint | string }>
 }
 
 /**
- * Where a refill sent but not seen landing stands: seen on chain, past the
- * end of its validity (after which it can never land), or still pending.
+ * Whether a lookup of a transaction that failed says it is not on chain:
+ * only a 404 does. Any other failure leaves it unknown (null).
  */
-export function unresolvedRefill(seen: boolean, now: number, validUntil: number): "landed" | "lapsed" | "pending" {
-  if (seen) return "landed";
-  return now > validUntil ? "lapsed" : "pending";
+export function absentOrUnknown(err: unknown): false | null {
+  let status = Number.NaN;
+  try {
+    status = Number(JSON.parse(String(err))?.status);
+  } catch {
+    // not Mesh's JSON error text: unknown
+  }
+  return status === 404 ? false : null;
+}
+
+/**
+ * A refill the agent sent and has not seen land. Its hash is held from the
+ * moment it is known, before any read that can fail, and while it is held
+ * the agent builds no other refill: it is released only once the chain shows
+ * it, or once its validity has ended with the chain showing it absent. A
+ * lookup that fails proves nothing and keeps it held.
+ */
+export class RefillHold {
+  open: { txHash: string; until: number } | undefined;
+
+  /**
+   * `validityMs` bounds how long after its build a sent refill can still land
+   * (its validity, with a margin); `wallNow` is read after the build, so the
+   * bound it gives is never earlier than the refill's own.
+   */
+  constructor(
+    private readonly validityMs: number,
+    private readonly wallNow: () => number = Date.now,
+  ) {}
+
+  /** Send one refill through `request`; a submit whose outcome is unknown is held by its hash. */
+  async send<R extends { status: string }>(
+    request: () => Promise<R>,
+    unknownHash: (err: unknown) => string | null,
+  ): Promise<R | { status: "unknown"; txHash: string }> {
+    let r: R;
+    try {
+      r = await request();
+    } catch (err) {
+      const txHash = unknownHash(err);
+      if (!txHash) throw err;
+      this.open = { txHash, until: this.wallNow() + this.validityMs };
+      return { status: "unknown", txHash };
+    }
+    const sent = (r as { status: string; txHash?: unknown }).txHash;
+    if (r.status === "submitted" && typeof sent === "string") this.open = { txHash: sent, until: this.wallNow() + this.validityMs };
+    return r;
+  }
+
+  /** The held refill was seen landing. */
+  landed(): void {
+    this.open = undefined;
+  }
+
+  /**
+   * Read-only reconciliation before a round spends anything: "none" when
+   * nothing is held, "landed" or "lapsed" when the held refill settled (and
+   * is released), "pending" while it may still land or cannot be read.
+   */
+  async check(
+    seen: (txHash: string) => Promise<boolean | null>,
+    chainNow: () => Promise<number>,
+  ): Promise<{ state: "none" } | { state: "landed" | "lapsed" | "pending"; txHash: string }> {
+    if (!this.open) return { state: "none" };
+    const { txHash, until } = this.open;
+    const shown = await seen(txHash);
+    const state = shown === true ? "landed" : shown === false && (await chainNow()) > until ? "lapsed" : "pending";
+    if (state !== "pending") this.open = undefined;
+    return { state, txHash };
+  }
 }
 
 /**

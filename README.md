@@ -399,9 +399,12 @@ relayed for this network:
   and the payment's own fee, keep the 4 ADA. The refill is the co-sign amount,
   or 6 ADA when that is more, cut to what the budget left pays with its
   protocol fee; when not even 6 ADA fits, it asks for none and says so. A
-  refill it sends is logged with its hash before it waits for it to land, and
-  one not seen landing is an unknown outcome, never sent again: the agent
-  spends nothing until the chain shows it or its validity has ended. With the
+  refill it sends is logged with its hash before it waits for it to land. A
+  refill not seen landing, or one whose submit answered with an unknown
+  outcome, is held by its hash and never sent again: each round first looks
+  it up, and the agent spends nothing until the chain shows it, or shows it
+  absent after its validity has ended. A lookup that fails keeps it held, and
+  the round reads the vault and float only after that. With the
   protocol fee a co-sign-sized refill is above the co-sign amount, so it
   waits for the owner too; an unanswered request that expires never leaves
   the float unable to build its replacement.
