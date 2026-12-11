@@ -208,7 +208,9 @@ export async function settle(u: Unsettled, chain: SettleReads, watched: string[]
       if (spender === null) return "lagging";
       const next = await chain.tx(spender);
       if (!next?.valid || !next.inputs.includes(`${u.txHash}#${index}`)) return "lagging";
-      if (!next.outputs.some((x) => x.address === address && held.includes(`${spender}#${x.index}`))) return "lagging";
+      // The same rule one step on: its listed outputs there, none the chain says was spent.
+      const listedNext = next.outputs.filter((x) => x.address === address && held.includes(`${spender}#${x.index}`));
+      if (listedNext.length === 0 || listedNext.some((x) => x.spentBy !== null)) return "lagging";
     }
   }
   return "landed";

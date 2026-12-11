@@ -175,11 +175,11 @@ describe("a transaction the agent sent and has not settled", () => {
   const reads = (
     made: { address: string; lovelace: string }[] | null,
     at: Record<string, string[]> = {},
-    opts: { valid?: boolean; spentBy?: Record<number, string>; spender?: { hash: string; inputs: string[]; outputs?: { index: number; address: string }[]; valid?: boolean }; now?: number; inputShown?: boolean } = {},
+    opts: { valid?: boolean; spentBy?: Record<number, string>; spender?: { hash: string; inputs: string[]; outputs?: { index: number; address: string; spentBy?: string }[]; valid?: boolean }; now?: number; inputShown?: boolean } = {},
   ): SettleReads => ({
     tx: async (h) =>
       opts.spender && h === opts.spender.hash
-        ? { valid: opts.spender.valid ?? true, inputs: opts.spender.inputs, outputs: (opts.spender.outputs ?? []).map((o) => ({ ...o, spentBy: null })) }
+        ? { valid: opts.spender.valid ?? true, inputs: opts.spender.inputs, outputs: (opts.spender.outputs ?? []).map((o) => ({ ...o, spentBy: o.spentBy ?? null })) }
         : made
           ? { valid: opts.valid ?? true, inputs: [], outputs: made.map((o, index) => ({ index, address: o.address, spentBy: opts.spentBy?.[index] ?? null })) }
           : // The transaction its input came from, which the chain does show.
@@ -258,6 +258,19 @@ describe("a transaction the agent sent and has not settled", () => {
     const spent = { spentBy: { [i]: later }, spender: { hash: later, inputs: [`${built.txHash}#${i}`], outputs: [{ index: 0, address: float }] } };
     expect(await settle(u, reads(outputs, { [float]: [`${built.txHash}#${i}`] }, spent), [float])).toBe("lagging");
     expect(await settle(u, reads(outputs, { [float]: [`${built.txHash}#${i}`, `${later}#0`] }, spent), [float])).toBe("lagging");
+  });
+
+  it("holds while the float lists a later transaction's output the chain says was spent, even beside one that was not", async () => {
+    const { built, outputs, float } = await sent();
+    const u = unsettledOf(built.signedTx!, { kind: "payment", amount: ADA, fee: 0n });
+    const i = changeOf(outputs, float);
+    const later = "1a".repeat(32);
+    const spender = { hash: later, inputs: [`${built.txHash}#${i}`], outputs: [{ index: 0, address: float }, { index: 1, address: float, spentBy: "2b".repeat(32) }] };
+    const spent = { spentBy: { [i]: later }, spender };
+    expect(await settle(u, reads(outputs, { [float]: [`${later}#1`] }, spent), [float])).toBe("lagging");
+    expect(await settle(u, reads(outputs, { [float]: [`${later}#0`, `${later}#1`] }, spent), [float])).toBe("lagging");
+    // Once the index drops the spent one, the valid one stands.
+    expect(await settle(u, reads(outputs, { [float]: [`${later}#0`] }, spent), [float])).toBe("landed");
   });
 
   it("stays unsettled when the chain lists other outputs than the ones it was signed with", async () => {
