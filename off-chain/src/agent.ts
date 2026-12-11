@@ -2,6 +2,8 @@ import {
   type BuiltTx,
   core,
   type InsufficientFundsDetails,
+  metadata,
+  type MetadataValueInput,
   deserializeDatum,
   minCoin,
   networkConfig,
@@ -268,7 +270,8 @@ export class AgentClient {
   /**
    * Pay a seller `amount` of the budget asset from the float. When the float
    * cannot pay, refill it first: what the payment lacks, or up to
-   * `floatTarget` when the budget and the vault allow. Before a refill is
+   * `floatTarget` when the budget and the vault allow. A `memo` goes into the
+   * payment as transaction metadata (a tool invoice's CIP-20 message). Before a refill is
    * sent or queued, the seller's transaction is built against the float's
    * outputs as they will be after the refill: a refill goes only when the
    * payment would then be affordable, and a payment the budget left cannot
@@ -280,12 +283,20 @@ export class AgentClient {
    * co-sign is queued through `onCosign` and returned; call `pay` again once
    * the owner has co-signed it.
    */
-  async pay(to: string, amount: bigint, wait: (txHash: string) => Promise<void>): Promise<PayResult> {
+  async pay(
+    to: string,
+    amount: bigint,
+    wait: (txHash: string) => Promise<void>,
+    opts: { memo?: { label: number; value: MetadataValueInput } } = {},
+  ): Promise<PayResult> {
     const d = this.vault.deployment;
     const net = networkConfig(this.vault.input.network);
     if (!to.startsWith(net.networkId === 0 ? "addr_test1" : "addr1")) throw new ClientRefusal("network", `${to} is not an address on this network`);
     const builder = () => new TxBuilder({ network: this.vault.input.network, provider: this.vault.input.provider });
-    const payParts = [output({ address: to, value: [{ unit: this.unit, quantity: amount.toString() }] })];
+    const payParts = [
+      output({ address: to, value: [{ unit: this.unit, quantity: amount.toString() }] }),
+      ...(opts.memo ? [metadata({ metadataLabel: opts.memo.label, value: opts.memo.value })] : []),
+    ];
     // One read of the float: the payment's affordability, the refill built
     // for it and the check of the float after that refill all use it.
     const floatNow = await this.floatPayer();

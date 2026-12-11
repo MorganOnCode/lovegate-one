@@ -22,6 +22,7 @@ off-chain/.seller-spent
 off-chain/.live-unsettled.json
 # An owner step the chain confirmed that the record or queue has not taken in.
 off-chain/.owner-unreconciled.json
+off-chain/.gateway-state.json
 off-chain/pending/
 # Devnet logs
 .yaci-devnet.log

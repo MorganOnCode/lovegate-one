@@ -12,3 +12,4 @@ export * from "./refusal.js";
 export * from "./vault.js";
 export { fleetIdentity, vaultIdentity } from "./demo/live-boundary.js";
 export { failureOf, stoppedBeforeSigning } from "./demo/owner-receipt.js";
+export * from "./tools.js";

@@ -156,5 +156,22 @@ live-agent name url="http://localhost:4402/quote": _ready
 owner-signer: _ready
     env -u OWNER_MNEMONIC -u PROTOCOL_MNEMONIC -u SELLER_MNEMONIC -u AGENT_MNEMONIC node --import tsx src/demo/owner-signer-server.ts
 
+# The tool gateway: a free catalog (GET /tools) and three paid tools an agent
+# rents one call at a time. Like the seller, it gets only its public address
+# (GATEWAY_ADDRESS, or from .env.local) and no wallet key.
+tool-gateway: _ready
+    env -u OWNER_MNEMONIC -u PROTOCOL_MNEMONIC -u SELLER_MNEMONIC -u AGENT_MNEMONIC GATEWAY_ADDRESS="${GATEWAY_ADDRESS:-$(grep -E '^GATEWAY_ADDRESS=' .env.local | cut -d= -f2-)}" npx tsx src/demo/gateway.ts
+
+# Rent one call of a tool from the terminal, paid from a vault agent's float:
+# list | trail <address> [limit] | read <address> | tx-check <cbor file>.
+# The agent gets its own key and the gateway's address, and no other key.
+rent name *args: _ready
+    unset OWNER_MNEMONIC PROTOCOL_MNEMONIC SELLER_MNEMONIC; GATEWAY_ADDRESS="${GATEWAY_ADDRESS:-$(grep -E '^GATEWAY_ADDRESS=' .env.local | cut -d= -f2-)}"; AGENT_MNEMONIC=$(node -e 'const k = JSON.parse(require("fs").readFileSync(".agent-keys.json", "utf8"))[process.argv[1]]; if (!k) process.exit(1); process.stdout.write(k)' {{quote(name)}}) && export GATEWAY_ADDRESS AGENT_MNEMONIC && exec npx tsx src/demo/renter.ts {{quote(name)}} {{args}}
+
+# Write an unsigned refill of a vault (or one with its fee cut: cut-fee) as
+# CBOR hex, for the transaction check tool. Nothing is signed or sent.
+sample-tx name ada out flag="": _ready
+    unset OWNER_MNEMONIC PROTOCOL_MNEMONIC SELLER_MNEMONIC; AGENT_MNEMONIC=$(node -e 'const k = JSON.parse(require("fs").readFileSync(".agent-keys.json", "utf8"))[process.argv[1]]; if (!k) process.exit(1); process.stdout.write(k)' {{quote(name)}}) && export AGENT_MNEMONIC && exec npx tsx src/demo/sample-tx.ts {{quote(name)}} {{ada}} {{quote(out)}} {{flag}}
+
 clean:
     @rm -rf node_modules dist
