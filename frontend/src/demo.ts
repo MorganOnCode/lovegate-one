@@ -89,7 +89,8 @@ const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySe
 
 // ---------------------------------------------------------------- state
 
-type ChainVault = { open: boolean; balance: number; used: number; at: number };
+/** `asked` is when the read began, `at` when it answered. */
+type ChainVault = { open: boolean; balance: number; used: number; at: number; asked: number };
 type Job = {
   id?: string;
   action?: string;
@@ -132,6 +133,10 @@ const S = {
   queueFiles: null as Set<string> | null,
   /** Re-reading the record, fleet and queue after another page's owner job ended. */
   remoteRefresh: false,
+  /** When the last successful deployment read, fleet read and queue read began or ended. */
+  deploymentAt: 0,
+  fleetAt: 0,
+  queueAt: 0,
   /** The one vault the signer's "Add 50 test ADA" funds. */
   depositVault: null as string | null,
   /** The last finished action at each control, kept until the next press there. */
@@ -342,6 +347,13 @@ function ownerOff(): string {
   return "";
 }
 
+// One signer read at a time: the chain refresh and the short poll share it.
+let signerRead: Promise<void> | null = null;
+function readSignerShared(d: DeploymentRecord): Promise<void> {
+  signerRead ??= readSigner(d).finally(() => (signerRead = null));
+  return signerRead;
+}
+
 async function readSigner(d: DeploymentRecord): Promise<void> {
   type Unreconciled = { kind: "limits" | "cosign" | "unreadable"; vault: string | null; hash: string | null; confirmed: boolean; signed?: boolean };
   let info: { connection?: string; fleet?: string | null; depositVault?: string | null; running?: string | null; unreconciled?: Unreconciled | null } | null = null;
@@ -354,10 +366,14 @@ async function readSigner(d: DeploymentRecord): Promise<void> {
   }
   S.signer = Boolean(info?.fleet && info.fleet === fleetIdentity(d) && info.connection?.startsWith(`${network} via `));
   S.depositVault = S.signer ? (info?.depositVault ?? null) : null;
-  const wasRunning = S.signerRunning;
-  S.signerRunning = S.signer && typeof info?.running === "string" ? info.running : null;
-  // Idle is not the result: what that job changed is read before any control opens.
-  if (wasRunning && !S.signerRunning && !S.job) void afterRemoteJob();
+  // Only the signer's own verified answer ends a job: an outage or a mismatched
+  // answer keeps the last one known, so an outage never reads as its result.
+  if (S.signer) {
+    const wasRunning = S.signerRunning;
+    S.signerRunning = typeof info?.running === "string" ? info.running : null;
+    // Idle is not the result: what that job changed is read before any control opens.
+    if (wasRunning && S.signerRunning !== wasRunning && !S.job) void afterRemoteJob();
+  }
   // The signer's word on a confirmed step its files missed holds for every
   // page and survives a reload; without the signer, the last word stands.
   const kept = S.signer ? (info?.unreconciled ?? null) : undefined;
@@ -727,9 +743,11 @@ function smooth(key: string, target: number): number {
 // ---------------------------------------------------------------- reading
 
 async function readDeployment(): Promise<void> {
+  const asked = Date.now();
   const res = await fetch("/api/deployment");
   if (!res.ok) throw new Error(`No deployment for ${network} on this server.`);
   S.d = parseDeployment(await res.text());
+  S.deploymentAt = asked;
   if (S.limitsStale && S.d?.txs.some((t) => t.txHash === S.limitsStale!.hash)) S.limitsStale = null;
   pickHero();
 }
@@ -768,6 +786,7 @@ async function readLiveOnce(): Promise<void> {
   S.pendingError = pending === null;
   if (pending) {
     S.queueFiles = new Set(pending.map((item) => item.file));
+    S.queueAt = Date.now();
     S.pending = pending.flatMap((item) => {
       // The same per-row check the CLI applies; a malformed row is not offered for signing.
       const row = item.request === undefined ? undefined : queueRow(item.file, JSON.stringify(item.request));
@@ -784,22 +803,24 @@ async function readLiveOnce(): Promise<void> {
 async function readChain(): Promise<void> {
   const d = S.d;
   if (!d) return;
-  await readSigner(d);
+  await readSignerShared(d);
   pickHero();
   draw();
   try {
     const asked = Date.now();
     const fleet = await new Fleet(input, fleetOf(d)).read();
     if (asked >= S.fleetSettledAt) S.frozen = fleet.frozen;
+    S.fleetAt = asked;
   } catch {
     // Left as last read: the stop panel says so through the agent's own log too.
   }
   for (const v of d.vaults) {
     try {
       const vault = new Vault(input, v, contextOf(d));
+      const asked = Date.now();
       const state = await vault.read();
       const now = Date.now();
-      S.vaults.set(v.name, state ? { open: true, balance: toAda(state.balance), used: toAda(v.maxSpend - budgetLeft(v, state.state, now)), at: now } : { open: false, balance: 0, used: 0, at: now });
+      S.vaults.set(v.name, state ? { open: true, balance: toAda(state.balance), used: toAda(v.maxSpend - budgetLeft(v, state.state, now)), at: now, asked } : { open: false, balance: 0, used: 0, at: now, asked });
       if (state && v.name === S.hero?.name) S.wallet = { ada: toAda((await floatHoldings(vault)).lovelace), at: Date.now() };
     } catch {
       // One unreadable vault keeps its last reading.
@@ -848,8 +869,16 @@ async function afterRemoteJob(): Promise<void> {
   S.remoteRefresh = true;
   draw();
   try {
-    await readLive(true);
-    await chainSettled();
+    // Controls reopen only on a queue, record, fleet and hero vault read that
+    // all began after the job ended; a failed one is read again.
+    const since = Date.now();
+    for (;;) {
+      await readLive(true);
+      await chainSettled();
+      const hero = S.hero ? S.vaults.get(S.hero.name) : undefined;
+      if (S.queueAt >= since && S.deploymentAt >= since && S.fleetAt >= since && (!S.hero || (hero?.asked ?? 0) >= since)) break;
+      await new Promise((r) => setTimeout(r, 5_000));
+    }
   } finally {
     S.remoteRefresh = false;
     draw();
@@ -860,10 +889,10 @@ async function afterRemoteJob(): Promise<void> {
 // job another page starts is seen within seconds; one ask at a time.
 let signerAsk = false;
 async function pollSigner(): Promise<void> {
-  if (signerAsk || S.job || !S.d || chainRun || document.hidden) return;
+  if (signerAsk || S.job || !S.d || document.hidden) return;
   signerAsk = true;
   try {
-    await readSigner(S.d);
+    await readSignerShared(S.d);
     draw();
   } finally {
     signerAsk = false;
@@ -1658,11 +1687,20 @@ function drawMore(d: DeploymentRecord, v: VaultDeployment, feesText: string, wai
   const off = ownerOff();
   // The form is rebuilt only when what it offers changes, so typed values
   // survive the redraws; its job track and receipt are drawn every time below.
-  const key = `${v.name}:${v.maxSpend}:${v.cosignAbove}:${off}:${waiting}:${Boolean(S.job)}:${ownerHeld()}`;
+  const key = `${v.name}:${v.maxSpend}:${v.cosignAbove}:${staleLimits()}`;
   if (key !== moreDrawn) {
     moreDrawn = key;
-    drawLimitsForm(v, off, waiting);
+    drawLimitsForm(v);
   }
+  // What can be pressed changes in place, so a draft survives a busy signer.
+  const held = ownerHeld();
+  const submit = $<HTMLButtonElement>("#limits-submit");
+  submit.disabled = Boolean(S.job || off || waiting || held);
+  submit.title = off || held || (waiting ? "Answer the waiting refill request first." : "");
+  $("#limits-note").textContent = staleLimits()
+    ? "Your last change is on chain, but this server has not recorded it yet. Another change waits until it has."
+    : held || `Budget ${fmtShort(toAda(v.maxSpend))} ADA a ${per(v.interval)}, approval above ${fmtShort(toAda(v.cosignAbove))} ADA. A change is signed on the server and starts a fresh budget count.`;
+  $("#limits-wait").hidden = !waiting;
   // The trail follows each new history reading on its own, never the form's draft.
   if (S.history !== trailDrawn) {
     trailDrawn = S.history;
@@ -1674,27 +1712,18 @@ function drawMore(d: DeploymentRecord, v: VaultDeployment, feesText: string, wai
   void d;
 }
 
-function drawLimitsForm(v: VaultDeployment, off: string, waiting: boolean): void {
+function drawLimitsForm(v: VaultDeployment): void {
   // Limits
   $("#m-limits-h").textContent = `Change ${v.name}'s limits`;
   const field = (label: string, name: string, value: bigint) =>
     h("label", { class: "field" }, `${label} `, h("input", { name, type: "number", min: "0", step: "any", value: staleLimits() ? "" : String(toAda(value)), required: "" }), " ADA");
-  const submit = h("button", { class: "btn", type: "submit" }, "Sign the change on the server") as HTMLButtonElement;
-  submit.disabled = Boolean(S.job || off || waiting || ownerHeld());
-  if (ownerHeld()) submit.title = ownerHeld();
+  const submit = h("button", { class: "btn", type: "submit", id: "limits-submit" }, "Sign the change on the server") as HTMLButtonElement;
+  submit.disabled = true;
   const form = h(
     "form",
     { class: "limits" },
-    h(
-      "p",
-      {},
-      staleLimits()
-        ? "Your last change is on chain, but this server has not recorded it yet. Another change waits until it has."
-        : ownerHeld()
-          ? ownerHeld()
-        : `Budget ${fmtShort(toAda(v.maxSpend))} ADA a ${per(v.interval)}, approval above ${fmtShort(toAda(v.cosignAbove))} ADA. A change is signed on the server and starts a fresh budget count.`,
-    ),
-    ...(waiting ? [h("p", {}, "Answer the waiting refill request first: a change now would void it.")] : []),
+    h("p", { id: "limits-note" }),
+    h("p", { id: "limits-wait", hidden: "" }, "Answer the waiting refill request first: a change now would void it."),
     field(`Budget per ${per(v.interval)}`, "budget", v.maxSpend),
     field("Approval above", "cosign", v.cosignAbove),
     h("p", { style: "margin-top:8px" }, submit),
