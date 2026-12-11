@@ -159,9 +159,10 @@ describe("the live agent's status, read from its log", () => {
     expect(again.payments.map((p) => p.hash)).toEqual([PAY]);
     expect(again.events.filter((e) => e.kind === "pay")).toMatchObject([{ hash: PAY, text: "Paid the seller 1 ADA for a call. The seller sent the data." }]);
     expect(again.events.filter((e) => e.kind === "refill").map((e) => e.hash)).toEqual([REFILL]);
-    // The next payment's building line ends the kept track.
+    // The next payment starts its own track; the landed one stays beside it until a page has drawn it.
     const next = liveStatus([...lines, "2026-12-11T10:22:00Z building a 1.00 ADA payment for a call"], T("2026-12-11T10:22:01Z"));
     expect(next.payment).toMatchObject({ kind: "payment", stage: 0 });
+    expect(next.earlier).toMatchObject({ kind: "refill", stage: 4, hash: REFILL });
   });
 
   // The agent hears a transaction's hash as it is handed to the provider: a

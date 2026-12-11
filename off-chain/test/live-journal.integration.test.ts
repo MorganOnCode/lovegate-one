@@ -73,8 +73,10 @@ async function paidBy(provider: YaciProvider, seller: string, txHash: string): P
       const lossy = new YaciProvider(indexerUrl, adminUrl);
       const send = lossy.submitTx.bind(lossy);
       let accepted: string | undefined;
+      let refusal = "";
       lossy.submitTx = async (cbor: string) => {
-        accepted = await send(cbor);
+        // A devnet's refusal is the node's own words about disposable keys; the test shows them when the node refuses.
+        accepted = await send(cbor).catch((err: unknown) => void (refusal = String(err).slice(0, 400)));
         throw new Error("socket hang up");
       };
       journalSubmits(lossy, journal, intent);
@@ -82,7 +84,7 @@ async function paidBy(provider: YaciProvider, seller: string, txHash: string): P
       if (!("signed" in lost)) throw new Error("the float refused a second 1 ADA call");
       await expect(lost.signed.submit()).rejects.toThrow();
       // The node took it: only the answer was lost.
-      expect(accepted).toBe(lost.signed.txHash);
+      expect([accepted, refusal]).toEqual([lost.signed.txHash, ""]);
       expect(readJournal(journal)?.txHash).toBe(lost.signed.txHash);
 
       // A fresh agent instance, as after a restart: same journal, its own provider.
