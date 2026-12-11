@@ -149,7 +149,7 @@ function hero(): string {
 <li style="display: flex; align-items: center; gap: 8px">${dot}Deployed on Cardano preprod</li>
 <li style="display: flex; align-items: center; gap: 8px">${dot}3 agents</li>
 <li style="display: flex; align-items: center; gap: 8px">${dot}A recorded agent paying a seller</li>
-<li style="display: flex; align-items: center; gap: 8px">${dot}Every step links to the explorer</li>
+<li style="display: flex; align-items: center; gap: 8px">${dot}Every recorded transaction links to the explorer</li>
 </ul>
 </section>`;
 }
@@ -276,13 +276,13 @@ ${[0, 1, 2, 3].map((i) => `<div class="st" data-cls="t${i}.cls"><span class="tb"
 <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px">
 <p style="flex: 1 1 280px; font-size: 12px; color: var(--muted)">Balances move by each recorded transaction's own amounts, network fees included.</p>
 <div data-if="canFreeze" style="display: none"><button type="button" class="btn stop" data-on="askFreeze" data-dis="busy">Freeze all agents</button></div>
-<div data-if="frozen" style="display: none"><button type="button" class="btn" data-on="unfreeze">Unfreeze all agents</button></div>
+<div data-if="frozen" style="display: none"><button type="button" class="btn" data-on="unfreeze" data-dis="busy">Unfreeze all agents</button></div>
 </div>
 <div data-if="confirm" style="display: none">
 <div role="group" aria-label="Confirm freeze" style="padding: 16px; border: 1px solid var(--danger); border-radius: 10px; background: var(--danger-soft)">
 <p style="font-size: 14px; font-weight: 650; color: var(--danger)">Freeze all agents?</p>
 <p style="font-size: 14px; margin-top: 4px">It takes two transactions: propose, then apply. On preprod that took ${FREEZE_SECONDS} seconds. Each agent's next spend from its vault then fails. You can still close a vault, and money already in an agent's wallet stays spendable.<span data-if="waiting" style="display: none"> The waiting refill request could no longer be signed.</span></p>
-<div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px"><button type="button" class="btn stop" style="background: var(--surface)" data-on="doFreeze">Freeze all agents</button><button type="button" class="btn quiet" data-on="cancelFreeze">Cancel</button></div>
+<div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px"><button type="button" class="btn stop" style="background: var(--surface)" data-on="doFreeze" data-dis="busy">Freeze all agents</button><button type="button" class="btn quiet" data-on="cancelFreeze">Cancel</button></div>
 </div>
 </div>
 </div>

@@ -39,6 +39,8 @@ export interface DemoState {
   noteCls: "" | "ok";
   waiting: boolean;
   secs: number;
+  /** When the waiting request expires, in ms since the epoch: `secs` is read from it, so a suspended tab cannot outlast it. */
+  deadline: number;
   confirm: boolean;
   frozen: boolean;
   refused: boolean;
@@ -82,6 +84,7 @@ export function rest(): DemoState {
     noteCls: "",
     waiting: false,
     secs: REFILL.answerSeconds,
+    deadline: 0,
     confirm: false,
     frozen: false,
     refused: false,
@@ -143,7 +146,14 @@ export class Replay {
     if (!fresh && (s.busy || s.waiting || s.frozen)) return;
     const cost = PAYMENT.price + PAYMENT.networkFee;
     if (!fresh && s.wallet - cost < PAYMENT.walletReserve) {
-      this.set({ note: `Not paying: this call would take agent-3’s wallet (${f2(s.wallet)} test ADA) under the ${PAYMENT.walletReserve} ADA it keeps for network fees, so it waits for a refill. Nothing moved.`, noteCls: "" });
+      this.set({
+        ...ACTIVE,
+        scene: "pay",
+        status: "live",
+        lit: 2,
+        doing: "waiting for a refill: its wallet is near the reserve it keeps for fees",
+        note: `Not paying: this call would take agent-3’s wallet (${f2(s.wallet)} test ADA) under the ${PAYMENT.walletReserve} ADA it keeps for network fees, so it waits for a refill. Nothing moved.`,
+      });
       return;
     }
     const from = fresh ? rest() : s;
@@ -181,13 +191,22 @@ export class Replay {
     if (!fresh && (s.busy || s.frozen || s.waiting)) return;
     this.stop();
     const from = fresh ? rest() : s;
-    this.set({ ...from, ...ACTIVE, scene: "ask", jump: fresh ? "ask" : s.jump, confirm: fresh ? false : s.confirm, waiting: true, secs: REFILL.answerSeconds, lit: 3, status: "wait", doing: "spends nothing until you answer" });
-    this.ticker = setInterval(() => {
-      const now = this.state;
-      if (!now.waiting) return;
-      if (now.secs <= 1) this.unask(`The request expired after ${REFILL.answerSeconds / 60} minutes, so agent-3 withdrew it. Nothing moved.`);
-      else this.set({ secs: now.secs - 1 });
-    }, 1000);
+    const deadline = Date.now() + REFILL.answerSeconds * 1000;
+    this.set({ ...from, ...ACTIVE, scene: "ask", jump: fresh ? "ask" : s.jump, confirm: fresh ? false : s.confirm, waiting: true, deadline, secs: REFILL.answerSeconds, lit: 3, status: "wait", doing: "spends nothing until you answer" });
+    this.ticker = setInterval(() => this.expired(), 1000);
+  }
+
+  /** Re-reads the countdown from the deadline; true once the request has expired and gone. */
+  private expired(): boolean {
+    const s = this.state;
+    if (!s.waiting) return false;
+    const secs = Math.ceil((s.deadline - Date.now()) / 1000);
+    if (secs > 0) {
+      if (secs !== s.secs) this.set({ secs });
+      return false;
+    }
+    this.unask(`The request expired after ${REFILL.answerSeconds / 60} minutes, so agent-3 withdrew it. Nothing moved.`);
+    return true;
   }
 
   /** The request goes without a refill; the figures stay. */
@@ -197,6 +216,7 @@ export class Replay {
   }
 
   approve(): void {
+    if (this.expired()) return;
     const s = this.state;
     if (!s.waiting || s.busy) return;
     // The vault's rules count the refill and its fee against this hour's budget.
@@ -231,7 +251,7 @@ export class Replay {
   }
 
   decline(): void {
-    if (!this.state.waiting || this.state.busy) return;
+    if (this.expired() || !this.state.waiting || this.state.busy) return;
     this.unask(`You declined the ${REFILL.amount} ADA refill. Nothing moved.`);
   }
 
@@ -282,6 +302,7 @@ export class Replay {
   }
 
   doFreeze(): void {
+    if (this.state.busy) return;
     const voided = this.state.waiting;
     this.seq([
       [0, () => this.set({ ...ACTIVE, confirm: false, busy: true, waiting: false, stage: 0, lit: 0, labels: FREEZE_STAGES, doing: "about to be frozen" })],
@@ -305,6 +326,7 @@ export class Replay {
   }
 
   unfreeze(): void {
+    if (this.state.busy) return;
     this.stop();
     this.set({ ...ACTIVE, frozen: false, status: "live", lit: 2, doing: DOING, note: "Unfrozen. agent-3 goes back to work on its next round." });
   }

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { Replay } from "../src/landing/replay";
 
-// The landing page's replay, from review of the handoff build: a waiting
+// The landing page's replay: a waiting
 // request lasts until it is approved, declined or expires; ordinary controls
 // keep the figures shown; and the recorded transactions move them by their
 // own amounts on preprod (payment 6e51ce6f: 1 ADA and a 0.169725 network fee
@@ -63,5 +63,37 @@ describe("landing replay", () => {
     expect(replay.state.refused).toBe(true);
     expect({ vault: replay.state.vault, wallet: replay.state.wallet, used: replay.state.used }).toEqual(before);
     expect(replay.state.hashes).toEqual([]);
+  });
+
+  it("expires a request by its deadline, even when the tab slept through the countdown", () => {
+    replay.ask(false);
+    vi.setSystemTime(Date.now() + 601_000);
+    replay.approve();
+    run(5_000);
+    expect(replay.state.waiting).toBe(false);
+    expect(replay.state.vault).toBe(267.59);
+    expect(replay.state.hashes).toEqual([]);
+  });
+
+  it("finishes a running step before unfreezing or freezing", () => {
+    replay.askFreeze(false);
+    replay.doFreeze();
+    run(5_000);
+    replay.fund();
+    run(600);
+    replay.unfreeze();
+    run(5_000);
+    expect(replay.state.frozen).toBe(true);
+    expect(replay.state.busy).toBe(false);
+    expect(replay.state.vault).toBeCloseTo(317.59, 5);
+  });
+
+  it("shows no earlier payment's receipt beside a payment the fee reserve stops", () => {
+    replay.playPay(false);
+    run(5_000);
+    replay.playPay(false);
+    expect(replay.state.hashes).toEqual([]);
+    expect(replay.state.stage).toBe(-1);
+    expect(replay.state.wallet).toBeCloseTo(5.050275, 5);
   });
 });
