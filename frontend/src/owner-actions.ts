@@ -27,6 +27,7 @@ type Store = Pick<Storage, "getItem" | "setItem" | "removeItem" | "key" | "lengt
  * tab's: the key's tail is the id, the value the action.
  */
 const SAVED = "devex-owner-request:";
+const JOB_ID = /^[0-9a-f]{16}$/;
 
 export function ownerActions(deps: {
   fetch: typeof fetch;
@@ -39,6 +40,12 @@ export function ownerActions(deps: {
   signerLatest: () => string | null;
   /** Why owner actions are off, for a press while they are. */
   offReason: () => string;
+  /**
+   * The fleet of the readings this page shows, when the signer acts on that
+   * fleet; null otherwise. Only then may the operator's word that the chain
+   * was checked be offered and sent, and it names this fleet.
+   */
+  ackFleet: () => string | null;
   wait?: (ms: number) => Promise<void>;
 }) {
   const { ui } = deps;
@@ -50,8 +57,8 @@ export function ownerActions(deps: {
   let lockedJob: string | undefined;
   /** The read-only check the recovery line offers for the job the lock is on. */
   let lockedCheck: () => void = () => {};
-  /** Whether the recovery line offers the operator's acknowledgment for that job. */
-  let lockedAck = false;
+  /** The recovery line as last shown, so it can be drawn again when the page's eligibility to acknowledge changes. */
+  let line: { text: string; retry: () => void; ack: boolean; offered: boolean } | undefined;
   let running = false;
 
   /** Every saved request of this browser's tabs, or "unreadable" when the storage cannot be read. */
@@ -90,6 +97,7 @@ export function ownerActions(deps: {
   }
 
   function clear(requestId: string | undefined): void {
+    line = undefined;
     unresolved = null;
     lockedOn = undefined;
     lockedJob = undefined;
@@ -101,6 +109,18 @@ export function ownerActions(deps: {
     unresolved = what;
     lockedOn = requestId;
     ui.lock();
+  }
+
+  /**
+   * Show the recovery line. `ack` says the outcome cannot be learned from
+   * the signer; the acknowledgment is offered only then and only while the
+   * page shows the fleet the signer acts on, so a line drawn for another
+   * fleet stays read-only.
+   */
+  function show(text: string, retry: () => void, ack: boolean): void {
+    const offered = ack && deps.ackFleet() !== null;
+    line = { text, retry, ack, offered };
+    ui.recovery(text, retry, offered);
   }
 
   /** Poll a started job until it ends; an unreadable status leaves it to be checked again, never resent. */
@@ -116,7 +136,7 @@ export function ownerActions(deps: {
           const res = await deps.fetch(`/api/owner/jobs/${job.id}`);
           if (res.status === 404) {
             markUnresolved(`"${job.action}" (job ${job.id})`, requestId);
-            ui.recovery(
+            show(
               `The server keeps no record of "${job.action}" (job ${job.id}); it may have restarted, so whether it ran is unknown. Check the fleet, the queue and the vault on chain before pressing again.`,
               () => void follow(known, requestId),
               true,
@@ -127,7 +147,7 @@ export function ownerActions(deps: {
           job = await res.json();
         } catch (err) {
           markUnresolved(`"${job.action}" (job ${job.id})`, requestId);
-          ui.recovery(
+          show(
             `The status of "${job.action}" (job ${job.id}) could not be read (${(err as Error).message}); it may still finish. Do not start it again.`,
             () => void follow(known, requestId),
             false,
@@ -142,13 +162,12 @@ export function ownerActions(deps: {
       if (job.state !== "done" && !stoppedBeforeSigning(job.log ?? [])) {
         markUnresolved(`"${job.action}" (job ${job.id})`, requestId);
         lockedJob = job.id;
-        lockedAck = true;
         const finished = job;
         // A check reads the server's record again, of the press or else of
         // the job; the job as last read has ended and would show nothing new.
         lockedCheck =
           requestId === undefined ? () => void follow({ ...finished, state: "running" }, requestId) : () => void recover(requestId, job.action ?? "owner action");
-        ui.recovery(`"${job.action}" (job ${job.id}) ${last.replace(/^failed: /, "") || "stopped"}.`, lockedCheck, true);
+        show(`"${job.action}" (job ${job.id}) ${last.replace(/^failed: /, "") || "stopped"}.`, lockedCheck, true);
         return;
       }
       clear(requestId);
@@ -173,7 +192,7 @@ export function ownerActions(deps: {
     try {
       const res = await deps.fetch(`/api/owner/requests/${requestId}`);
       if (res.status === 404) {
-        ui.recovery(
+        show(
           `The server keeps no record of the "${action}" press (it may have restarted), so whether it ran is unknown. Check the fleet, the queue and the vault on chain before pressing again.`,
           retry,
           true,
@@ -183,7 +202,7 @@ export function ownerActions(deps: {
       if (!res.ok) throw new Error(`status ${res.status}`);
       return await follow(await res.json(), requestId);
     } catch (err) {
-      ui.recovery(`No answer from the server (${(err as Error).message}); the action may have started. Do not press it again.`, retry, false);
+      show(`No answer from the server (${(err as Error).message}); the action may have started. Do not press it again.`, retry, false);
     }
   }
 
@@ -222,22 +241,15 @@ export function ownerActions(deps: {
   /**
    * The signer reports a job it holds as of unknown outcome, perhaps another
    * tab's or an earlier load's: owner actions are off from now, as for a job
-   * this page followed, with the same read-only check. The acknowledgment is
-   * offered only with `ack`, while the signer acts on the fleet this page
-   * shows; otherwise the line stays read-only.
+   * this page followed, with the same read-only check and, where the page
+   * may give it, the acknowledgment.
    */
-  function hold(job: string, ack: boolean): void {
-    if (running || !/^[0-9a-f]{16}$/.test(job)) return;
-    if (unresolved && (lockedJob !== job || lockedAck === ack)) return;
-    if (!unresolved) markUnresolved(`"an earlier owner action" (job ${job})`);
+  function hold(job: string): void {
+    if (running || unresolved || !JOB_ID.test(job)) return;
+    markUnresolved(`"an earlier owner action" (job ${job})`);
     lockedJob = job;
-    lockedAck = ack;
     lockedCheck = () => void follow({ id: job, action: "an earlier owner action", state: "running" }, undefined);
-    ui.recovery(
-      `The server's signer holds job ${job}, whose outcome is not known yet. Check the fleet, the queue and the vault on chain before acting again.`,
-      lockedCheck,
-      ack,
-    );
+    show(`The server's signer holds job ${job}, whose outcome is not known yet. Check the fleet, the queue and the vault on chain before acting again.`, lockedCheck, true);
   }
 
   return {
@@ -299,42 +311,51 @@ export function ownerActions(deps: {
     },
 
     /**
-     * The operator checked the chain of `fleet`, the fleet this page shows.
-     * When the signer holds the job as of unknown outcome, owner actions go
-     * back on only once the signer, which checks that the job ran for that
-     * fleet, confirms it let the job go, or a read of the signer shows it
-     * holds no job; a read showing it holds another job moves the lock to
-     * that one. Otherwise the lock and its recovery line stay. Answers
-     * whether owner actions are back on.
+     * The operator checked the chain of the fleet this page shows. When the
+     * signer holds the job as of unknown outcome, owner actions go back on
+     * only once the signer, which checks that the job ran for that fleet,
+     * answers that it let this job go, or a read of the signer shows it holds
+     * no job; a read showing it holds another job moves the lock to that one.
+     * Otherwise the lock and its recovery line stay. Answers whether owner
+     * actions are back on.
      */
-    async acknowledge(fleet: string | null): Promise<boolean> {
+    async acknowledge(): Promise<boolean> {
       const job = lockedJob;
       let next: string | null = null;
       if (job !== undefined) {
         try {
-          if (fleet === null) throw new Error("this page shows no fleet the signer acts on");
+          const fleet = deps.ackFleet();
+          if (fleet === null) throw new Error("this page does not show the fleet the signer acts on");
           const res = await deps.fetch(`/api/owner/acknowledge/${job}`, { method: "POST", headers: { "x-owner-fleet": fleet } });
-          if (!res.ok) {
-            const refusal: { error?: string } = await res.json().catch(() => ({}));
+          const answer: { acknowledged?: string; error?: string } = await res.json().catch(() => ({}));
+          if (!res.ok || answer.acknowledged !== job) {
             // The signer may have let it go already (another tab acknowledged
-            // it); only a read of what it holds now tells.
-            const info: { unresolved?: string | null } = await (await deps.fetch("/api/owner/info")).json();
-            if (info.unresolved === undefined || info.unresolved === job) throw new Error(refusal.error ?? `status ${res.status}`);
+            // it); only a good read of what it holds now tells.
+            const read = await deps.fetch("/api/owner/info");
+            const info: { unresolved?: unknown } = read.ok ? await read.json() : {};
+            if (info.unresolved !== null && (typeof info.unresolved !== "string" || !JOB_ID.test(info.unresolved) || info.unresolved === job)) {
+              throw new Error(answer.error ?? `status ${res.status}`);
+            }
             next = info.unresolved;
           }
         } catch (err) {
-          ui.recovery(
-            `The signer did not confirm it let job ${job} go (${(err as Error).message}), so owner actions stay off. Try again once it answers.`,
-            lockedCheck,
-            lockedAck,
-          );
+          show(`The signer did not confirm it let job ${job} go (${(err as Error).message}), so owner actions stay off. Try again once it answers.`, lockedCheck, true);
           return false;
         }
       }
       clear(lockedOn);
       if (next === null) return true;
-      hold(next, true);
+      hold(next);
       return false;
+    },
+
+    /**
+     * Draw the recovery line again when the page's eligibility to give the
+     * acknowledgment changed, as when a refresh drew another fleet's
+     * readings; never while a check of the job is running.
+     */
+    redraw(): void {
+      if (line && !running && line.offered !== (line.ack && deps.ackFleet() !== null)) show(line.text, line.retry, line.ack);
     },
 
     held: hold,

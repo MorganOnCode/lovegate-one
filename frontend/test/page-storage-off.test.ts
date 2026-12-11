@@ -74,9 +74,13 @@ const queued = {
   createdAt: (TIP - 60) * 1000,
 };
 
+// While set, the chain's tip is answered only once it resolves: a refresh
+// then waits between its signer reading and its drawing.
+let stall: Promise<void> | null = null;
 const koios: Server = createServer((req, res) => {
   req.resume();
-  req.on("end", () => {
+  req.on("end", async () => {
+    if (req.url === "/koios/api/v1/tip") await stall;
     if (req.url === "/koios/api/v1/tip") return res.end(JSON.stringify([{ block_time: TIP, abs_slot: 112_240_000, block_height: 4_118_230 }]));
     if (req.url === "/koios/api/v1/blocks/latest") return res.writeHead(404).end("{}");
     res.end("[]");
@@ -88,6 +92,7 @@ let app = new Element("main");
 const JOB = "9b1d4c07e2a85f36";
 let held: string | null = null;
 let signerFleet = fleetIdentity(d);
+let served = deployment;
 const requests: { method: string; url: string }[] = [];
 const g = globalThis as unknown as Record<string, unknown>;
 Object.assign(g, {
@@ -115,7 +120,7 @@ globalThis.fetch = (async (input: string, init?: RequestInit) => {
   const url = String(input);
   if (!url.startsWith("/")) return realFetch(input, init);
   requests.push({ method: init?.method ?? "GET", url });
-  if (url === "/api/deployment") return new Response(deployment, { status: 200 });
+  if (url === "/api/deployment") return new Response(served, { status: 200 });
   if (url === "/api/owner/info") return json({ connection: "preprod via Koios public API", fleet: signerFleet, latest: null, unresolved: held });
   // The signer cannot answer an acknowledgment now, and keeps holding the job.
   if (url === `/api/owner/acknowledge/${JOB}`) return new Response(JSON.stringify({ error: "busy" }), { status: 503 });
@@ -123,7 +128,12 @@ globalThis.fetch = (async (input: string, init?: RequestInit) => {
   if (url === "/api/pending") return json([{ file: ID, request: queued }]);
   return new Response("{}", { status: 404 });
 }) as typeof fetch;
-const interval = vi.spyOn(globalThis, "setInterval").mockImplementation((() => 0) as never);
+// The page's periodic refresh, run by the test when it chooses.
+let tick: () => void = () => {};
+const interval = vi.spyOn(globalThis, "setInterval").mockImplementation(((f: () => void) => {
+  tick = f;
+  return 0;
+}) as never);
 
 afterAll(() => {
   globalThis.fetch = realFetch;
@@ -189,5 +199,35 @@ describe("the hosted console's page while a signer acting on another fleet holds
     expect(button("Check again")).toBeDefined();
     expect(button("I checked the chain: turn owner actions back on")).toBeUndefined();
     expect(button("Freeze every agent")!.attrs.disabled).toBe("");
+  }, 60_000);
+});
+
+describe("the hosted console's page while a redeploy is read but not yet drawn", () => {
+  it("sends no acknowledgment from the old fleet's line, and offers it again once the new fleet is drawn", async () => {
+    held = JOB;
+    signerFleet = fleetIdentity(d);
+    served = deployment;
+    await load();
+    const oldAck = button("I checked the chain: turn owner actions back on")!;
+    expect(oldAck).toBeDefined();
+    // The fleet was redeployed; the signer acts on the new one and holds a job.
+    const redeployed = JSON.parse(deployment);
+    redeployed.fleet.seedUtxo.txHash = "4d".repeat(32);
+    served = JSON.stringify(redeployed, null, 2);
+    signerFleet = fleetIdentity(parseDeployment(served));
+    let release!: () => void;
+    stall = new Promise<void>((r) => (release = r));
+    const reads = () => requests.filter((r) => r.url === "/api/owner/info").length;
+    const before = reads();
+    tick();
+    await vi.waitFor(() => expect(reads()).toBeGreaterThan(before));
+    // The old fleet's readings are still on screen: its line sends nothing.
+    await press(oldAck);
+    await vi.waitFor(() => expect(text(app)).toContain(`The signer did not confirm it let job ${JOB} go (this page does not show the fleet the signer acts on)`));
+    expect(button("I checked the chain: turn owner actions back on")).toBeUndefined();
+    expect(requests.filter((r) => r.method !== "GET")).toEqual([]);
+    release();
+    stall = null;
+    await vi.waitFor(() => expect(button("I checked the chain: turn owner actions back on")).toBeDefined());
   }, 60_000);
 });

@@ -148,7 +148,11 @@ declare const __OWNER_RELAY__: boolean;
 const hosted = __OWNER_RELAY__;
 let ownerSigner: { connection: string; fleet: string; latest: string | null } | null = null;
 let signerMismatch = "";
-/** The fleet of the deployment this page last drew, which an acknowledgment names. */
+/**
+ * The fleet whose readings and controls this page shows: set only when they
+ * are drawn, never at the read before, so an acknowledgment never names a
+ * fleet the operator cannot see yet.
+ */
 let shownFleet: string | null = null;
 
 async function readOwnerSigner(d: DeploymentRecord): Promise<void> {
@@ -160,7 +164,6 @@ async function readOwnerSigner(d: DeploymentRecord): Promise<void> {
   } catch {
     info = null;
   }
-  shownFleet = fleetIdentity(d);
   // Assigned together, after the read, so no click sees a half-updated state.
   if (info?.fleet && info.fleet === fleetIdentity(d) && info.connection?.startsWith(`${network} via `)) {
     ownerSigner = { connection: info.connection, fleet: info.fleet, latest: typeof info.latest === "string" ? info.latest : null };
@@ -173,7 +176,7 @@ async function readOwnerSigner(d: DeploymentRecord): Promise<void> {
   }
   // A job the signer holds as of unknown outcome keeps owner actions off
   // before any control is drawn, though this page never pressed it.
-  if (typeof info?.unresolved === "string") owner.held(info.unresolved, ownerSigner !== null);
+  if (typeof info?.unresolved === "string") owner.held(info.unresolved);
 }
 
 /**
@@ -203,7 +206,7 @@ function showRecovery(text: string, retry: () => void, ack: boolean): void {
     const checked = h("button", { type: "button" }, "I checked the chain: turn owner actions back on");
     checked.addEventListener("click", () => {
       recovery.replaceChildren("Telling the server's signer…");
-      void owner.acknowledge(shownFleet).then((on) => {
+      void owner.acknowledge().then((on) => {
         if (!on) return;
         say("Owner actions are back on.");
         void render().catch((err) => say(`Refresh failed: ${(err as Error).message}`));
@@ -222,6 +225,7 @@ const owner = ownerActions({
   signerReady: (fleet) => ownerSigner !== null && (fleet === undefined || ownerSigner.fleet === fleet),
   signerLatest: () => ownerSigner?.latest ?? null,
   offReason: () => ownerOffReason(),
+  ackFleet: () => (ownerSigner !== null && ownerSigner.fleet === shownFleet ? shownFleet : null),
   ui: {
     say,
     recovery: showRecovery,
@@ -688,6 +692,8 @@ async function render(): Promise<void> {
   const res = await fetch("/api/deployment");
   if (!res.ok) {
     app.replaceChildren(h("p", {}, `No deployment for ${network}: run the deploy steps in the README.`));
+    shownFleet = null;
+    owner.redraw();
     return;
   }
   const d = parseDeployment(await res.text());
@@ -742,6 +748,8 @@ async function render(): Promise<void> {
     h("h2", {}, "Agents"),
     h("div", { class: "grid" }, ...agents),
   );
+  shownFleet = fleetIdentity(d);
+  owner.redraw();
   showHistory();
   // Settled before the next refresh may start, so two readings never queue together.
   await Promise.allSettled([allHistory, vesting]);
