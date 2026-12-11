@@ -30,6 +30,7 @@ describe("the live agent's status, read from its log", () => {
 
     lines.push(`2026-12-11T10:14:02Z signed the payment: ${PAY}`);
     expect(liveStatus(lines, now).payment).toEqual({
+      kind: "payment",
       stage: 1,
       hash: PAY,
       since: T("2026-12-11T10:14:02Z"),

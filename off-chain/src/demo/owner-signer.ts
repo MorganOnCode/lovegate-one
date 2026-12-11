@@ -68,7 +68,7 @@ export const DEPOSIT_ADA = "50";
  * this process.
  */
 export function receiptOf(line: string): string | null {
-  const stage = /^\s*stage: (built|signed|sent)(?: ([0-9a-f]{64}))?$/.exec(line);
+  const stage = /^\s*stage: (built|signed|sent|confirmed)(?: ([0-9a-f]{64}))?$/.exec(line);
   if (stage) return `stage: ${stage[1]}${stage[2] ? ` ${stage[2]}` : ""}`;
   const step = /^\s*(fleet (?:un)?frozen \((?:propose|apply)\)|owner co-signed refill|vault [A-Za-z0-9_-]+ (?:limits changed|deposit of \d+ ADA))(?: [0-9a-f]{64})?: ([0-9a-f]{64})$/.exec(line);
   if (step) return `${step[1]}: ${step[2]}`;

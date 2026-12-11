@@ -126,10 +126,23 @@ describe("the owner signer", () => {
   });
 
   // The approved plan: every transaction shows Built, Signed, Sent and On chain.
-  it("passes each transaction's stages to the page in order", async () => {
-    const s = await start({ lines: ["  stage: built", `  stage: signed ${HASH}`, `  stage: sent ${HASH}`, `  vault agent-3 deposit of 50 ADA: ${HASH}`] });
+  // A transaction the chain shows stays confirmed in the receipt even when
+  // writing the deployment record afterwards fails.
+  it("keeps a confirmed transaction confirmed when the record write after it fails", async () => {
+    const s = await start({
+      lines: ["  stage: built", `  stage: signed ${HASH}`, `  stage: sent ${HASH}`, `  stage: confirmed ${HASH}`, "Error: EACCES: permission denied, open 'deployments/preprod.json'"],
+      code: 1,
+    });
     const { id } = await (await s.post("/owner/deposit", { name: "agent-3" })).json();
-    expect((await s.settled(id)).log).toEqual(["stage: built", `stage: signed ${HASH}`, `stage: sent ${HASH}`, `vault agent-3 deposit of 50 ADA: ${HASH}`]);
+    const log = (await s.settled(id)).log as string[];
+    expect(log.slice(0, 4)).toEqual(["stage: built", `stage: signed ${HASH}`, `stage: sent ${HASH}`, `stage: confirmed ${HASH}`]);
+    expect(log[4]).toMatch(/^failed: /);
+  });
+
+  it("passes each transaction's stages to the page in order", async () => {
+    const s = await start({ lines: ["  stage: built", `  stage: signed ${HASH}`, `  stage: sent ${HASH}`, `  stage: confirmed ${HASH}`, `  vault agent-3 deposit of 50 ADA: ${HASH}`] });
+    const { id } = await (await s.post("/owner/deposit", { name: "agent-3" })).json();
+    expect((await s.settled(id)).log).toEqual(["stage: built", `stage: signed ${HASH}`, `stage: sent ${HASH}`, `stage: confirmed ${HASH}`, `vault agent-3 deposit of 50 ADA: ${HASH}`]);
   });
 
   it("passes the deposit's step and hash to the page as its receipt", async () => {

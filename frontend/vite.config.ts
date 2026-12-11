@@ -162,6 +162,13 @@ function blockfrostUrlRelay(url: string, key: string): Plugin {
   };
 }
 
+/** Sent with every answer the console's server gives a browser. */
+export const FRAME_HEADERS = {
+  "x-frame-options": "DENY",
+  "content-security-policy": "frame-ancestors 'none'",
+  "x-content-type-options": "nosniff",
+};
+
 export default defineConfig(({ command, mode, isPreview }) => {
   // The process environment, then the mode files, .env.local and .env, as
   // Vite orders them, then the provider file kept outside the project; each
@@ -194,6 +201,9 @@ export default defineConfig(({ command, mode, isPreview }) => {
     server: {
       port: Number(process.env.FRONTEND_PORT ?? 5173),
       host: "127.0.0.1",
+      // No other page may frame the console: framed, a click could be steered
+      // onto an owner action (freeze, co-sign) that the signer then signs.
+      headers: FRAME_HEADERS,
       // The hosted demo is also reached through an HTTPS name in front of it
       // (tailscale serve), which the dev server refuses unless it is named.
       ...(relay && process.env.CONSOLE_PUBLIC_HOST ? { allowedHosts: [process.env.CONSOLE_PUBLIC_HOST.trim()] } : {}),
@@ -251,6 +261,7 @@ export default defineConfig(({ command, mode, isPreview }) => {
             }),
       },
     },
+    preview: { headers: FRAME_HEADERS },
     build: { target: "es2022" },
     optimizeDeps: { esbuildOptions: { target: "es2022" } },
   };

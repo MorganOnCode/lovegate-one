@@ -132,8 +132,10 @@ function vaultOf(c: Ctx, d: DeploymentRecord, name: string): Vault {
 }
 
 // The owner signer passes "stage:" lines to the hosted console as a
-// transaction's progress (demo/owner-signer.ts receiptOf); the confirmed
-// label logTx prints after them is its last stage, on chain.
+// transaction's progress (demo/owner-signer.ts receiptOf). "confirmed" is
+// printed as soon as the chain shows the transaction, before any local file
+// is written, so a failed write afterwards cannot make a transaction on chain
+// read as unconfirmed.
 async function send(c: Ctx, built: BuiltTx, address?: string): Promise<string> {
   console.log("  stage: built");
   await built.sign();
@@ -141,6 +143,7 @@ async function send(c: Ctx, built: BuiltTx, address?: string): Promise<string> {
   await built.submit();
   console.log(`  stage: sent ${built.txHash}`);
   await waitForTx(c.provider, built.txHash, address);
+  console.log(`  stage: confirmed ${built.txHash}`);
   return built.txHash;
 }
 
@@ -172,7 +175,9 @@ async function proposeAndApply<P extends { built: BuiltTx; applyAfter: number }>
 ): Promise<void> {
   const p = await propose();
   logConfirmed(d, `${label} (propose)`, await send(c, p.built));
-  process.stdout.write(`  waiting until ${new Date(p.applyAfter).toISOString()} to apply`);
+  // A whole line, so a reader of the output line by line (the owner signer)
+  // sees the wait when it starts, not when it ends.
+  console.log(`  waiting until ${new Date(p.applyAfter).toISOString()} to apply`);
   while ((await chainTime(c.provider)) < p.applyAfter) {
     process.stdout.write(".");
     await new Promise((r) => setTimeout(r, 5000));
@@ -496,6 +501,7 @@ const commands: Record<string, (c: Ctx, args: string[]) => Promise<void>> = {
     );
     console.log(`  stage: sent ${hash}`);
     await waitForTx(c.provider, hash);
+    console.log(`  stage: confirmed ${hash}`);
     rmSync(path);
     logTx(d, `owner co-signed refill ${p.id}`, hash);
   },

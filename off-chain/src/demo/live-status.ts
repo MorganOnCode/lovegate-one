@@ -48,7 +48,7 @@ export type LiveStatus = {
    * chain), its hash once signed, and when it reached each stage, so a reader
    * polling less often than the stages pass still sees every one.
    */
-  payment: { stage: number; hash?: string; since: number; reached: number[] } | null;
+  payment: { kind: "payment" | "refill"; stage: number; hash?: string; since: number; reached: number[] } | null;
   last: { at: number; text: string; hash?: string } | null;
   /** The request it waits on, while it waits. */
   waitingFor: string | null;
@@ -91,11 +91,19 @@ export function liveStatus(lines: string[], now: number): LiveStatus {
   let paying = 0;
   // The refill on its way, read from its "refilling" line, until it lands.
   let refill: { hash: string; amount: number; fee: number } | null = null;
+  // When the payment being bought was built, so its track keeps that time
+  // across a refill sent on its way.
+  let payBuiltAt: number | null = null;
+  // A refill sent on its own (scheduled, or to keep the fee reserve), not to
+  // pay for a call: once it lands the round is done.
+  let refillAlone = false;
+  // The track of the transaction under way, a payment's or a refill's:
   // reached[k] is when PAYMENT_STAGES[k] began; stage 4 means on chain.
-  const reach = (stage: number, at: number, hash?: string) => {
-    const reached = [...(s.payment?.reached ?? [])];
+  const reach = (stage: number, at: number, hash?: string, kind: "payment" | "refill" = "payment") => {
+    const same = s.payment?.kind === kind;
+    const reached = same ? [...s.payment!.reached] : kind === "payment" && payBuiltAt !== null ? [payBuiltAt] : [];
     for (let k = reached.length; k <= Math.min(stage, 3); k++) reached.push(at);
-    s.payment = { stage, hash: hash ?? s.payment?.hash, since: at, reached };
+    s.payment = { kind, stage, hash: hash ?? (same ? s.payment?.hash : undefined), since: at, reached };
   };
   const event = (e: LiveEvent) => s.events.push(e);
   const did = (at: number, text: string, hash?: string) => (s.last = { at, text, hash });
@@ -130,17 +138,28 @@ export function liveStatus(lines: string[], now: number): LiveStatus {
       s.state = "paying";
       s.doing = `Paying the seller ${paying} ADA for a call`;
       s.payment = null;
+      payBuiltAt = at;
+      refillAlone = false;
       reach(0, at);
+    } else if ((x = new RegExp(`^building a refill of ${NUM} ADA from the vault(?:: .*)?$`).exec(text))) {
+      refillAlone = true;
+      payBuiltAt = null;
+      s.state = "refilling";
+      s.doing = `Building a refill of ${Number(x[1])} ADA from the vault`;
+      s.payment = null;
+      reach(0, at, undefined, "refill");
     } else if ((x = new RegExp(`^refilling the float with ${NUM} ADA from the vault, fee ${NUM} ADA: (${HASH})$`).exec(text))) {
       // Sent, not landed: progress only; the money moves when it lands.
       refill = { hash: x[3]!, amount: Number(x[1]), fee: Number(x[2]) };
       s.state = "refilling";
       s.doing = `Refilling its wallet with ${x[1]} ADA from the vault`;
+      reach(2, at, x[3], "refill");
     } else if ((x = new RegExp(`^refilled the float from the vault: (${HASH})$`).exec(text))) {
       const landed = refill?.hash === x[1] ? refill : null;
       refill = null;
-      s.state = "paying";
-      s.doing = `Paying the seller ${paying || 1} ADA for a call`;
+      reach(4, at, x[1], "refill");
+      s.state = refillAlone ? "between" : "paying";
+      s.doing = refillAlone ? "Resting until its next round" : `Paying the seller ${paying || 1} ADA for a call`;
       did(at, landed ? `refilled its wallet with ${landed.amount} ADA` : "refilled its wallet from the vault", x[1]);
       event({
         at,

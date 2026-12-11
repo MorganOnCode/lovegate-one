@@ -21,7 +21,7 @@ import {
 import { chainTime, Vault } from "../vault.js";
 import { unknownSubmitHash } from "../providers.js";
 import { requirePublicPreprod } from "./live-boundary.js";
-import { ADA, reserveRefill, roundStep } from "./live-round.js";
+import { ADA, landRefill, reserveRefill, roundStep } from "./live-round.js";
 
 // The live demo's agent: the demo agent (agent.ts) on a loop that does not
 // end, so a console shows a vault at work. Each round it does one thing:
@@ -180,10 +180,10 @@ async function buyOne(agent: AgentClient): Promise<void> {
 
 async function askForCosign(agent: AgentClient): Promise<void> {
   const amount = agent.vault.deployment.cosignAbove + ADA;
+  log(`building a refill of ${ada(amount)} from the vault`);
   const r = await agent.requestRefill(amount);
   if (r.status === "needs-cosign") return log(`asked the owner to co-sign a refill of ${ada(amount)}: ${r.pending.id}`);
-  await waitForRefill(provider, r.txHash, agent.vault);
-  log(`refill of ${ada(amount)} went through without a co-sign: ${r.txHash}`);
+  await landRefill(log, (h) => waitForRefill(provider, h, agent.vault), r, ada);
 }
 
 /**
@@ -194,10 +194,10 @@ async function askForCosign(agent: AgentClient): Promise<void> {
  */
 async function refillReserve(agent: AgentClient, float: bigint): Promise<void> {
   const amount = reserveRefill(float, FLOAT_TARGET, CALL_PRICE);
+  log(`building a refill of ${ada(amount)} from the vault: the float (${ada(float)}) is near its fee reserve`);
   const r = await agent.requestRefill(amount);
   if (r.status === "needs-cosign") return log(`the float (${ada(float)}) is near its fee reserve; its ${ada(amount)} refill needs the owner: ${r.pending.id}`);
-  await waitForRefill(provider, r.txHash, agent.vault);
-  log(`the float (${ada(float)}) was near its fee reserve: refilled ${ada(amount)} without a co-sign: ${r.txHash}`);
+  await landRefill(log, (h) => waitForRefill(provider, h, agent.vault), r, ada);
 }
 
 /** While frozen: build, never submit, a 1 ADA withdrawal and say whether the vault refuses it. */

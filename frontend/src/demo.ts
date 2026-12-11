@@ -130,7 +130,7 @@ const S = {
   depositVault: null as string | null,
   /** The last finished action at each control, kept until the next press there. */
   receipts: {} as Partial<Record<OwnerPlace, Receipt>>,
-  /** Requests the owner co-signed: a queue read begun before that is not offered again. */
+  /** Requests the owner co-signed or declined: a queue read begun before that does not offer them again. */
   consumed: new Set<string>(),
   /** When a confirmed freeze or unfreeze set `frozen`: a fleet read begun earlier does not undo it. */
   fleetSettledAt: 0,
@@ -424,7 +424,7 @@ async function followJob(job: PageJob): Promise<void> {
       return lockUnknown(`"${job.action}"`, false, () => void followJob(job));
     }
   }
-  const hashes = txHashes(done.log ?? []);
+  const hashes = txHashes(done.log ?? [], job.kind);
   const failure = (done.log ?? []).find((l) => l.startsWith("failed: "))?.slice(8) ?? "";
   // The track steps through every stage the job reached before its receipt replaces it.
   S.job = done;
@@ -519,28 +519,29 @@ function lockUnknown(what: string, missing: boolean, retry: () => void, failure 
 
 /**
  * Every transaction a job's receipt names, in the order first seen, with the
- * last thing known of it: confirmed (by what it was: a freeze's proposal or
- * change), or only signed, or sent and not confirmed. A partial job names the
- * step left unsettled, so the operator checks that transaction on chain.
+ * last thing known of it: confirmed on chain, sent and not confirmed, or
+ * signed with its submission unverified (the signer submits right after
+ * signing, so a signed transaction may be on chain). A freeze's transactions
+ * are its proposal, before the wait, and its change, after it. A partial job
+ * so names the transaction to check on chain before acting again.
  */
-function txHashes(log: string[]): { label: string; hash: string }[] {
+function txHashes(log: string[], kind: string): { label: string; hash: string }[] {
+  const twoStep = kind === "freeze" || kind === "unfreeze";
   const txs = new Map<string, { status: "signed" | "sent" | "confirmed"; what: string }>();
-  let proposed = false;
+  let waited = false;
   for (const l of log) {
-    const stage = /^stage: (signed|sent) ([0-9a-f]{64})$/.exec(l);
-    if (stage) {
-      const was = txs.get(stage[2]!);
-      if (was?.status !== "confirmed") txs.set(stage[2]!, { status: stage[1] as "signed" | "sent", what: was?.what ?? (proposed ? "Change" : "") });
-      continue;
-    }
-    const step = /^(.*): ([0-9a-f]{64})$/.exec(l);
-    if (!step) continue;
-    const what = /\(propose\)/.test(step[1]!) ? "Proposal" : /\(apply\)/.test(step[1]!) ? "Change" : "";
-    txs.set(step[2]!, { status: "confirmed", what });
-    if (what === "Proposal") proposed = true;
+    if (l.startsWith("waiting until")) waited = true;
+    const what = twoStep ? (waited ? "Change" : "Proposal") : "";
+    const stage = /^stage: (signed|sent|confirmed) ([0-9a-f]{64})$/.exec(l);
+    const step = stage ? null : /^(.*): ([0-9a-f]{64})$/.exec(l);
+    const hash = stage?.[2] ?? step?.[2];
+    if (!hash) continue;
+    const status = step ? "confirmed" : (stage![1] as "signed" | "sent" | "confirmed");
+    if (txs.get(hash)?.status === "confirmed") continue;
+    txs.set(hash, { status, what: txs.get(hash)?.what ?? what });
   }
   return [...txs].map(([hash, t]) => {
-    const state = t.status === "confirmed" ? "" : t.status === "signed" ? "signed, not sent" : "sent, not confirmed";
+    const state = t.status === "confirmed" ? "" : t.status === "signed" ? "signed; submission unverified" : "sent, not confirmed";
     const label = [t.what, state].filter(Boolean).join(", ");
     return { label: label.charAt(0).toUpperCase() + label.slice(1), hash };
   });
@@ -564,46 +565,43 @@ const TX_STAGES = ["Built", "Signed", "Sent", "On chain"];
 /** How many of a transaction's stages the signer's receipt lines show done: 4 once on chain. */
 function txStage(lines: string[]): number {
   const last = [...lines].reverse().find((l) => l.startsWith("stage: "));
-  return last?.startsWith("stage: sent") ? 3 : last?.startsWith("stage: signed") ? 2 : last?.startsWith("stage: built") ? 1 : 0;
+  return last?.startsWith("stage: confirmed") ? 4 : last?.startsWith("stage: sent") ? 3 : last?.startsWith("stage: signed") ? 2 : last?.startsWith("stage: built") ? 1 : 0;
 }
 
 type Track = { labels: string[]; key: string; target: number };
 
 /**
  * The job's tracks: one transaction's Built, Signed, Sent and On chain; or a
- * freeze's Proposed, Waiting to apply and Applied, with the stages of the
- * transaction under way (the proposal, then the change) on a track of its own.
- * `target` is how many steps are done.
+ * freeze's Proposed, Waiting to apply and Applied, with each of its two
+ * transactions (the proposal, then the change) on a track of its own, shown
+ * one after the other so both replay in order. `target` is how many steps
+ * are done.
  */
-function jobTrack(job: Job & { kind: string }): { main: Track; tx?: Track & { name: string }; sub: string } {
+function jobTrack(job: Job & { kind: string }): { main: Track; txs: (Track & { name: string })[]; sub: string } {
   const log = job.log ?? [];
   if (job.kind === "freeze" || job.kind === "unfreeze") {
-    const proposed = log.some((l) => /\(propose\)/.test(l));
-    const applied = log.some((l) => /\(apply\)/.test(l));
     const w = log.findIndex((l) => l.startsWith("waiting until"));
-    // After the wait, stage lines belong to the change itself.
-    const changing = w >= 0 && log.slice(w + 1).some((l) => l.startsWith("stage: "));
-    const target = applied ? 3 : changing ? 2 : proposed ? 1 : 0;
+    const before = w >= 0 ? log.slice(0, w) : log;
+    const after = w >= 0 ? log.slice(w + 1) : [];
+    const proposedAt = txStage(before) === 4 || before.some((l) => /\(propose\)/.test(l)) ? 4 : txStage(before);
+    const appliedAt = txStage(after) === 4 || after.some((l) => /\(apply\)/.test(l)) ? 4 : txStage(after);
+    const changing = after.some((l) => l.startsWith("stage: "));
+    const target = appliedAt === 4 ? 3 : changing ? 2 : proposedAt === 4 || w >= 0 ? 1 : 0;
     const until = w >= 0 ? /waiting until (\S+) to apply/.exec(log[w]!)?.[1] : undefined;
-    const main = { labels: ["Proposed", "Waiting to apply", "Applied"], key: `job-${job.id ?? "new"}-${job.kind}`, target };
-    const onChange = changing || applied;
-    const tx = {
-      name: onChange ? "Change" : "Proposal",
-      labels: TX_STAGES,
-      key: `job-${job.id ?? "new"}-${onChange ? "change" : "proposal"}`,
-      target: (onChange ? applied : proposed) ? 4 : txStage(onChange ? log.slice(w + 1) : log),
-    };
+    const id = job.id ?? "new";
+    const txs = [{ name: "Proposal", labels: TX_STAGES, key: `job-${id}-proposal`, target: proposedAt }];
+    if (changing || appliedAt > 0) txs.push({ name: "Change", labels: TX_STAGES, key: `job-${id}-change`, target: appliedAt });
     const sub = target === 1 && until ? `Applies after ${hhmm(Date.parse(until))} UTC` : "";
-    return { main, tx, sub };
+    return { main: { labels: ["Proposed", "Waiting to apply", "Applied"], key: `job-${id}-${job.kind}`, target }, txs, sub };
   }
-  return { main: { labels: TX_STAGES, key: `job-${job.id ?? "new"}`, target: job.state === "done" ? 4 : txStage(log) }, sub: "" };
+  return { main: { labels: TX_STAGES, key: `job-${job.id ?? "new"}`, target: job.state === "done" ? 4 : txStage(log) }, txs: [], sub: "" };
 }
 
 /** Resolves once a finished job's tracks have stepped to the last stage each reached. */
 async function trackSettled(job: Job & { kind: string }): Promise<void> {
   const t = jobTrack(job);
-  const behind = () => [t.main, ...(t.tx ? [t.tx] : [])].some((x) => (shownStage.get(x.key)?.i ?? 0) < x.target);
-  for (let i = 0; i < 16 && behind(); i++) {
+  const behind = () => [t.main, ...t.txs].some((x) => (shownStage.get(x.key)?.i ?? 0) < x.target);
+  for (let i = 0; i < 24 && behind(); i++) {
     draw();
     await new Promise((r) => setTimeout(r, STEP_MS));
   }
@@ -955,9 +953,16 @@ function jobBox(text: string, j: Job & { kind: string }): HTMLElement {
   const i = smooth(t.main.key, t.main.target);
   const parts: (Node | string)[] = [h("div", { class: "jobline" }, text), trackEl(t.main.labels, i, i < t.main.labels.length)];
   if (t.sub) parts.push(h("div", { class: "mono muted", style: "margin-top:4px" }, t.sub));
-  if (t.tx) {
-    const k = smooth(t.tx.key, t.tx.target);
-    parts.push(h("div", { class: "mono muted", style: "margin-top:8px" }, `${t.tx.name} transaction`), trackEl(t.tx.labels, k, k < t.tx.labels.length));
+  // The first transaction whose stages are not all drawn yet, or whose last
+  // stage was drawn less than a step ago, else the last one.
+  const tx =
+    t.txs.find((x) => {
+      const shown = shownStage.get(x.key);
+      return !shown || shown.i < x.target || performance.now() - shown.at < STEP_MS;
+    }) ?? t.txs.at(-1);
+  if (tx) {
+    const k = smooth(tx.key, tx.target);
+    parts.push(h("div", { class: "mono muted", style: "margin-top:8px" }, `${tx.name} transaction`), trackEl(tx.labels, k, k < tx.labels.length));
   }
   return h("div", { style: "width:100%" }, ...parts);
 }
@@ -1102,10 +1107,10 @@ function draw(): void {
   const pay = live?.payment;
   if (pay && (st === "paying" || st === "refilling" || (pay.stage >= 4 && st === "between"))) {
     // Stages passed between two polls are still drawn, one step at a time.
-    const shownAt = smooth(`pay-${pay.reached[0]}`, pay.stage);
+    const shownAt = smooth(`${pay.kind}-${pay.reached[0]}`, pay.stage);
     $("#now-track").replaceChildren(
       trackEl(TX_STAGES, shownAt, shownAt < 4),
-      ...(pay.hash ? [h("div", { class: "mono muted", style: "margin-top:4px" }, `${shortHash(pay.hash)} · ${shownAt >= 4 ? "on chain" : shownAt >= 2 ? "sent, waiting for the chain" : shownAt >= 1 ? "signed by the agent" : "being built"}`)] : []),
+      ...(pay.hash ? [h("div", { class: "mono muted", style: "margin-top:4px" }, `${pay.kind === "refill" ? "Refill" : "Payment"} ${shortHash(pay.hash)} · ${shownAt >= 4 ? "on chain" : shownAt >= 2 ? "sent, waiting for the chain" : shownAt >= 1 ? "signed by the agent" : "being built"}`)] : []),
     );
   } else {
     $("#now-track").replaceChildren();
@@ -1342,6 +1347,7 @@ function drawFeed(d: DeploymentRecord, live: LiveStatus | null): void {
 }
 
 let moreDrawn = "";
+let trailDrawn: VaultHistory | null = null;
 function drawMore(d: DeploymentRecord, v: VaultDeployment, feesText: string, waiting: boolean): void {
   $("#m-fees").replaceChildren(
     h("span", {}, `${v.name}, ${thisPer(v.interval)}`),
@@ -1352,10 +1358,14 @@ function drawMore(d: DeploymentRecord, v: VaultDeployment, feesText: string, wai
   const off = ownerOff();
   // The form is rebuilt only when what it offers changes, so typed values
   // survive the redraws; its job track and receipt are drawn every time below.
-  const key = `${v.name}:${v.maxSpend}:${v.cosignAbove}:${S.history?.spends.length ?? -1}:${off}:${waiting}:${Boolean(S.job)}`;
+  const key = `${v.name}:${v.maxSpend}:${v.cosignAbove}:${off}:${waiting}:${Boolean(S.job)}`;
   if (key !== moreDrawn) {
     moreDrawn = key;
     drawLimitsForm(v, off, waiting);
+  }
+  // The trail follows each new history reading on its own, never the form's draft.
+  if (S.history !== trailDrawn) {
+    trailDrawn = S.history;
     drawTrail(v);
   }
   const lj = $("#limits-job");
@@ -1540,6 +1550,9 @@ async function decline(id: string): Promise<void> {
   S.declining = null;
   const still = S.pendingError ? null : S.pending.some((p) => p.file === id);
   if (answered?.ok) {
+    // Gone from the queue whatever the read after it said.
+    S.consumed.add(id);
+    S.pending = S.pending.filter((p) => p.file !== id);
     S.receipts.s3 = { ok: true, text: "Declined: nothing was signed or sent", at: Date.now() };
     S.declined.push({ vault, at: Date.now() });
   } else if (answered) {

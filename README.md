@@ -382,7 +382,10 @@ relayed for this network:
   It shows no wallet button; More holds a check of whether a browser wallet
   would connect. To serve it under an HTTPS name in front of the dev server
   (for example with `tailscale serve`), set `CONSOLE_PUBLIC_HOST` to that name
-  and add its origin to `OWNER_SIGNER_ORIGINS`. The
+  and add its origin to `OWNER_SIGNER_ORIGINS`. The console's server
+  forbids other pages to frame it (`X-Frame-Options: DENY` and
+  `frame-ancestors 'none'`), so no page can steer a click onto an owner
+  action. The
   [demo walkthrough](docs/demo-walkthrough.md#the-hosted-demo-console) says
   what each step shows. `OWNER_DEPOSIT_VAULT` names the one vault "Add 50
   test ADA" funds, the live agent's; unset, the signer adds to none. A
