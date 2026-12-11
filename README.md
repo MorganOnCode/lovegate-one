@@ -399,23 +399,9 @@ relayed for this network:
   and the payment's own fee, keep the 4 ADA. The refill is the co-sign amount,
   or 6 ADA when that is more, cut to what the budget left pays with its
   protocol fee; when not even 6 ADA fits, it asks for none and says so. A
-  refill it sends is logged with its hash before it waits for it to land.
-  Every transaction it submits, payment or refill, is kept in
-  `.live-unsettled.json`, with what it was for, from just before the submit
-  until it is settled: the chain shows it with its scripts passed and the
-  float's and the vault's address listings, read so that a failed read never
-  looks empty, show the outputs it made there and none it spent (an output
-  the chain says a later transaction spent counts only once every output that
-  valid later transaction made at the float or the vault is listed, none of them
-  spent, and none of its own inputs is still listed, and never while the spent
-  output is still listed); or the chain shows its scripts failed; or the chain's own time is
-  ten minutes past its end of validity and it is still not shown. Until then
-  every round, including after a restart, spends nothing, no other submit is
-  sent (the same transaction again included), and the console shows it
-  checking the chain, from the moment a submit's answer is lost. A payment
-  is logged as confirmed before the seller is asked for its receipt; one that
-  lands after its round gave up is logged then as its round would have, and
-  the console counts each payment and refill once by its hash. With the
+  refill it sends is logged with its hash before it waits for it to land, and
+  one not seen landing is an unknown outcome, never sent again: the agent
+  spends nothing until the chain shows it or its validity has ended. With the
   protocol fee a co-sign-sized refill is above the co-sign amount, so it
   waits for the owner too; an unanswered request that expires never leaves
   the float unable to build its replacement.

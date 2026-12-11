@@ -36,26 +36,34 @@ export function keepsReserve(float: bigint, price: bigint, fee: bigint): boolean
 }
 
 /**
- * Build a call's payment to `to` from one read of the float's outputs and
- * sign it with the agent's wallet only when those outputs, less the price
- * and the built payment's own fee, keep the reserve. The build is given that
- * read as data, so it holds no signer of its own: the wallet signs it by name.
+ * Build a call's payment from one read of the float's outputs (`payer`, the
+ * snapshot `build` spends) and sign it only when those outputs, less the
+ * price and the built payment's own fee, keep the reserve. A build from a
+ * snapshot has no wallet to sign with, so `sign` names the agent's.
  */
-export async function signCallKeepingReserve(
-  builder: TxBuilder,
-  wallet: MeshWallet,
-  to: string,
+export async function signCallKeepingReserve<T extends { fee: bigint | string }>(
+  payer: { readonly utxos: readonly { readonly value: { readonly lovelace: bigint } }[] },
   price: bigint,
-): Promise<{ signed: BuiltTx } | { refused: { held: bigint; fee: bigint } }> {
-  const payer = await builder.readPayer(wallet);
+  build: () => Promise<T>,
+  sign: (built: T) => Promise<unknown>,
+): Promise<{ signed: T } | { refused: { held: bigint; fee: bigint } }> {
   const held = payer.utxos.reduce((sum, u) => sum + u.value.lovelace, 0n);
   // A payment with an end of validity can be known to have lapsed (settle).
   const parts = [output({ address: to, value: [{ unit: "lovelace", quantity: price.toString() }] }), validity({ until: Date.now() + PAYMENT_TTL_MS })];
   const built = await builder.build(parts, { payer });
   const fee = BigInt(built.fee);
   if (!keepsReserve(held, price, fee)) return { refused: { held, fee } };
-  await built.sign({ signers: wallet });
+  await sign(built);
   return { signed: built };
+}
+
+/**
+ * Where a refill sent but not seen landing stands: seen on chain, past the
+ * end of its validity (after which it can never land), or still pending.
+ */
+export function unresolvedRefill(seen: boolean, now: number, validUntil: number): "landed" | "lapsed" | "pending" {
+  if (seen) return "landed";
+  return now > validUntil ? "lapsed" : "pending";
 }
 
 /**

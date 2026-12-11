@@ -18,24 +18,10 @@ import {
   waitForTx,
   walletFromMnemonic,
 } from "../node.js";
-import { chainTime, Vault } from "../vault.js";
+import { chainTime, SPEND_TTL_MS, Vault } from "../vault.js";
 import { unknownSubmitHash } from "../providers.js";
 import { requirePublicPreprod } from "./live-boundary.js";
-import { readUnreconciled, UNRECONCILED_FILE } from "./owner-signer.js";
-import {
-  ADA,
-  FLOAT_FEE_RESERVE,
-  holdForJournal,
-  journalSubmits,
-  landRefill,
-  markReported,
-  reserveRefill,
-  roundStep,
-  chainReads,
-  quietFailure,
-  signCallKeepingReserve,
-  type Unsettled,
-} from "./live-round.js";
+import { ADA, FLOAT_FEE_RESERVE, reserveRefill, roundStep, signCallKeepingReserve, unresolvedRefill } from "./live-round.js";
 
 // The live demo's agent: the demo agent (agent.ts) on a loop that does not
 // end, so a console shows a vault at work. Each round it does one thing:
@@ -186,12 +172,16 @@ async function buyOne(): Promise<void> {
   if (!/^\d{1,15}$/.test(invoice.price) || BigInt(invoice.price) !== CALL_PRICE) {
     return log(`the seller asks for a price other than ${ada(CALL_PRICE)}; not paying`);
   }
-  // The console's status feed (live-status.ts) reads these lines as the
-  // payment's stages: building, signed, submitted, confirmed. The round gate
-  // let this call through on a bound for its fee; the payment built from one
-  // read of the float, and its own fee, decide before signing.
-  log(`building a ${ada(BigInt(invoice.price))} payment for a call`);
-  const call = await signCallKeepingReserve(new TxBuilder({ network, provider }), wallet, seller, CALL_PRICE);
+  // The round gate let this call through on a bound for its fee; the payment
+  // built from one read of the float, and its own fee, decide before signing.
+  const builder = new TxBuilder({ network, provider });
+  const payer = await builder.readPayer(wallet);
+  const call = await signCallKeepingReserve(
+    payer,
+    CALL_PRICE,
+    () => builder.build([output({ address: seller, value: [{ unit: "lovelace", quantity: invoice.price }] })], { payer }),
+    (built) => built.sign({ signers: wallet }),
+  );
   if ("refused" in call) {
     return log(`this call (fee ${ada(call.refused.fee)}) would take the float (${ada(call.refused.held)}) under its ${ada(FLOAT_FEE_RESERVE)} reserve; not paying`);
   }
@@ -241,19 +231,46 @@ async function redeem(txHash: string): Promise<void> {
   log(`seller receipt for payment ${txHash}: ${receipt}`);
 }
 
+// A refill sent but not seen landing. Until the chain shows it, or its
+// validity has ended unseen, the agent spends nothing, so it never builds a
+// second refill for the same need. The validity ends at most SPEND_TTL_MS
+// after its build (vault.ts); `until` counts from after the submit, with a
+// minute for slot rounding, so it is never earlier.
+let unresolved: { txHash: string; until: number } | undefined;
+
 /**
  * A refill the agent sent: its hash goes to the panel before the wait, and a
- * landing not seen in time is an unknown outcome, never sent again.
+ * landing not seen in time is an unknown outcome, kept until it is resolved.
  */
 async function followRefill(agent: AgentClient, txHash: string, what: string): Promise<void> {
+  const until = (await chainTime(provider)) + SPEND_TTL_MS + 60_000;
   log(`sent ${what} without a co-sign: ${txHash}; waiting for it to land`);
   try {
     await waitForRefill(provider, txHash, agent.vault);
     log(`refill ${txHash} landed`);
   } catch (err) {
     console.error(err);
+    unresolved = { txHash, until };
     log(`refill ${txHash} was sent but not seen landing in time; outcome unknown, not sent again`);
   }
+}
+
+/** True while an earlier refill may still land; reads only. */
+async function refillStillOpen(): Promise<boolean> {
+  if (!unresolved) return false;
+  const { txHash, until } = unresolved;
+  const seen = await provider.fetchUTxOs(txHash).then(
+    (u) => u.length > 0,
+    () => false,
+  );
+  const state = unresolvedRefill(seen, await chainTime(provider), until);
+  if (state === "pending") {
+    log(`refill ${txHash} is not on chain yet; spending nothing until it lands or its validity ends`);
+    return true;
+  }
+  unresolved = undefined;
+  log(state === "landed" ? `refill ${txHash} landed` : `refill ${txHash} did not land before its validity ended; it can no longer land`);
+  return false;
 }
 
 async function askForCosign(agent: AgentClient): Promise<void> {
@@ -325,6 +342,10 @@ for (let round = 1; ; round++) {
     // latest lines alone (the console's status feed) still knows both.
     log(`round ${round}: budget left ${ada(s.budgetLeft)}, float ${ada(s.float)}, in the vault ${ada(s.vaultBalance)}${s.frozen ? ", fleet FROZEN" : ""}; ${name}, a round every ${roundMs / 1000} s`);
     const waiting = waitingRequest(d, await chainTime(provider));
+    if (await refillStillOpen()) {
+      await new Promise((r) => setTimeout(r, roundMs));
+      continue;
+    }
     const step = roundStep({ frozen: s.frozen, waiting: waiting !== undefined, round, cosignEvery, float: s.float, price: CALL_PRICE });
     if (step === "probe-frozen") await probeFrozenVault(agent);
     else if (step === "wait-for-owner") log(`waiting for the owner to co-sign ${waiting}; spending nothing until then`);

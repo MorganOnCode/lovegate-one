@@ -4,18 +4,19 @@
 // pay a refill's own fee and no refill could be built again. Here a request is queued from that float
 // and left to expire; a later round's replacement must still build, wait for
 // the owner (8 ADA plus the protocol fee is above the 8 ADA co-sign amount),
-// and land once the owner co-signs. Runs only when a devnet is up.
+// and land once the owner co-signs; the next call is then built and signed
+// as the agent builds it. A float of 2 ADA cannot build that replacement at
+// all. Runs only when a devnet is up.
 
 import { existsSync } from "node:fs";
 
 import { config as loadDotenv } from "dotenv";
-import type { NetworkInput } from "@meshsdk/core";
-import { YaciProvider } from "@meshsdk/core";
+import { type NetworkInput, output, TxBuilder, YaciProvider } from "@meshsdk/core";
 import { describe, expect, it } from "vitest";
 
 import { AgentClient, cosignAndSubmit, type PendingCosign } from "../src/agent.js";
 import { hasBundledBlueprint } from "../src/blueprint.js";
-import { ADA as LIVE_ADA, FLOAT_FEE_RESERVE, reserveRefill, roundStep } from "../src/demo/live-round.js";
+import { ADA as LIVE_ADA, FLOAT_FEE_RESERVE, reserveRefill, roundStep, signCallKeepingReserve } from "../src/demo/live-round.js";
 import {
   ADA_BUDGET,
   type BudgetAsset,
@@ -40,61 +41,68 @@ const canRun = indexerUrl !== "" && hasBundledBlueprint();
 const ADA = 1_000_000n;
 const DAY = 86_400_000;
 
+/** A vault with agent-3's preprod limits and fee config, its agent's float holding one output of `floatAda`. */
+async function liveVault(floatAda: string) {
+  const provider = new YaciProvider(indexerUrl, adminUrl);
+  const network: NetworkInput = await devnetNetwork(provider, indexerUrl, adminUrl);
+  const input: ChainInput = { provider, network, proposeTtlMs: 20_000, spendTtlMs: 20_000 };
+
+  const protocolKey = await fundedAccount(provider, ["10", "100"]);
+  const treasury = await fundedAccount(provider, ["5"]);
+  const owner = await fundedAccount(provider, ["10", "500", "100"]);
+  const seller = await fundedAccount(provider, ["5"]);
+  const agent = await fundedAccount(provider, [floatAda]);
+
+  // The live deployment's fee config: 1% with a 1 ADA floor.
+  const feeLaunch = await launchSettingsInstance({
+    ...input,
+    wallet: protocolKey.wallet,
+    current: feeConfigToData({ treasury: treasury.address, rateBps: 100, floor: ADA, tokenFloors: [] }),
+    applyDelay: 5_000,
+  });
+  await submit(provider, feeLaunch.built);
+  const fleetLaunch = await launchSettingsInstance({
+    ...input,
+    wallet: owner.wallet,
+    current: fleetConfigData([agent.keyHash]),
+    applyDelay: 0,
+  });
+  await submit(provider, fleetLaunch.built);
+  const ctx: VaultContext = { fleet: fleetLaunch.deployment, protocol: feeLaunch.deployment };
+
+  // agent-3's limits on preprod: 30 ADA a period, co-sign above 8 ADA.
+  const deployment = await planVault(
+    { ...input, ownerWallet: owner.wallet },
+    {
+      name: "agent-live",
+      agent: agent.keyHash,
+      float: agent.address,
+      expiresAt: (await chainTime(provider)) + 7 * DAY,
+      budget: ADA_BUDGET as BudgetAsset,
+      interval: DAY,
+      maxSpend: 30n * ADA,
+      cosignAbove: 8n * ADA,
+      sellers: [seller.address],
+      treasury: treasury.address,
+      maxTxFee: 3n * ADA,
+    },
+  );
+  const vault = new Vault(input, deployment, ctx);
+  await submit(provider, await vault.create(owner.wallet, [{ unit: "lovelace", quantity: (100n * ADA).toString() }]));
+  const queued: PendingCosign[] = [];
+  const client = new AgentClient(vault, agent.wallet, { onCosign: async (p) => void queued.push(p) });
+  return { provider, network, owner, seller, agent, deployment, vault, queued, client };
+}
+
+const lovelaceAt = async (provider: YaciProvider, address: string) =>
+  (await provider.fetchAddressUTxOs(address)).flatMap((u) => u.output.amount).filter((a) => a.unit === "lovelace").reduce((s, a) => s + BigInt(a.quantity), 0n);
+
 (canRun ? describe : describe.skip)("the live agent's fee reserve on a Yaci devnet", () => {
   it(
-    "builds a replacement refill for the owner after a request from a 4 ADA float expires",
+    "builds a replacement refill for the owner after a request from a 4 ADA float expires, then pays a call",
     async () => {
-      const provider = new YaciProvider(indexerUrl, adminUrl);
-      const network: NetworkInput = await devnetNetwork(provider, indexerUrl, adminUrl);
-      const input: ChainInput = { provider, network, proposeTtlMs: 20_000, spendTtlMs: 20_000 };
-
-      const protocolKey = await fundedAccount(provider, ["10", "100"]);
-      const treasury = await fundedAccount(provider, ["5"]);
-      const owner = await fundedAccount(provider, ["10", "500", "100"]);
-      const seller = await fundedAccount(provider, ["5"]);
-      // One output of exactly the reserve: what the float holds after the
-      // cheapest call the round gate lets it pay.
-      const agent = await fundedAccount(provider, [String(Number(FLOAT_FEE_RESERVE) / 1e6)]);
-
-      // The live deployment's fee config: 1% with a 1 ADA floor.
-      const feeLaunch = await launchSettingsInstance({
-        ...input,
-        wallet: protocolKey.wallet,
-        current: feeConfigToData({ treasury: treasury.address, rateBps: 100, floor: ADA, tokenFloors: [] }),
-        applyDelay: 5_000,
-      });
-      await submit(provider, feeLaunch.built);
-      const fleetLaunch = await launchSettingsInstance({
-        ...input,
-        wallet: owner.wallet,
-        current: fleetConfigData([agent.keyHash]),
-        applyDelay: 0,
-      });
-      await submit(provider, fleetLaunch.built);
-      const ctx: VaultContext = { fleet: fleetLaunch.deployment, protocol: feeLaunch.deployment };
-
-      // agent-3's limits on preprod: 30 ADA a period, co-sign above 8 ADA.
-      const deployment = await planVault(
-        { ...input, ownerWallet: owner.wallet },
-        {
-          name: "agent-live",
-          agent: agent.keyHash,
-          float: agent.address,
-          expiresAt: (await chainTime(provider)) + 7 * DAY,
-          budget: ADA_BUDGET as BudgetAsset,
-          interval: DAY,
-          maxSpend: 30n * ADA,
-          cosignAbove: 8n * ADA,
-          sellers: [seller.address],
-          treasury: treasury.address,
-          maxTxFee: 3n * ADA,
-        },
-      );
-      const vault = new Vault(input, deployment, ctx);
-      await submit(provider, await vault.create(owner.wallet, [{ unit: "lovelace", quantity: (100n * ADA).toString() }]));
-
-      const queued: PendingCosign[] = [];
-      const client = new AgentClient(vault, agent.wallet, { onCosign: async (p) => void queued.push(p) });
+      // One output of exactly the reserve: the least the round gate lets a call leave.
+      const { provider, network, owner, seller, agent, deployment, vault, queued, client } = await liveVault(String(Number(FLOAT_FEE_RESERVE) / 1e6));
       const floatAtStart = await client.floatBalance();
       expect(floatAtStart).toBe(FLOAT_FEE_RESERVE);
 
@@ -131,6 +139,38 @@ const DAY = 86_400_000;
       expect(networkFee).toBeLessThan(FLOAT_FEE_RESERVE);
       expect((await vault.read())!.lovelace).toBe(vaultBefore - quote.outflow);
       expect(roundStep({ frozen: false, waiting: false, round: 4, cosignEvery: 6, float: floatAfter, price: LIVE_ADA })).toBe("buy");
+
+      // The next call, built and signed as the live agent builds it: from one
+      // read of the float, signed by the agent's wallet once the reserve holds.
+      const sellerBefore = await lovelaceAt(provider, seller.address);
+      const builder = new TxBuilder({ network, provider });
+      const payer = await builder.readPayer(agent.wallet);
+      const call = await signCallKeepingReserve(
+        payer,
+        LIVE_ADA,
+        () => builder.build([output({ address: seller.address, value: [{ unit: "lovelace", quantity: LIVE_ADA.toString() }] })], { payer }),
+        (built) => built.sign({ signers: agent.wallet }),
+      );
+      if (!("signed" in call)) throw new Error(`the call was refused at ${call.refused.held} lovelace`);
+      await call.signed.submit();
+      await waitForHash(provider, call.signed.txHash);
+      const floatAfterCall = await client.floatBalance();
+      console.log(`call: float ${floatAfter} -> ${floatAfterCall} lovelace, fee ${call.signed.fee}`);
+      expect(await lovelaceAt(provider, seller.address)).toBe(sellerBefore + LIVE_ADA);
+      expect(floatAfterCall).toBe(floatAfter - LIVE_ADA - BigInt(call.signed.fee));
+      expect(floatAfterCall).toBeGreaterThanOrEqual(FLOAT_FEE_RESERVE);
+    },
+    15 * 60_000,
+  );
+
+  it(
+    "cannot build that replacement from a 2 ADA float",
+    async () => {
+      // Under the reserve, no request was ever queued: the replacement itself is what fails.
+      const { client, deployment, queued } = await liveVault("2");
+      expect(await client.floatBalance()).toBe(2n * ADA);
+      await expect(client.requestRefill(deployment.cosignAbove)).rejects.toThrow(/lovelace are missing/);
+      expect(queued).toEqual([]);
     },
     15 * 60_000,
   );
