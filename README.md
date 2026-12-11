@@ -508,8 +508,9 @@ relayed for this network:
   refill waits for the owner only when 6 ADA and its fee are above the
   co-sign amount; an unanswered request that expires never leaves the float
   unable to build its replacement.
-- In this mode the console shows the demo homepage (`frontend/src/demo.ts`)
-  instead of the operator console: the idea and a live money-flow figure
+- In this mode the server puts the landing page at `/`, its replay beside a
+  link to the live homepage at `/live`. The live homepage
+  (`frontend/src/demo.ts`) takes the operator console's place: the idea and a live money-flow figure
   with the live agent's loss limit, then the live console in three numbered
   steps (fund the vault, watch the agent spend, approve a bigger refill)
   with money moving between vault, float and seller, the budget used and

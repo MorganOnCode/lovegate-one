@@ -93,7 +93,9 @@ owner actions. The hosted live demo runs a different page from the same
 `frontend/`, chosen when its server signs owner actions with a preprod test
 owner key (see "Private hosted demo mode" in the [README](../README.md)).
 It needs no wallet, and anyone who can open it acts as the owner, so it is
-served on a private network only. It is a one-page homepage: the idea,
+served on a private network only. Its front page is the landing page, a
+replay of recorded runs that signs nothing, which links to this live page
+at `/live`. The live page is a one-page homepage: the idea,
 a live money-flow figure with the live agent's maximum loss, the problem it
 answers, then the live console, which tells the demo in three numbered
 steps:

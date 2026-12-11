@@ -301,7 +301,7 @@ function skeleton(): void {
 <header class="site">
   <div class="wrap bar">
     <div class="brand">
-      <a class="name" href="#top">devex-hackathon</a>
+      <a class="name" href="/" title="Overview">devex-hackathon</a>
       <span class="netbadge">${network.toUpperCase()} TESTNET</span>
     </div>
     <nav class="nav" aria-label="Sections">${nav}</nav>
