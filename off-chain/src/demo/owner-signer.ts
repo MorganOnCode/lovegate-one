@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 
-import { quietFailure } from "./live-round.js";
+import { failureOf, receiptOf } from "./owner-receipt.js";
 
 // The live demo's owner signer: it lets the hosted console run the owner's
 // five commands (co-sign a queued refill, freeze, unfreeze, change a vault's
@@ -23,8 +23,9 @@ import { quietFailure } from "./live-round.js";
 // - what it sends back is a receipt it composed (stages, transaction hashes,
 //   a category of failure), never the command's own output.
 
-/** A vault in the record: `id` is its identity as a press names it (vaultIdentity). */
-export type VaultInfo = { name: string; ada: boolean; id: string };
+export { failureOf, receiptOf };
+
+export type VaultInfo = { name: string; ada: boolean };
 
 export type OwnerSignerOptions = {
   /**
@@ -118,38 +119,6 @@ const ADA_TEXT = /^\d{1,4}(\.\d{1,6})?$/;
 const MAX_ADA = 1000;
 /** What "Add 50 test ADA" deposits: fixed here, so no page can choose another amount. */
 export const DEPOSIT_ADA = "50";
-
-/**
- * What the page may see of one CLI output line: a confirmed step with its
- * transaction hash, or the wait before a Settings change applies. Any other
- * line is dropped, so text the CLI did not mean as a receipt never leaves
- * this process.
- */
-export function receiptOf(line: string): string | null {
-  const stage = /^\s*stage: (built|signed|sent|confirmed)(?: ([0-9a-f]{64}))?$/.exec(line);
-  if (stage) return `stage: ${stage[1]}${stage[2] ? ` ${stage[2]}` : ""}`;
-  const step = /^\s*(fleet (?:un)?frozen \((?:propose|apply)\)|owner co-signed refill|vault [A-Za-z0-9_-]+ (?:limits changed|deposit of \d+ ADA))(?: [0-9a-f]{64})?: ([0-9a-f]{64})$/.exec(line);
-  if (step) return `${step[1]}: ${step[2]}`;
-  const wait = /waiting until (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z) to apply/.exec(line);
-  if (wait) return `waiting until ${wait[1]} to apply`;
-  return null;
-}
-
-/**
- * A failed command's cause in a few fixed words. Only causes the CLI states
- * before it signs are named; anything else may have stopped after a
- * submit, so the operator is sent to read the chain, not to try again. A
- * missing queue file is not one of them: `cosign` removes the file after its
- * transaction confirms, so its absence says nothing about when it went.
- */
-export function failureOf(lines: string[]): string {
-  const text = lines.join("\n");
-  if (/Refusing to co-sign/.test(text)) return "refused before signing: the request does not match its transaction or has expired";
-  if (/is not a pending co-sign id/.test(text)) return "refused before signing: that is not a co-sign request id";
-  const unknown = /^outcome unknown: ([0-9a-f]{64})$/m.exec(text);
-  if (unknown) return `it submitted transaction ${unknown[1]}, but the provider was over its limit and the chain does not show it yet: outcome unknown, so check that hash before acting again`;
-  return "it stopped, and a transaction may already be submitted: refresh and check the fleet, the queue and the vault on chain before acting again";
-}
 
 /** The CLI arguments for an owner action, or why it is refused. */
 export function ownerCommand(
@@ -498,22 +467,7 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
           job.state = "failed";
         })
         .finally(() => {
-          // A command that stopped before it signed sent nothing: this
-          // process read every line it printed. A co-sign that confirmed and
-          // then failed may have left its queue file: remove it once more
-          // here. The kept step stays until the queue no longer lists it.
-          const open = memo;
-          if (job.state === "failed" && owns(open)) {
-            if (!open.confirmed && !signed) keep(null);
-            else if (open.confirmed && open.kind === "cosign" && open.hash === cmd.argv[1]) {
-              try {
-                opts.decline(open.hash, "cleared");
-              } catch (err) {
-                console.error(`clearing request ${open.hash}: ${quietFailure(err)}`);
-              }
-            }
-          }
-          if (job.state === "failed") job.log.push(`failed: ${failureOf(raw)}`);
+          if (job.state === "failed") job.log.push(`failed: ${failureOf(cmd.argv[0]!, raw)}`);
           job.endedAt = Date.now();
           running = undefined;
         });
