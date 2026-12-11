@@ -990,10 +990,40 @@ function heroState(): string {
   if (S.hero && S.vaults.get(S.hero.name)?.open === false) return "closed";
   if (!live || !live.running) return "idle";
   if (S.frozen && live.state !== "paying") return "frozen";
-  if (live.state === "waiting" && approvalOf(live.waitingFor)) return "confirming";
-  // The signer cannot accept an answer while it cannot read its record.
-  if (live.state === "waiting" && S.ownerUnreadable) return "blocked";
+  if (live.state === "waiting") {
+    if (approvalOf(live.waitingFor)) return "confirming";
+    // Waiting for you only while you can answer: otherwise it waits for the server.
+    if (S.ownerUnreadable) return "blocked";
+    const p = waitingRequest();
+    if (p?.file === live.waitingFor && !canAnswer(answersFor(p.file))) return "blocked";
+  }
   return live.state;
+}
+
+const JOB_RUNNING = "An owner action is running on the server.";
+
+/**
+ * Why approving and declining request `file` are each off right now, or ""
+ * when that button can be pressed. The step-3 buttons and every prompt
+ * about the request read this one answer, so no text sends you to a
+ * disabled button.
+ */
+function answersFor(file: string): { approve: string; decline: string } {
+  const off = S.job ? JOB_RUNNING : ownerOff();
+  if (off) return { approve: off, decline: off };
+  const a = approvalOf(file);
+  if (a) {
+    const why = `Your approval ${approvalStage(a)}; it cannot be declined until the chain settles it or the request expires.`;
+    return { approve: why, decline: why };
+  }
+  // The signer refuses a decline while it cannot read its record.
+  if (S.ownerUnreadable) return { approve: ownerHeld(), decline: ownerHeld() };
+  // Approving checks the refill against the limits; declining does not.
+  return { approve: ownerHeld(), decline: "" };
+}
+
+function canAnswer(a: { approve: string; decline: string }): boolean {
+  return !a.approve || !a.decline;
 }
 
 /** The request step 3 offers: the displayed vault's own, in ADA, still valid. */
@@ -1115,19 +1145,19 @@ function draw(): void {
   const approving = approvalOf(p?.file);
   // The agent's own wait, which can name another request than the one shown.
   const agentApproving = live?.state === "waiting" ? approvalOf(live.waitingFor) : null;
-  // A request you can answer now: not one your approval of may still land,
-  // and not while the server cannot read its record of an owner step.
-  const asksYou = Boolean(p) && !approving && !S.ownerUnreadable;
-  $("#banner").classList.toggle("calm", Boolean(approving) || S.ownerUnreadable);
-  if (p) {
+  // What you can press about the shown request, read once for every prompt.
+  const ans = p ? answersFor(p.file) : null;
+  const asksYou = ans !== null && canAnswer(ans);
+  $("#banner").classList.toggle("calm", Boolean(p) && !asksYou);
+  if (p && ans) {
     const amt = toAda(BigInt(p.request.amount));
     const out = amt + toAda(BigInt(p.request.fee));
     $("#banner-text").textContent = approving
       ? `Nothing waits on you: your approval of ${name}'s ${fmtShort(amt)} ADA refill ${approvalStage(approving)}, and the chain has not settled it yet.`
-      : S.ownerUnreadable
-        ? `Nothing to press yet: ${name} asks for a ${fmtShort(amt)} ADA refill, but this server cannot read its record of an earlier owner step, so approving and declining wait until it can.`
-        : ownerHeld()
-      ? `Waiting on you: ${name} asks for a ${fmtShort(amt)} ADA refill, ${fmt(out)} ADA with its fee. You can decline it in step 3; approving waits. ${ownerHeld()}`
+      : !asksYou
+        ? `Nothing to press yet: ${name} asks for a ${fmtShort(amt)} ADA refill. ${ans.decline}`
+        : ans.approve
+      ? `Waiting on you: ${name} asks for a ${fmtShort(amt)} ADA refill, ${fmt(out)} ADA with its fee. You can decline it in step 3; approving waits. ${ans.approve}`
       : `Waiting on you: ${name} asks for a ${fmtShort(amt)} ADA refill. With its fee, ${fmt(out)} ADA would leave the vault, over your ${fmtShort(cosign)} ADA approval limit. Approve or decline it in step 3.`;
   }
 
@@ -1165,7 +1195,7 @@ function draw(): void {
       ? "Paused: all agents frozen"
       : agentApproving || (approving && st !== "waiting")
         ? "Paused until your approval settles"
-        : (st === "waiting" || st === "blocked" || p) && S.ownerUnreadable
+        : (st === "waiting" || st === "blocked" || p) && !asksYou
           ? "Paused while a refill request waits"
           : st === "waiting" || p
         ? "Paused until you answer"
@@ -1180,11 +1210,13 @@ function draw(): void {
     st === "frozen"
       ? "Unfreeze in Emergency stop to resume."
       : agentApproving || (approving && st !== "waiting")
-        ? "It spends nothing until the chain settles your approval. Nothing waits for you."
-        : (st === "waiting" || st === "blocked" || p) && S.ownerUnreadable
-          ? "Approving waits until this server can read its record of an earlier owner step."
+        ? `It spends nothing until the chain settles your approval. ${asksYou ? "Another refill request waits for you in step 3." : "Nothing waits for you."}`
+        : (st === "waiting" || st === "blocked" || p) && !asksYou
+          ? S.ownerUnreadable
+            ? "Approving waits until this server can read its record of an earlier owner step."
+            : ans?.decline || "It spends nothing while a request waits."
           : st === "waiting" || p
-        ? "It spends nothing while a request waits."
+        ? ans?.approve ? "It spends nothing while a request waits. You can decline it in step 3; approving waits." : "It spends nothing while a request waits."
         : st === "confirming"
           ? "It spends nothing until its last transaction is settled on chain. Nothing waits for you."
           : st === "idle"
@@ -1193,7 +1225,13 @@ function draw(): void {
 
   // Step 3
   $("#s3-say").textContent = `A refill that takes more than ${staleLimits() ? "your new approval amount" : `${fmtShort(cosign)} ADA`} from the vault, fee included, needs your signature. ${
-    approving ? "The agent spends nothing until the chain settles your approval." : p && S.ownerUnreadable ? "The agent spends nothing while its request waits." : "The agent spends nothing until you answer."
+    !p
+      ? "The agent spends nothing while such a request waits."
+      : approving
+        ? "The agent spends nothing until the chain settles your approval."
+        : !asksYou
+          ? "The agent spends nothing while its request waits."
+          : "The agent spends nothing until you answer."
   }`;
   const stale = S.pendingError ? h("p", { class: "muted", style: "font-size:var(--t-xs)" }, "Cannot read the queue right now: this is the last reading.") : "";
   if (p) {
@@ -1221,33 +1259,17 @@ function draw(): void {
   }
   if (j?.place === "s3") {
     redraw($("#s3-act"), null, () => [jobBox("Signing on the server…", j)]);
-  } else if (p) {
-    const reqOff = Boolean(j || off);
-    const stale = ownerHeld();
-    redraw($("#s3-act"), `req:${p.file}:${reqOff}:${off}:${stale}:${approving?.signed}:${S.ownerUnreadable}:${S.receipts.s3?.at ?? ""}`, () => {
+  } else if (p && ans) {
+    redraw($("#s3-act"), `req:${p.file}:${ans.approve}:${ans.decline}:${S.declining}:${S.receipts.s3?.at ?? ""}`, () => {
       const ok = h("button", { class: "btn primary", type: "button", id: "btn-approve", "data-id": p.file }, "Approve and sign") as HTMLButtonElement;
       const no = h("button", { class: "btn quiet", type: "button", id: "btn-decline", "data-id": p.file }, S.declining === p.file ? "Declining…" : "Decline") as HTMLButtonElement;
-      ok.disabled = no.disabled = reqOff;
-      if (off) ok.title = no.title = off;
-      // The signer refuses a decline while it cannot read its record, or
-      // while this request's approval may still land.
-      const noWhy = approving
-        ? `Your approval ${approvalStage(approving)}; it cannot be declined until the chain settles it or the request expires.`
-        : S.ownerUnreadable
-          ? stale
-          : "";
-      if (noWhy && !reqOff) {
-        ok.disabled = no.disabled = true;
-        ok.title = no.title = noWhy;
-        return [ok, no, h("p", { class: "muted", style: "font-size:var(--t-xs);width:100%" }, noWhy), receiptEl("s3")];
-      }
-      // Approving checks the refill against the limits; declining does not.
-      if (stale && !reqOff) {
-        ok.disabled = true;
-        ok.title = stale;
-        return [ok, no, h("p", { class: "muted", style: "font-size:var(--t-xs);width:100%" }, stale), receiptEl("s3")];
-      }
-      return [ok, no, receiptEl("s3")];
+      ok.disabled = Boolean(ans.approve);
+      no.disabled = Boolean(ans.decline);
+      ok.title = ans.approve;
+      no.title = ans.decline;
+      // The header notice already names a reason that stops every owner action.
+      const why = [ans.decline, ans.approve].find((w) => w && w !== off && w !== JOB_RUNNING);
+      return [ok, no, why ? h("p", { class: "muted", style: "font-size:var(--t-xs);width:100%" }, why) : "", receiptEl("s3")];
     });
   } else {
     redraw($("#s3-act"), `none:${S.receipts.s3?.at ?? ""}`, () => [receiptEl("s3")]);
@@ -1256,7 +1278,7 @@ function draw(): void {
   ["#step1", "#step2", "#step3"].forEach((sel, i) => {
     const el = $(sel);
     el.classList.toggle("now", cur === i + 1 && cur !== 3);
-    el.classList.toggle("waiting", cur === 3 && i === 2 && !approving && !S.ownerUnreadable);
+    el.classList.toggle("waiting", cur === 3 && i === 2 && asksYou);
     el.classList.toggle("done", i === 0 && cur !== 1 && (fig.vault ?? 0) > 0);
   });
   $("#step1 .num").textContent = cur !== 1 && (fig.vault ?? 0) > 0 ? "✓" : "1";
@@ -1275,7 +1297,11 @@ function draw(): void {
           : live?.state === "waiting" && st === "confirming"
             ? "Waiting for the chain to settle your approval"
             : st === "blocked"
-              ? "Waiting for this server to read its record of an earlier owner step"
+              ? S.ownerUnreadable
+                ? "Waiting for this server to read its record of an earlier owner step"
+                : "Waiting for the server before its refill request can be answered"
+              : st === "waiting" && p?.file === live?.waitingFor && ans?.approve
+                ? "Waiting for you: you can decline its refill request; approving waits"
             : (live?.doing ?? "");
   $("#now-what").textContent = nowText;
   // A refill that landed on the way to this payment is drawn to its end first.
@@ -1362,7 +1388,9 @@ function draw(): void {
         ? `A refill request is still outstanding, and your approval of it ${approvalStage(approving)}. A freeze does not recall a transaction already sent.`
         : S.ownerUnreadable
           ? "A refill request is still outstanding, and this server cannot read its record of an earlier owner step. After a freeze the request can no longer be signed, and the agent asks again later."
-          : "A refill request is waiting for you: after a freeze it can no longer be signed, and the agent asks again later.",
+          : !asksYou
+            ? "A refill request is still outstanding and cannot be answered right now. After a freeze it can no longer be signed, and the agent asks again later."
+            : "A refill request is waiting for you: after a freeze it can no longer be signed, and the agent asks again later.",
   );
   drawFeed(d, live);
   drawMore(d, v, feesText, asksYou);
