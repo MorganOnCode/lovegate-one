@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { rmSync } from "node:fs";
 
 import { ScriptEvaluationError, type ScriptFailure, TxBuilder } from "@meshsdk/core";
 
@@ -21,7 +21,19 @@ import {
 import { chainTime, Vault } from "../vault.js";
 import { unknownSubmitHash } from "../providers.js";
 import { requirePublicPreprod } from "./live-boundary.js";
-import { ADA, FLOAT_FEE_RESERVE, landRefill, reserveRefill, roundStep, settle, signCallKeepingReserve, type Unsettled, unsettledOf } from "./live-round.js";
+import {
+  ADA,
+  FLOAT_FEE_RESERVE,
+  holdForJournal,
+  journalSubmits,
+  landRefill,
+  markReported,
+  reserveRefill,
+  roundStep,
+  type SettleReads,
+  signCallKeepingReserve,
+  type Unsettled,
+} from "./live-round.js";
 
 // The live demo's agent: the demo agent (agent.ts) on a loop that does not
 // end, so a console shows a vault at work. Each round it does one thing:
@@ -63,21 +75,23 @@ const roundMs = Number(process.env.LIVE_ROUND_S ?? "30") * 1000;
 const cosignEvery = Number(process.env.LIVE_COSIGN_EVERY ?? "6");
 
 const provider = createProvider(env.provider);
-// Every transaction this agent submits, payment or refill, is recorded just
-// before it goes to the provider: a submit can fail after the provider took
-// it, and only the record keeps the next round (or a restart) from spending
-// the same outputs again before its outcome is known.
-const UNSETTLED_FILE = ".live-unsettled.json";
-const submitTx = provider.submitTx.bind(provider);
-provider.submitTx = async (cbor: string) => {
-  writeFileSync(`${UNSETTLED_FILE}.tmp`, JSON.stringify(unsettledOf(cbor)));
-  renameSync(`${UNSETTLED_FILE}.tmp`, UNSETTLED_FILE);
-  return submitTx(cbor);
-};
-const unsettled = (): Unsettled | null => (existsSync(UNSETTLED_FILE) ? (JSON.parse(readFileSync(UNSETTLED_FILE, "utf8")) as Unsettled) : null);
-const settled = (txHash: string) => {
-  if (unsettled()?.txHash === txHash) rmSync(UNSETTLED_FILE, { force: true });
-};
+// Every transaction this agent submits, payment or refill, is recorded with
+// what it was for just before it goes to the provider (live-round.ts): a
+// submit can fail after the provider took it, and only the record keeps the
+// next round, or a restart, from spending the same outputs again before its
+// outcome is settled.
+const JOURNAL = ".live-unsettled.json";
+/** What the submit now under way is for; the refill's protocol fee is read from its treasury output. */
+let meaning: { kind: "payment" | "refill"; amount: bigint; treasury?: string } | null = null;
+/** The protocol's treasury, from this round's deployment record. */
+let treasury = "";
+journalSubmits(provider, JOURNAL, (outputs) =>
+  meaning && {
+    kind: meaning.kind,
+    amount: meaning.amount,
+    fee: outputs.filter((o) => o.address === meaning!.treasury).reduce((sum, o) => sum + BigInt(o.lovelace), 0n),
+  },
+);
 const network = await resolveNetwork(env, provider);
 const record = deploymentName(env);
 const wallet = await walletFromMnemonic(provider, env.networkId, mnemonic);
@@ -165,6 +179,8 @@ async function buyOne(): Promise<void> {
     return log(`this call (fee ${ada(call.refused.fee)}) would take the float (${ada(call.refused.held)}) under its ${ada(FLOAT_FEE_RESERVE)} reserve; not paying`);
   }
   const payment = call.signed;
+  log(`signed the payment: ${payment.txHash}`);
+  meaning = { kind: "payment", amount: CALL_PRICE };
   await payment.submit();
   log(`submitted a ${ada(CALL_PRICE)} payment for a call: ${payment.txHash}`);
   // The payment is already sent: a failed read below leaves it unverified,
@@ -177,16 +193,25 @@ async function buyOne(): Promise<void> {
     console.error(err);
     return log(`payment ${payment.txHash} submitted; its confirmation could not be checked`);
   }
-  settled(payment.txHash);
+  markReported(JOURNAL, payment.txHash);
+  await redeem(payment.txHash);
+}
+
+/**
+ * Ask the seller to serve the call a confirmed payment paid for, and log the
+ * payment as confirmed with the seller's answer. It pays nothing: the
+ * seller looks the payment up by its hash.
+ */
+async function redeem(txHash: string): Promise<void> {
   let receipt: string;
   try {
-    const answer = await fetch(sellerUrl, { headers: { "x-payment-tx": payment.txHash } });
+    const answer = await fetch(sellerUrl, { headers: { "x-payment-tx": txHash } });
     receipt = answer.status === 200 ? "served" : `refused (${answer.status})`;
   } catch (err) {
     console.error(err);
     receipt = "unavailable";
   }
-  log(`payment ${payment.txHash} confirmed; seller receipt ${receipt}`);
+  log(`payment ${txHash} confirmed; seller receipt ${receipt}`);
 }
 
 /**
@@ -207,9 +232,10 @@ async function followRefill(agent: AgentClient, txHash: string, what: string): P
 async function askForCosign(agent: AgentClient): Promise<void> {
   const amount = agent.vault.deployment.cosignAbove + ADA;
   log(`building a refill of ${ada(amount)} from the vault`);
+  meaning = { kind: "refill", amount, treasury };
   const r = await agent.requestRefill(amount);
   if (r.status === "needs-cosign") return log(`asked the owner to co-sign a refill of ${ada(amount)}: ${r.pending.id}`);
-  if (await landRefill(log, (h) => waitForRefill(provider, h, agent.vault), r, ada)) settled(r.txHash);
+  if (await landRefill(log, (h) => waitForRefill(provider, h, agent.vault), r, ada)) markReported(JOURNAL, r.txHash);
 }
 
 /**
@@ -225,44 +251,43 @@ async function refillReserve(agent: AgentClient, float: bigint, budgetLeft: bigi
     { cosignAbove: agent.vault.deployment.cosignAbove, price: CALL_PRICE, budgetLeft },
     async (a) => (await agent.refillCost(a)).outflow,
   );
-  if (amount === null) return log(`the float (${ada(float)}) is near its fee reserve, and no refill of at least a call, its fee and the reserve fits the budget left this period (${ada(budgetLeft)})`);
+  if (amount === null) return log(`not sent: the float (${ada(float)}) is near its fee reserve, and no refill of at least a call, its fee and the reserve fits the budget left this period (${ada(budgetLeft)})`);
+  log(`building a refill of ${ada(amount)} from the vault: the float (${ada(float)}) is near its fee reserve`);
+  meaning = { kind: "refill", amount, treasury };
   const r = await agent.requestRefill(amount);
   if (r.status === "needs-cosign") return log(`the float (${ada(float)}) is near its fee reserve; its ${ada(amount)} refill needs the owner: ${r.pending.id}`);
-  if (await landRefill(log, (h) => waitForRefill(provider, h, agent.vault), r, ada)) settled(r.txHash);
+  if (await landRefill(log, (h) => waitForRefill(provider, h, agent.vault), r, ada)) markReported(JOURNAL, r.txHash);
 }
 
-/** Whether the chain shows `txHash`; a read that fails, other than "not found", throws. */
-async function onChain(txHash: string): Promise<boolean> {
-  try {
-    return (await provider.fetchUTxOs(txHash)).length > 0;
-  } catch (err) {
-    let status: unknown;
+/** The chain reads settling a journal needs, through this agent's provider. */
+const reads: SettleReads = {
+  async outputsOf(txHash) {
     try {
-      status = JSON.parse(String(err))?.status;
-    } catch {
-      // not the provider's JSON error: rethrown below
+      return (await provider.fetchUTxOs(txHash)).map((u) => ({
+        address: u.output.address,
+        lovelace: BigInt(u.output.amount.find((a) => a.unit === "lovelace")?.quantity ?? "0"),
+      }));
+    } catch (err) {
+      let status: unknown;
+      try {
+        status = JSON.parse(String(err))?.status;
+      } catch {
+        // not the provider's JSON error: rethrown below
+      }
+      if (status === 404) return null;
+      throw err;
     }
-    if (status === 404) return false;
-    throw err;
-  }
-}
+  },
+  async utxosAt(address) {
+    return (await provider.fetchAddressUTxOs(address)).map((u) => `${u.input.txHash}#${u.input.outputIndex}`);
+  },
+};
 
-/**
- * Settle the transaction an earlier round (or run) sent and did not see land.
- * True while it is still open: the round then spends nothing. Once it landed
- * or can no longer land, the round goes on from fresh balances.
- */
-async function holdForUnsettled(): Promise<boolean> {
-  const u = unsettled();
-  if (!u) return false;
-  const outcome = await settle(u, onChain, await chainTime(provider));
-  if (outcome === "open") {
-    log(`holding: transaction ${u.txHash} was sent and is not seen on chain yet; spending nothing until it lands or lapses`);
-    return true;
-  }
-  rmSync(UNSETTLED_FILE, { force: true });
-  log(outcome === "landed" ? `transaction ${u.txHash} sent earlier has landed` : `transaction ${u.txHash} sent earlier did not land before it lapsed`);
-  return false;
+/** Log what a transaction that landed after its round gave up on did, once, as its round would have. */
+async function lateLanded(u: Unsettled): Promise<void> {
+  if (u.kind === "payment") return redeem(u.txHash);
+  log(`refilling the float with ${ada(BigInt(u.amount))} from the vault, fee ${ada(BigInt(u.fee))}: ${u.txHash}`);
+  log(`refilled the float from the vault: ${u.txHash}`);
 }
 
 /** While frozen: build, never submit, a 1 ADA withdrawal and say whether the vault refuses it. */
@@ -279,13 +304,16 @@ async function probeFrozenVault(agent: AgentClient): Promise<void> {
 log(`live agent for ${name} on ${env.network}: a round every ${roundMs / 1000} s, a co-sign request every ${cosignEvery} rounds`);
 for (let round = 1; ; round++) {
   try {
-    // Before anything else is read: a transaction still open would make
+    meaning = null;
+    const { d, agent } = client();
+    treasury = d.protocol.treasury;
+    // Before any balance is read: a transaction still unsettled would make
     // this round's balances and choices wrong.
-    if (await holdForUnsettled()) {
+    const watched = [agent.vault.deployment.float, agent.vault.address];
+    if (await holdForJournal(JOURNAL, reads, watched, Date.now(), log, lateLanded)) {
       await new Promise((r) => setTimeout(r, roundMs));
       continue;
     }
-    const { d, agent } = client();
     const s = await agent.status();
     // Each round line names the vault and the pace, so a reader of the log's
     // latest lines alone (the console's status feed) still knows both.

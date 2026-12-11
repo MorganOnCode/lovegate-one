@@ -1,8 +1,26 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { describe, expect, it } from "vitest";
 
 import { DEFAULT_PROTOCOL_PARAMETERS, MeshWallet, OfflineFetcher, TxBuilder } from "@meshsdk/core";
 
-import { keepsReserve, LAPSE_MARGIN_MS, landRefill, reserveRefill, roundStep, settle, signCallKeepingReserve, unsettledOf } from "./live-round.js";
+import {
+  holdForJournal,
+  journalSubmits,
+  keepsReserve,
+  LAPSE_MARGIN_MS,
+  landRefill,
+  markReported,
+  readJournal,
+  reserveRefill,
+  roundStep,
+  settle,
+  type SettleReads,
+  signCallKeepingReserve,
+  unsettledOf,
+} from "./live-round.js";
 import { liveStatus } from "./live-status.js";
 
 // The live demo's float drained while the owner left 9 ADA refill requests
@@ -88,6 +106,22 @@ describe("a live demo round", () => {
   });
 });
 
+// The production build and signature on Mesh's own builder: a throwaway
+// agent wallet whose float outputs are given offline, preprod's fee
+// parameters as read through the provider (minFeeA 44, minFeeB 155381,
+// maxTxSize 16384), and nothing sent anywhere.
+async function float(...amounts: string[]) {
+  const fetcher = new OfflineFetcher("preprod");
+  const wallet = new MeshWallet({ networkId: 0, fetcher, key: { type: "mnemonic", words: MeshWallet.brew() as string[] } });
+  await wallet.init();
+  const address = await wallet.getChangeAddress();
+  const outputs = amounts.map((a, i) => ({ input: { txHash: "5e".repeat(32), outputIndex: i }, output: { address, amount: [{ unit: "lovelace", quantity: String(ada(a)) }] } }));
+  if (outputs.length > 0) fetcher.addUTxOs(outputs);
+  const params = { ...DEFAULT_PROTOCOL_PARAMETERS, minFeeA: 44, minFeeB: 155381, maxTxSize: 16384 };
+  return { wallet, builder: new TxBuilder({ network: "preprod", provider: fetcher, params }) };
+}
+const seller = async () => (await float()).wallet.getChangeAddress();
+
 describe("a call's built payment", () => {
   // The gate lets 6.00 ADA through on the fee's bound; the built payment's
   // own fee decides.
@@ -100,21 +134,6 @@ describe("a call's built payment", () => {
     expect(keepsReserve(ada("6.00"), ADA, ada("1.01"))).toBe(false);
   });
 
-  // The production build and signature on Mesh's own builder: a throwaway
-  // agent wallet whose float outputs are given offline, preprod's fee
-  // parameters as read through the provider (minFeeA 44, minFeeB 155381,
-  // maxTxSize 16384), and nothing sent anywhere.
-  async function float(...amounts: string[]) {
-    const fetcher = new OfflineFetcher("preprod");
-    const wallet = new MeshWallet({ networkId: 0, fetcher, key: { type: "mnemonic", words: MeshWallet.brew() as string[] } });
-    await wallet.init();
-    const address = await wallet.getChangeAddress();
-    const outputs = amounts.map((a, i) => ({ input: { txHash: "5e".repeat(32), outputIndex: i }, output: { address, amount: [{ unit: "lovelace", quantity: String(ada(a)) }] } }));
-    if (outputs.length > 0) fetcher.addUTxOs(outputs);
-    const params = { ...DEFAULT_PROTOCOL_PARAMETERS, minFeeA: 44, minFeeB: 155381, maxTxSize: 16384 };
-    return { wallet, builder: new TxBuilder({ network: "preprod", provider: fetcher, params }) };
-  }
-  const seller = async () => (await float()).wallet.getChangeAddress();
 
   it("is signed by the agent's wallet when the outputs it is built from keep the reserve after it", async () => {
     const { wallet, builder } = await float("3.00", "3.00");
@@ -126,17 +145,6 @@ describe("a call's built payment", () => {
     expect(call.signed.parts.some((p) => p.kind === "output" && p.output.address === to && BigInt(p.output.amount.coin) === ADA)).toBe(true);
   });
 
-  // A submit can fail after the provider took the transaction: the agent
-  // keeps its hash and end of validity, read from the bytes it submits.
-  it("is recorded as unsettled by its own hash and end of validity", async () => {
-    const { wallet, builder } = await float("12.00");
-    const call = await signCallKeepingReserve(builder, wallet, await seller(), ADA);
-    if (!("signed" in call)) throw new Error("refused");
-    const until = call.signed.validity?.until;
-    expect(until).toBeDefined();
-    expect(unsettledOf(call.signed.signedTx!)).toEqual({ txHash: call.signed.txHash, until });
-  });
-
   it("is refused before signing when those outputs would fall under the reserve", async () => {
     // 5.00 ADA held when it is built, as in the first live round, though an
     // earlier read may have said more.
@@ -146,29 +154,117 @@ describe("a call's built payment", () => {
   });
 });
 
-describe("a transaction sent but not seen land", () => {
-  const sent = { txHash: "72f95fe34336b7bcecb53daad2515266aa44c6c258abec795e84008f2621a0ab", until: Date.parse("2026-12-11T10:20:00Z") };
-  const shown = (yes: boolean) => async () => yes;
-
-  it("has landed once the chain shows it, even after its validity ended", async () => {
-    expect(await settle(sent, shown(true), sent.until + 2 * LAPSE_MARGIN_MS)).toBe("landed");
+// A submit can fail after the provider took the transaction. The agent keeps
+// what it sent from just before the submit until the chain settles it, and
+// spends nothing meanwhile, so an unknown outcome never leads to a second
+// withdrawal and a late confirmation still counts once.
+describe("a transaction the agent sent and has not settled", () => {
+  async function sent() {
+    const { wallet, builder } = await float("12.00");
+    const to = await seller();
+    const call = await signCallKeepingReserve(builder, wallet, to, ADA);
+    if (!("signed" in call)) throw new Error("refused");
+    const built = call.signed;
+    const outputs = built.parts.flatMap((p) => (p.kind === "output" ? [{ address: p.output.address, lovelace: String(p.output.amount.coin) }] : []));
+    return { built, float: await wallet.getChangeAddress(), outputs, input: `${"5e".repeat(32)}#0` };
+  }
+  const journalFile = () => join(mkdtempSync(join(tmpdir(), "live-journal-")), "journal.json");
+  const reads = (made: { address: string; lovelace: string }[] | null, at: Record<string, string[]> = {}): SettleReads => ({
+    outputsOf: async () => made && made.map((o) => ({ address: o.address, lovelace: BigInt(o.lovelace) })),
+    utxosAt: async (address) => at[address] ?? [],
   });
 
-  it("stays open while it can still land, or an indexer may still be catching up", async () => {
-    expect(await settle(sent, shown(false), sent.until - 60_000)).toBe("open");
-    expect(await settle(sent, shown(false), sent.until + LAPSE_MARGIN_MS - 1)).toBe("open");
-    expect(await settle({ ...sent, until: null }, shown(false), sent.until + 2 * LAPSE_MARGIN_MS)).toBe("open");
-  });
-
-  it("has lapsed when the chain still lacks it a margin after its validity ended", async () => {
-    expect(await settle(sent, shown(false), sent.until + LAPSE_MARGIN_MS)).toBe("lapsed");
-  });
-
-  it("stays unsettled when the chain cannot be read", async () => {
-    const unreadable = async (): Promise<boolean> => {
-      throw new Error("its /txs read failed");
+  it("is recorded before the provider is asked: hash, end of validity, what it spends and what it pays", async () => {
+    const { built, outputs, input } = await sent();
+    const file = journalFile();
+    let seen: unknown = null;
+    const provider = {
+      submitTx: async (): Promise<string> => {
+        seen = readJournal(file);
+        throw new Error("socket hang up");
+      },
     };
-    await expect(settle(sent, unreadable, sent.until + 2 * LAPSE_MARGIN_MS)).rejects.toThrow("its /txs read failed");
+    journalSubmits(provider, file, () => ({ kind: "payment", amount: ADA, fee: 0n }));
+    await expect(provider.submitTx(built.signedTx!)).rejects.toThrow("socket hang up");
+    expect(seen).toEqual({ txHash: built.txHash, until: built.validity?.until, kind: "payment", amount: "1000000", fee: "0", inputs: [input], outputs });
+    expect(readJournal(file)).toEqual(seen);
+  });
+
+  it("refuses another submit while one is unsettled, before the provider is asked", async () => {
+    const first = await sent();
+    const other = await sent();
+    const file = journalFile();
+    const asked: string[] = [];
+    const provider = { submitTx: async (cbor: string) => (asked.push(cbor), "") };
+    journalSubmits(provider, file, () => ({ kind: "payment", amount: ADA, fee: 0n }));
+    await provider.submitTx(first.built.signedTx!);
+    await expect(provider.submitTx(other.built.signedTx!)).rejects.toThrow(`transaction ${first.built.txHash} is not settled yet; nothing was sent`);
+    expect(asked).toEqual([first.built.signedTx]);
+  });
+
+  it("has landed once the chain shows what it pays and the float no longer lists what it spent", async () => {
+    const { built, outputs, float, input } = await sent();
+    const u = unsettledOf(built.signedTx!, { kind: "payment", amount: ADA, fee: 0n });
+    expect(await settle(u, reads(outputs, { [float]: ["ab".repeat(32) + "#1"] }), [float], 0)).toBe("landed");
+    expect(await settle(u, reads(outputs, { [float]: [input] }), [float], 0)).toBe("lagging");
+  });
+
+  it("has failed when the chain shows it without what it pays", async () => {
+    const { built, outputs, float } = await sent();
+    const u = unsettledOf(built.signedTx!, { kind: "refill", amount: 8n * ADA, fee: ADA });
+    expect(await settle(u, reads(outputs.slice(1)), [float], 0)).toBe("failed");
+  });
+
+  it("stays open while it can still land, and has lapsed a margin after its end of validity", async () => {
+    const { built, float } = await sent();
+    const u = unsettledOf(built.signedTx!, { kind: "payment", amount: ADA, fee: 0n });
+    const until = built.validity!.until!;
+    expect(await settle(u, reads(null), [float], until - 60_000)).toBe("open");
+    expect(await settle(u, reads(null), [float], until + LAPSE_MARGIN_MS - 1)).toBe("open");
+    expect(await settle(u, reads(null), [float], until + LAPSE_MARGIN_MS)).toBe("lapsed");
+    expect(await settle({ ...u, until: null }, reads(null), [float], until + 2 * LAPSE_MARGIN_MS)).toBe("open");
+  });
+
+  it("holds the round while the chain cannot be read, then hands a late confirmation over once", async () => {
+    const { built, outputs, float } = await sent();
+    const file = journalFile();
+    const provider = {
+      submitTx: async (): Promise<string> => {
+        throw new Error("socket hang up");
+      },
+    };
+    journalSubmits(provider, file, () => ({ kind: "payment", amount: ADA, fee: 0n }));
+    await expect(provider.submitTx(built.signedTx!)).rejects.toThrow();
+    const lines: string[] = [];
+    const late: string[] = [];
+    const round = (r: SettleReads) => holdForJournal(file, r, [float], 0, (l) => lines.push(l), async (u) => void late.push(u.txHash));
+    const unreadable: SettleReads = {
+      outputsOf: async () => {
+        throw new Error("its /txs read failed");
+      },
+      utxosAt: async () => [],
+    };
+    expect(await round(unreadable)).toBe(true);
+    expect(await round(reads(null))).toBe(true);
+    expect(await round(reads(outputs))).toBe(false);
+    expect(await round(reads(outputs))).toBe(false);
+    expect(late).toEqual([built.txHash]);
+    expect(lines).toEqual([
+      `holding: transaction ${built.txHash} could not be looked up on chain; spending nothing until it can`,
+      `holding: transaction ${built.txHash} was sent and is not seen on chain yet; spending nothing until it lands or lapses`,
+    ]);
+  });
+
+  it("adds nothing to the log for a confirmation already reported", async () => {
+    const { built, outputs, float } = await sent();
+    const file = journalFile();
+    const provider = { submitTx: async (_c: string) => "" };
+    journalSubmits(provider, file, () => ({ kind: "payment", amount: ADA, fee: 0n }));
+    await provider.submitTx(built.signedTx!);
+    markReported(file, built.txHash);
+    const late: string[] = [];
+    expect(await holdForJournal(file, reads(outputs), [float], 0, () => {}, async (u) => void late.push(u.txHash))).toBe(false);
+    expect([late, readJournal(file)]).toEqual([[], null]);
   });
 });
 

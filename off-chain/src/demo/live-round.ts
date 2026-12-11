@@ -1,6 +1,8 @@
 // What the live demo agent does in a round, apart from the chain reads that
 // decide it, so the order of its choices can be checked on its own.
 
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+
 import { type BuiltTx, core, type MeshWallet, output, resolveTxHash, SLOT_CONFIG_NETWORK, slotToBeginUnixTime, type TxBuilder, validity } from "@meshsdk/core";
 
 export const ADA = 1_000_000n;
@@ -106,26 +108,152 @@ const PAYMENT_TTL_MS = 10 * 60_000;
 // lag before "not on chain" is taken as never: the margin Mesh's plans use.
 export const LAPSE_MARGIN_MS = 10 * 60_000;
 
-/**
- * A transaction this agent handed to the provider whose landing it has not
- * seen: its hash, and the time from which it can no longer land (null when
- * it has no end of validity). Kept on disk from just before the submit until
- * its outcome is known, so neither a failed read nor a restart lets the agent
- * spend the same float or vault outputs a second time.
- */
-export type Unsettled = { txHash: string; until: number | null };
+/** What the agent means a submit to be, given before it sends anything. */
+export type Intent = { kind: "payment" | "refill"; amount: bigint; fee: bigint };
 
-/** The record of a preprod transaction about to be submitted, from its bytes. */
-export function unsettledOf(cbor: string): Unsettled {
-  const ttl = core.deserializeTx(cbor).body().ttl();
-  return { txHash: resolveTxHash(cbor), until: ttl === undefined ? null : slotToBeginUnixTime(Number(ttl), SLOT_CONFIG_NETWORK.preprod) };
+/**
+ * A transaction this agent handed to the provider whose outcome it has not
+ * settled, kept on disk from just before the submit, so neither a failed
+ * read nor a restart lets the agent spend the same float or vault outputs a
+ * second time, and a late confirmation is still counted once.
+ */
+export type Unsettled = {
+  txHash: string;
+  /** From when it can no longer land; null when it has no end of validity. */
+  until: number | null;
+  kind: Intent["kind"];
+  amount: string;
+  fee: string;
+  /** The outputs it spends, as hash#index. */
+  inputs: string[];
+  /** What it pays, by address and lovelace. */
+  outputs: { address: string; lovelace: string }[];
+  /** Its confirmation is already in the log: settling it only waits for the address indexes. */
+  reported?: boolean;
+};
+
+/** The record of a preprod transaction about to be submitted, from its bytes and its intent. */
+export function unsettledOf(cbor: string, intent: Intent): Unsettled {
+  const body = core.deserializeTx(cbor).body();
+  const ttl = body.ttl();
+  return {
+    txHash: resolveTxHash(cbor),
+    until: ttl === undefined ? null : slotToBeginUnixTime(Number(ttl), SLOT_CONFIG_NETWORK.preprod),
+    kind: intent.kind,
+    amount: intent.amount.toString(),
+    fee: intent.fee.toString(),
+    inputs: body.inputs().values().map((i) => `${i.transactionId()}#${i.index()}`),
+    outputs: body.outputs().map((o) => ({ address: o.address().toBech32(), lovelace: o.amount().coin().toString() })),
+  };
+}
+
+/** The chain reads settling needs; each throws when the chain cannot be read. */
+export type SettleReads = {
+  /** The outputs a transaction created, or null when the chain does not show it. */
+  outputsOf(txHash: string): Promise<{ address: string; lovelace: bigint }[] | null>;
+  /** The outputs an address holds now, as hash#index. */
+  utxosAt(address: string): Promise<string[]>;
+};
+
+/**
+ * Where an unsettled transaction stands, read where the next round reads:
+ * - landed: the chain shows every output it pays, and none of the outputs it
+ *   spends is still listed at the `watched` addresses (the float and the
+ *   vault), so balances read now already count it;
+ * - lagging: it landed, but an address index still lists what it spent;
+ * - failed: the chain shows it without the outputs it pays, so its scripts
+ *   failed and only its collateral moved;
+ * - lapsed: still not on chain a margin after its end of validity;
+ * - open: not on chain yet, and it may still land.
+ * A read that fails throws, and the transaction stays unsettled.
+ */
+export async function settle(u: Unsettled, chain: SettleReads, watched: string[], now: number): Promise<"landed" | "lagging" | "failed" | "lapsed" | "open"> {
+  const made = await chain.outputsOf(u.txHash);
+  if (made === null) return u.until !== null && now >= u.until + LAPSE_MARGIN_MS ? "lapsed" : "open";
+  const left = made.map((o) => `${o.address} ${o.lovelace}`);
+  for (const o of u.outputs) {
+    const i = left.indexOf(`${o.address} ${o.lovelace}`);
+    if (i < 0) return "failed";
+    left.splice(i, 1);
+  }
+  for (const address of watched) {
+    const held = await chain.utxosAt(address);
+    if (u.inputs.some((i) => held.includes(i))) return "lagging";
+  }
+  return "landed";
+}
+
+export function readJournal(file: string): Unsettled | null {
+  return existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Unsettled) : null;
+}
+
+function writeJournal(file: string, u: Unsettled): void {
+  writeFileSync(`${file}.tmp`, JSON.stringify(u));
+  renameSync(`${file}.tmp`, file);
 }
 
 /**
- * Whether an unsettled transaction has landed, can no longer land, or is
- * still open. A read that fails throws, and the transaction stays unsettled.
+ * Record every submit through `provider` in `file` before it is sent, with
+ * the intent `intent` gives for it from the outputs it pays. A submit with no
+ * intent is refused before anything is sent, as is one while another
+ * transaction is unsettled.
  */
-export async function settle(u: Unsettled, onChain: (txHash: string) => Promise<boolean>, now: number): Promise<"landed" | "lapsed" | "open"> {
-  if (await onChain(u.txHash)) return "landed";
-  return u.until !== null && now >= u.until + LAPSE_MARGIN_MS ? "lapsed" : "open";
+export function journalSubmits(
+  provider: { submitTx(cbor: string): Promise<string> },
+  file: string,
+  intent: (outputs: Unsettled["outputs"]) => Intent | null,
+): void {
+  const submit = provider.submitTx.bind(provider);
+  provider.submitTx = async (cbor: string) => {
+    const meant = intent(unsettledOf(cbor, { kind: "payment", amount: 0n, fee: 0n }).outputs);
+    if (!meant) throw new Error("a submit with no intent recorded; nothing was sent");
+    const open = readJournal(file);
+    if (open && open.txHash !== resolveTxHash(cbor)) throw new Error(`transaction ${open.txHash} is not settled yet; nothing was sent`);
+    writeJournal(file, unsettledOf(cbor, meant));
+    return submit(cbor);
+  };
+}
+
+/** Note that `txHash`'s confirmation is in the log, so settling it adds nothing to the log. */
+export function markReported(file: string, txHash: string): void {
+  const u = readJournal(file);
+  if (u?.txHash === txHash) writeJournal(file, { ...u, reported: true });
+}
+
+/**
+ * Settle the journal's transaction before a round reads any balance. True
+ * while the round must spend nothing. A transaction that landed unreported
+ * is handed to `late` once, to log what landed, before the record goes.
+ */
+export async function holdForJournal(
+  file: string,
+  chain: SettleReads,
+  watched: string[],
+  now: number,
+  log: (line: string) => void,
+  late: (u: Unsettled) => Promise<void>,
+): Promise<boolean> {
+  const u = readJournal(file);
+  if (!u) return false;
+  let outcome: Awaited<ReturnType<typeof settle>>;
+  try {
+    outcome = await settle(u, chain, watched, now);
+  } catch (err) {
+    console.error(err);
+    log(`holding: transaction ${u.txHash} could not be looked up on chain; spending nothing until it can`);
+    return true;
+  }
+  if (outcome === "open") {
+    log(`holding: transaction ${u.txHash} was sent and is not seen on chain yet; spending nothing until it lands or lapses`);
+    return true;
+  }
+  if (outcome === "lagging") {
+    log(`holding: transaction ${u.txHash} is on chain, but the chain's address index does not show it yet; spending nothing until it does`);
+    return true;
+  }
+  if (outcome === "landed" && !u.reported) await late(u);
+  if (outcome === "failed") log(`transaction ${u.txHash} reached the chain but its scripts failed; only its collateral moved`);
+  if (outcome === "lapsed") log(`transaction ${u.txHash} sent earlier did not land before it lapsed`);
+  rmSync(file, { force: true });
+  return false;
 }

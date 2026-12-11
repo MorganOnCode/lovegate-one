@@ -11,6 +11,8 @@ export type LiveState =
   | "refilling"
   /** One of its refills waits for the owner's co-sign. */
   | "waiting"
+  /** A transaction it sent is not settled on chain yet: it spends nothing, and nothing waits for the owner. */
+  | "confirming"
   /** The fleet is frozen: it buys nothing. */
   | "frozen"
   /** The vault refused a spend: the budget or another rule held. */
@@ -245,14 +247,22 @@ export function liveStatus(lines: string[], now: number): LiveStatus {
       s.state = "waiting";
       s.waitingFor = x[1]!;
       s.doing = "Waiting for you to approve a refill";
-    } else if ((x = new RegExp(`^holding: transaction (${HASH}) was sent and is not seen on chain yet; spending nothing until it lands or lapses$`).exec(text))) {
-      // Its last transaction's outcome is not known: it spends nothing.
-      s.state = "waiting";
+    } else if ((x = new RegExp(`^holding: transaction (${HASH}) (was sent and is not seen on chain yet|is on chain, but the chain's address index does not show it yet|could not be looked up on chain); spending nothing until`).exec(text))) {
+      // Its last transaction is not settled: it spends nothing. Nothing waits for the owner.
+      s.state = "confirming";
       s.payment = null;
-      s.doing = `Waiting to see its transaction ${short(x[1]!)} land`;
-    } else if ((x = new RegExp(`^transaction (${HASH}) sent earlier (has landed|did not land before it lapsed)$`).exec(text))) {
+      s.doing =
+        x[2] === "could not be looked up on chain"
+          ? `Checking the chain for its transaction ${short(x[1]!)}: the lookup failed, so it will try again`
+          : `Checking the chain for its transaction ${short(x[1]!)}`;
+    } else if ((x = new RegExp(`^transaction (${HASH}) (sent earlier did not land before it lapsed|reached the chain but its scripts failed; only its collateral moved)$`).exec(text))) {
       s.state = "between";
-      event({ at, kind: "info", text: x[2] === "has landed" ? `Its transaction ${short(x[1]!)} has landed.` : `Its transaction ${short(x[1]!)} never landed and can no longer: nothing moved.`, hash: x[1]! });
+      event({
+        at,
+        kind: "info",
+        text: x[2]!.startsWith("sent earlier") ? `Its transaction ${short(x[1]!)} never landed and can no longer: nothing moved.` : `Its transaction ${short(x[1]!)} was refused by the vault's on-chain rules: only its collateral moved.`,
+        hash: x[1]!,
+      });
     } else if ((x = new RegExp(`^removed my expired co-sign request (${HASH})$`).exec(text))) {
       s.waitingFor = null;
       s.state = "between";
@@ -335,7 +345,7 @@ export function liveStatus(lines: string[], now: number): LiveStatus {
   // A payment waits up to a few minutes for the chain, so silence counts as
   // stopped only well past that and past a round.
   s.running = s.lastLineAt !== null && now - s.lastLineAt < Math.max(10 * 60_000, 3 * (s.roundSeconds ?? 0) * 1000);
-  const resting = s.state === "between" || s.state === "held" || s.state === "error" || s.state === "waiting" || s.state === "frozen";
+  const resting = s.state === "between" || s.state === "held" || s.state === "error" || s.state === "waiting" || s.state === "confirming" || s.state === "frozen";
   s.nextRoundAt = s.running && resting && s.roundSeconds !== null && s.lastLineAt !== null ? s.lastLineAt + s.roundSeconds * 1000 : null;
   s.events = s.events.slice(-40);
   return s;
