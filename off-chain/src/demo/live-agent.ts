@@ -128,9 +128,17 @@ async function buyOne(agent: AgentClient): Promise<void> {
   const payment = await agent.pay(seller, BigInt(invoice.price), (h) => waitForRefill(provider, h, agent.vault));
   if (payment.status === "needs-cosign") return log(`the float's refill needs the owner: queued ${payment.pending.id}`);
   if (payment.refill?.status === "submitted") log(`refilled the float from the vault: ${payment.refill.txHash}`);
-  await waitForTx(provider, payment.txHash);
-  const answer = await fetch(sellerUrl, { headers: { "x-payment-tx": payment.txHash } });
-  log(`paid ${ada(BigInt(invoice.price))} for a call: ${payment.txHash}; seller receipt ${answer.status === 200 ? "served" : `refused (${answer.status})`}`);
+  log(`submitted a ${ada(BigInt(invoice.price))} payment for a call: ${payment.txHash}`);
+  // The payment is already sent: a failed read below leaves it unverified,
+  // never reported as a failure before any rule ran, and never paid again.
+  try {
+    await waitForTx(provider, payment.txHash);
+    const answer = await fetch(sellerUrl, { headers: { "x-payment-tx": payment.txHash } });
+    log(`payment ${payment.txHash} confirmed; seller receipt ${answer.status === 200 ? "served" : `refused (${answer.status})`}`);
+  } catch (err) {
+    console.error(err);
+    log(`payment ${payment.txHash} submitted; its confirmation or seller receipt could not be checked`);
+  }
 }
 
 async function askForCosign(agent: AgentClient): Promise<void> {
