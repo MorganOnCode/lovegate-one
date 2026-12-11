@@ -115,6 +115,8 @@ const S = {
   /** The owner signer answers and acts on this page's deployment. */
   signer: false,
   signerWhy: "",
+  /** An owner job the signer reports running, which may be another page's. */
+  signerRunning: null as string | null,
   job: null as (Job & { place: OwnerPlace; kind: string; path?: string }) | null,
   /** An owner action whose outcome the page could not read: owner controls stay off. */
   unresolved: null as string | null,
@@ -330,13 +332,14 @@ function skeleton(): void {
 function ownerOff(): string {
   if (S.unresolved) return `Owner actions are off until the outcome of ${S.unresolved} is known.`;
   if (S.declining) return "Declining the waiting request…";
+  if (S.signerRunning && !S.job) return "Another owner action is running on this server; owner actions wait until it ends.";
   if (!S.signer) return S.signerWhy || "Reaching the owner signer…";
   return "";
 }
 
 async function readSigner(d: DeploymentRecord): Promise<void> {
   type Unreconciled = { kind: "limits" | "cosign" | "unreadable"; vault: string | null; hash: string | null; confirmed: boolean; signed?: boolean };
-  let info: { connection?: string; fleet?: string | null; depositVault?: string | null; unreconciled?: Unreconciled | null } | null = null;
+  let info: { connection?: string; fleet?: string | null; depositVault?: string | null; running?: string | null; unreconciled?: Unreconciled | null } | null = null;
   const asked = Date.now();
   try {
     const res = await fetch("/api/owner/info");
@@ -346,6 +349,7 @@ async function readSigner(d: DeploymentRecord): Promise<void> {
   }
   S.signer = Boolean(info?.fleet && info.fleet === fleetIdentity(d) && info.connection?.startsWith(`${network} via `));
   S.depositVault = S.signer ? (info?.depositVault ?? null) : null;
+  S.signerRunning = S.signer && typeof info?.running === "string" ? info.running : null;
   // The signer's word on a confirmed step its files missed holds for every
   // page and survives a reload; without the signer, the last word stands.
   const kept = S.signer ? (info?.unreconciled ?? null) : undefined;
@@ -762,6 +766,8 @@ async function readLiveOnce(): Promise<void> {
     });
   }
   if (S.d && S.hero?.name !== (S.live?.vault ?? S.depositVault)) pickHero();
+  // Another page's owner job: read the signer with the feed until it ends.
+  if (S.signerRunning && !S.job && S.d) await readSigner(S.d);
   if (live) animateLive(before, live);
   if (live?.events.some((e) => e.kind === "refill" && e.hash && !S.seenHistory.has(e.hash))) scheduleHistory();
   draw();
@@ -956,6 +962,7 @@ const PILL: Record<string, [string, string, string]> = {
   refilling: ["live", "Refilling its wallet", "Refilling"],
   waiting: ["wait", "Waiting for you", "Waiting for you"],
   blocked: ["wait", "Waiting for the server", "Waiting for server"],
+  asked: ["", "Waiting for its next round", "Next round"],
   confirming: ["live", "Checking the chain", "Checking the chain"],
   between: ["", "Between rounds", "Between rounds"],
   frozen: ["frozen", "Frozen", "Frozen"],
@@ -995,7 +1002,10 @@ function heroState(): string {
     // Waiting for you only while you can answer: otherwise it waits for the server.
     if (S.ownerUnreadable) return "blocked";
     const p = waitingRequest();
-    if (p?.file === live.waitingFor && !canAnswer(answersFor(p.file))) return "blocked";
+    // Its request gone from the queue (declined, expired) or another shown:
+    // nothing here answers it, so it is not waiting for you.
+    if (p?.file !== live.waitingFor) return "asked";
+    if (!canAnswer(answersFor(p.file))) return "blocked";
   }
   return live.state;
 }
@@ -1195,6 +1205,8 @@ function draw(): void {
       ? "Paused: all agents frozen"
       : agentApproving || (approving && st !== "waiting")
         ? "Paused until your approval settles"
+        : st === "asked"
+          ? "Paused until its next round"
         : (st === "waiting" || st === "blocked" || p) && !asksYou
           ? "Paused while a refill request waits"
           : st === "waiting" || p
@@ -1211,6 +1223,10 @@ function draw(): void {
       ? "Unfreeze in Emergency stop to resume."
       : agentApproving || (approving && st !== "waiting")
         ? `It spends nothing until the chain settles your approval. ${asksYou ? "Another refill request waits for you in step 3." : "Nothing waits for you."}`
+        : st === "asked"
+          ? p
+            ? "It last waited on an earlier refill request, not the one in step 3, and reads the queue again next round."
+            : "The refill request it last waited on is no longer in the queue; it reads the queue again next round."
         : (st === "waiting" || st === "blocked" || p) && !asksYou
           ? S.ownerUnreadable
             ? "Approving waits until this server can read its record of an earlier owner step."
@@ -1300,6 +1316,10 @@ function draw(): void {
               ? S.ownerUnreadable
                 ? "Waiting for this server to read its record of an earlier owner step"
                 : "Waiting for the server before its refill request can be answered"
+              : st === "asked"
+                ? p
+                  ? "Waiting on an earlier refill request, not the one in step 3, until its next round"
+                  : "Its refill request is no longer in the queue; it checks again next round"
               : st === "waiting" && p?.file === live?.waitingFor && ans?.approve
                 ? "Waiting for you: you can decline its refill request; approving waits"
             : (live?.doing ?? "");
