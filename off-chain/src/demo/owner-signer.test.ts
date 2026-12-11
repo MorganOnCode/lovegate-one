@@ -554,6 +554,17 @@ describe("the owner signer", () => {
     expect(stoppedBeforeSigning(job.log)).toBe(false);
   });
 
+  it("names no refusal before signing for another command, or after a confirmed step, whatever the exit code", async () => {
+    // Review finding keep-confirmed-owner-step-locked: only a co-sign that
+    // confirmed nothing can have stopped before signing.
+    const freeze = await start({ lines: [`  fleet frozen (propose): ${HASH}`], code: PRE_SIGN_EXIT.mismatch });
+    const frozen = await freeze.settled((await (await freeze.post("/owner/freeze")).json()).id);
+    close();
+    const cosign = await start({ lines: [`owner co-signed refill: ${HASH}`], code: PRE_SIGN_EXIT.notARequest });
+    const cosigned = await cosign.settled((await (await cosign.post(`/owner/cosign/${ID}`)).json()).id);
+    for (const job of [frozen, cosigned]) expect(stoppedBeforeSigning(job.log)).toBe(false);
+  });
+
   it("does not tell the operator to sign again after a command stopped for an unknown reason", async () => {
     const s = await start({ lines: [`  fleet frozen (propose): ${HASH}`, "Error: timed out waiting for the transaction"], code: 1 });
     const { id } = await (await s.post("/owner/freeze")).json();
