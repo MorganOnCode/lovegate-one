@@ -68,6 +68,16 @@ async function paidBy(provider: YaciProvider, seller: string, txHash: string): P
         1000,
       );
       expect(readJournal(journal)).toBeNull();
+      // The devnet's indexer can show a block before the node that takes
+      // submissions has adopted it; a payment built from its change then
+      // reads as spending spent inputs. Wait two blocks past it.
+      const landedAt = Number((await real.get(`txs/${call.signed.txHash}`)).block_height);
+      await poll(
+        async () => Number((await real.get("blocks/latest")).height),
+        (height) => height >= landedAt + 2,
+        120,
+        1000,
+      );
 
       // A call whose submit reaches the node but whose answer is lost.
       const lossy = new YaciProvider(indexerUrl, adminUrl);
