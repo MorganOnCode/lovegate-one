@@ -161,10 +161,8 @@ async function reconcileSubmit(http: AxiosLike, config: AxiosConfig): Promise<un
   }
   if (txHash) {
     try {
-      // One request: its own 429 is not sent again, and as a first try it
-      // holds the process only for the usual wait. Found only when the record
-      // names this very transaction.
-      const found = (await http.request({ method: "get", url: `txs/${txHash}`, _once: true })) as { data?: { hash?: unknown } };
+      // Found only when the record names this very transaction.
+      const found = (await http.request({ method: "get", url: `txs/${txHash}` })) as { data?: { hash?: unknown } };
       if (found?.data?.hash === txHash) return { status: 200, data: txHash, headers: {}, config };
     } catch {
       // not found (or not readable): unknown, below
@@ -220,6 +218,19 @@ export function failureText(err: unknown): string {
   if (hash) return unknownSubmitMessage(hash);
   const o = parsedError(err) as { message?: unknown } | null;
   return o && typeof o === "object" && typeof o.message === "string" ? o.message : String(err);
+}
+
+/**
+ * The hash of a submit whose outcome is unknown (see reconcileSubmit), found
+ * in the error or the errors it wraps: Mesh's BuiltTx.submit wraps the
+ * provider's error in a TxPlanError and keeps it as `cause`. Null otherwise.
+ */
+export function unknownSubmitHash(err: unknown): string | null {
+  for (let e: unknown = err, depth = 0; e != null && depth < 5; e = (e as { cause?: unknown }).cause, depth++) {
+    const m = /"outcome":"unknown","txHash":"([0-9a-f]{64})"/.exec(typeof e === "string" ? e : JSON.stringify(e) ?? "");
+    if (m) return m[1];
+  }
+  return null;
 }
 
 /**

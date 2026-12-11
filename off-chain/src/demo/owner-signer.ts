@@ -76,6 +76,8 @@ export function failureOf(lines: string[]): string {
   const text = lines.join("\n");
   if (/Refusing to co-sign/.test(text)) return "refused before signing: the request does not match its transaction or has expired";
   if (/is not a pending co-sign id/.test(text)) return "refused before signing: that is not a co-sign request id";
+  const unknown = /^outcome unknown: ([0-9a-f]{64})$/m.exec(text);
+  if (unknown) return `it submitted transaction ${unknown[1]}, but the provider was over its limit and the chain does not show it yet: outcome unknown, so check that hash before acting again`;
   return "it stopped, and a transaction may already be submitted: refresh and check the fleet, the queue and the vault on chain before acting again";
 }
 

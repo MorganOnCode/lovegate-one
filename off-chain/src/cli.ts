@@ -30,6 +30,7 @@ import {
   waitForTx,
   walletFromMnemonic,
 } from "./node.js";
+import { unknownSubmitHash } from "./providers.js";
 import {
   ADA_BUDGET,
   assertFeeConfigValid,
@@ -602,4 +603,11 @@ async function main(): Promise<void> {
   await run(await context(), args);
 }
 
-main().catch(failAndExit);
+main().catch((err) => {
+  // A submit the provider answered 429 and the chain did not show: one line
+  // the owner signer passes on, naming the hash to check before acting again.
+  const unknown = unknownSubmitHash(err);
+  if (unknown) console.error(`outcome unknown: ${unknown}`);
+  console.error(err instanceof Error ? err.message : err);
+  process.exit(1);
+});

@@ -19,6 +19,7 @@ import {
   walletFromMnemonic,
 } from "../node.js";
 import { chainTime, Vault } from "../vault.js";
+import { unknownSubmitHash } from "../providers.js";
 import { requirePublicPreprod } from "./live-boundary.js";
 
 // The live demo's agent: the demo agent (agent.ts) on a loop that does not
@@ -83,6 +84,10 @@ function failure(err: unknown): string {
   console.error(err);
   const e = err as Error & { code?: string };
   if (scriptFailures(err).length > 0) return "refused by the vault's on-chain rules";
+  // A submit the provider answered 429 and the chain does not show yet (see
+  // providers.ts): sent once, outcome unknown, never sent again.
+  const unknown = unknownSubmitHash(err);
+  if (unknown) return `a transaction was submitted but the provider was over its limit: ${unknown} is not on chain yet, outcome unknown`;
   if (/budget left/.test(e.message ?? "")) return "refused: over the budget left this period";
   if (/closed or not created/.test(e.message ?? "")) return "the vault is closed";
   return "failed before any rule was checked; the details are in the service journal";
