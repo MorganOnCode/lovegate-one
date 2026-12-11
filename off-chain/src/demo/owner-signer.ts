@@ -376,6 +376,19 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
       if (earlier) {
         return ops.get(earlier.id) === op ? json(200, earlier) : json(409, { error: "this request id already started another action", job: earlier.id });
       }
+      // A page names the fleet it showed when the press was made; the server
+      // signs only for that fleet, so a record replaced in between never
+      // receives a press meant for the one before it.
+      const shown = req.headers["x-owner-fleet"];
+      if (typeof shown === "string") {
+        let fleet: string | null = null;
+        try {
+          fleet = opts.fleet();
+        } catch {
+          fleet = null;
+        }
+        if (fleet === null || fleet !== shown) return json(409, { error: "the fleet this page shows is not the one this server signs for; refresh before acting" });
+      }
       const open = /^\/owner\/(deposit|cosign\/|limits)/.test(path) ? await unreconciled() : null;
       if (open) {
         return json(409, {

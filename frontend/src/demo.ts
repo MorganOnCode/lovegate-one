@@ -459,8 +459,14 @@ const DONE_TEXT: Record<string, string> = {
  * owner controls stay off until the server's record or the operator's own
  * check of the chain settles it.
  */
-async function runOwner(place: OwnerPlace, kind: string, path: string, body?: unknown): Promise<void> {
+async function runOwner(place: OwnerPlace, kind: string, path: string, body?: unknown, fleet = S.d ? fleetIdentity(S.d) : null): Promise<void> {
   if (S.job || ownerOff()) return;
+  // The press names the fleet it was made for; the server refuses it for any other.
+  if (!S.d || fleet === null || fleet !== fleetIdentity(S.d)) {
+    S.receipts[place] = { ok: false, text: "Not started: the fleet shown changed after you pressed; check it and press again", at: Date.now() };
+    draw();
+    return;
+  }
   const requestId = randomId();
   if (!remember({ requestId, kind, place, path })) {
     // Without it a reload could not find this press again, and an unknown
@@ -477,7 +483,7 @@ async function runOwner(place: OwnerPlace, kind: string, path: string, body?: un
   try {
     res = await fetch(`/api/owner${path}`, {
       method: "POST",
-      headers: { "content-type": "application/json", "x-owner-request": requestId },
+      headers: { "content-type": "application/json", "x-owner-request": requestId, "x-owner-fleet": fleet },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     job = await res.json();
@@ -1089,6 +1095,8 @@ const shown: Record<string, number> = {};
 function tween(id: string, to: number | null): void {
   const el = $(id);
   if (to === null) {
+    // An unknown value ends any count still running toward an old one.
+    delete shown[id];
     el.textContent = "–";
     return;
   }
@@ -1308,6 +1316,7 @@ function draw(): void {
     drawNoHero(d);
     return;
   }
+  heroDetails(true);
   const now = Date.now();
   const live = S.live?.vault === v.name ? S.live : null;
   const st = heroState();
@@ -1590,6 +1599,11 @@ function draw(): void {
   drawMore(d, v, feesText, asksYou);
 }
 
+/** The live panel's figures, shown only while a vault is followed. */
+function heroDetails(on: boolean): void {
+  for (const el of document.querySelectorAll<HTMLElement>("#hero .doing, #hero .flow, #hero .meter, #hero .facts")) el.hidden = !on;
+}
+
 /**
  * No vault to follow: everything drawn for an earlier hero is cleared, so no
  * old balance, request or button stays on screen. The roster and the stop are
@@ -1597,42 +1611,59 @@ function draw(): void {
  */
 function drawNoHero(d: DeploymentRecord): void {
   const reading = S.live === null && !S.liveError;
+  // A loop that runs for a vault this record does not have is not a stopped agent.
+  const unmatched = !S.liveError && S.live?.running && S.live.vault ? S.live.vault : null;
+  const what = reading
+    ? "Reading the agent…"
+    : S.liveError
+      ? "Cannot read the agent's log right now"
+      : unmatched
+        ? `An agent loop runs for ${unmatched}, but this server's record has no vault of that name`
+        : "No live agent runs on this server";
   const j = S.job;
+  heroDetails(false);
   $("#banner").hidden = true;
   $("#s1-title").textContent = "Fund the agent's vault";
-  $("#s1-state").textContent = reading ? "Reading the agent…" : "No live agent's vault to fund";
+  $("#s1-state").textContent = reading ? "Reading the agent…" : S.liveError || unmatched ? "The live agent's vault cannot be shown" : "No live agent's vault to fund";
   if (j?.place === "s1") redraw($("#s1-act"), null, () => [jobBox("Adding 50 test ADA…", j)]);
   else redraw($("#s1-act"), "nohero", () => []);
   $("#s2-say").textContent = "";
-  $("#s2-state").textContent = reading ? "Reading the agent…" : S.liveError ? "Cannot read the agent's log right now" : "No live agent runs on this server";
-  $("#s2-sub").textContent = reading ? "" : "Nothing to press: no agent loop runs here right now.";
+  $("#s2-state").textContent = what;
+  $("#s2-sub").textContent = reading ? "" : S.liveError ? "It is read again in a few seconds." : unmatched ? "Its status, balance and requests are not shown until the record names its vault." : "Nothing to press: no agent loop runs here right now.";
   $("#s3-say").textContent = "";
-  $("#s3-body").replaceChildren(h("p", { class: "state" }, "Nothing to approve"));
+  $("#s3-body").replaceChildren(h("p", { class: "state" }, S.liveError || unmatched ? "Its requests cannot be shown" : "Nothing to approve"));
   if (j?.place === "s3") redraw($("#s3-act"), null, () => [jobBox("Signing on the server…", j)]);
   else redraw($("#s3-act"), "nohero", () => []);
   ["#step1", "#step2", "#step3"].forEach((sel) => $(sel).classList.remove("now", "waiting", "done"));
   $("#step1 .num").textContent = "1";
   $("#hero-av").textContent = "";
-  $("#hero-name").textContent = reading ? "Reading the agent…" : "No live agent";
-  pill($("#hero-pill"), "idle");
-  $("#now-what").textContent = reading ? "Reading its log…" : "Nothing: no agent loop runs on this server";
+  $("#hero-name").textContent = reading ? "Reading the agent…" : S.liveError || unmatched ? "Agent status unavailable" : "No live agent";
+  const pillEl = $("#hero-pill");
+  if (reading || S.liveError || unmatched) {
+    pillEl.className = "pill";
+    pillEl.replaceChildren(h("span", { class: "dot" }), h("span", {}, reading ? "Reading" : "Unavailable"));
+  } else pill(pillEl, "idle");
+  $("#now-what").textContent = reading ? "Reading its log…" : unmatched || S.liveError ? what : "Nothing: no agent loop runs on this server";
   $("#now-track").replaceChildren();
   $("#now-last").textContent = "";
   $("#l-vault").textContent = "The vault";
   $("#l-wallet").textContent = "Its wallet";
   $("#gate").replaceChildren();
-  for (const id of ["#v-vault", "#v-wallet", "#b-left"]) {
-    delete shown[id];
-    tween(id, null);
-  }
+  for (const id of ["#v-vault", "#v-wallet", "#b-left"]) tween(id, null);
   $("#v-calls").textContent = "–";
   $("#l-calls").textContent = "";
   $("#v-fee").textContent = "–";
   $("#v-fees").textContent = "";
-  $("#bar").replaceChildren();
+  const bar = $("#bar");
+  bar.replaceChildren();
+  bar.removeAttribute("aria-valuemax");
+  bar.removeAttribute("aria-valuenow");
+  bar.setAttribute("aria-valuetext", "No budget shown: no agent vault is followed");
   for (const id of ["#b-of", "#b-used", "#b-reset", "#f-cosign", "#f-expiry", "#f-loss", "#p-paid"]) $(id).textContent = id.startsWith("#f-") || id === "#p-paid" ? "–" : "";
   $("#ticks").replaceChildren();
   drawRoster(d, "idle", null);
+  // Counted from the log itself: a loop running for an unmatched vault still runs.
+  $("#roster-count").textContent = `${d.vaults.length} agents · ${S.liveError ? "running unknown" : `${S.live?.running ? 1 : 0} running`}`;
   drawStop("");
   drawFeed(d, null);
   $("#m-fees").replaceChildren();
@@ -1743,6 +1774,13 @@ function drawRoster(d: DeploymentRecord, heroSt: string, live: LiveStatus | null
 /** `waiting` is the Freeze dialog's warning about an outstanding refill request, or "" for none. */
 function drawStop(waiting: string): void {
   const j = S.job;
+  const dlg = $<HTMLDialogElement>("#dlg-freeze");
+  // A dialog opened for another fleet, or for one that no longer reads unfrozen, is withdrawn, not confirmed.
+  if (dlg.open && (!S.d || dialogFleet !== fleetIdentity(S.d) || S.frozen !== false)) {
+    dialogFleet = null;
+    dlg.close();
+    S.receipts.stop = { ok: false, text: "Freeze not started: the fleet shown changed while the dialog was open; check it and press again", at: Date.now() };
+  }
   const frozen = Boolean(S.frozen);
   $("#stopbox").classList.toggle("frozen", frozen);
   $("#stop-say").textContent =
@@ -1836,10 +1874,12 @@ function drawMore(d: DeploymentRecord, v: VaultDeployment, feesText: string, wai
   const off = ownerOff();
   // The form is rebuilt only when what it offers changes, so typed values
   // survive the redraws; its job track and receipt are drawn every time below.
-  const key = `${v.name}:${v.maxSpend}:${v.cosignAbove}:${staleLimits()}`;
+  // Keyed to the vault as this record has it, fleet and protocol included,
+  // so a draft never carries over to another vault of the same name and limits.
+  const key = `${vaultKey(d, v)}:${staleLimits()}`;
   if (key !== moreDrawn) {
     moreDrawn = key;
-    drawLimitsForm(v);
+    drawLimitsForm(d, v);
   }
   // What can be pressed changes in place, so a draft survives a busy signer.
   const held = ownerHeld();
@@ -1861,7 +1901,8 @@ function drawMore(d: DeploymentRecord, v: VaultDeployment, feesText: string, wai
   void d;
 }
 
-function drawLimitsForm(v: VaultDeployment): void {
+function drawLimitsForm(d: DeploymentRecord, v: VaultDeployment): void {
+  const drawnFor = vaultKey(d, v);
   // Limits
   $("#m-limits-h").textContent = `Change ${v.name}'s limits`;
   const field = (label: string, name: string, value: bigint) =>
@@ -1881,7 +1922,9 @@ function drawLimitsForm(v: VaultDeployment): void {
   form.addEventListener("submit", (e) => {
     e.preventDefault();
     const data = new FormData(form);
-    void runOwner("limits", "limits", "/limits", { name: v.name, budget: String(data.get("budget")), cosign: String(data.get("cosign")) });
+    // Sent only for the vault and fleet the form was drawn for.
+    if (!S.d || !S.hero || vaultKey(S.d, S.hero) !== drawnFor) return;
+    void runOwner("limits", "limits", "/limits", { name: v.name, budget: String(data.get("budget")), cosign: String(data.get("cosign")) }, fleetIdentity(d));
   });
   $("#m-limits").replaceChildren(form);
 }
@@ -1973,6 +2016,13 @@ async function readRawLog(): Promise<void> {
 function clock(): void {
   const live = S.live;
   const p = waitingRequest();
+  // Without a followed vault there is no round or request of its to count down.
+  if (!S.hero) {
+    $("#banner-count").textContent = "";
+    $("#ring-t").textContent = "–";
+    $("#ring-arc").setAttribute("stroke-dashoffset", "0");
+    return;
+  }
   if (p) $("#banner-count").textContent = `expires in ${mmss(p.request.validUntil - Date.now())}`;
   const roundMs = (live?.roundSeconds ?? 30) * 1000;
   const next = live?.nextRoundAt ?? null;
@@ -1990,6 +2040,9 @@ function clock(): void {
 
 // ---------------------------------------------------------------- wiring
 
+/** The fleet the open Freeze dialog was opened for. */
+let dialogFleet: string | null = null;
+
 function wire(): void {
   document.addEventListener("click", (e) => {
     const t = (e.target as HTMLElement).closest("button");
@@ -2000,11 +2053,20 @@ function wire(): void {
     else if (t.id === "btn-decline" && t.dataset.id) void decline(t.dataset.id);
     else if (t.id === "btn-freeze") {
       if (S.frozen) void runOwner("stop", "unfreeze", "/unfreeze");
-      else $<HTMLDialogElement>("#dlg-freeze").showModal();
+      else if (S.d && S.frozen === false) {
+        dialogFleet = fleetIdentity(S.d);
+        $<HTMLDialogElement>("#dlg-freeze").showModal();
+      }
     } else if (t.id === "dlg-ok") {
       $<HTMLDialogElement>("#dlg-freeze").close();
-      void runOwner("stop", "freeze", "/freeze");
-    } else if (t.id === "dlg-cancel") $<HTMLDialogElement>("#dlg-freeze").close();
+      const fleet = dialogFleet;
+      dialogFleet = null;
+      // Confirmed for the fleet it was opened on, and only while that fleet still reads unfrozen.
+      if (fleet && S.frozen === false) void runOwner("stop", "freeze", "/freeze", undefined, fleet);
+    } else if (t.id === "dlg-cancel") {
+      dialogFleet = null;
+      $<HTMLDialogElement>("#dlg-freeze").close();
+    }
   });
   $("#m-log-d").addEventListener("toggle", () => void readRawLog());
   $("#m-drip-d").addEventListener("toggle", () => {

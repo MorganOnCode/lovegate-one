@@ -114,10 +114,10 @@ async function start(
     server.close();
   };
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const post = (path: string, body?: unknown, origin = ORIGIN, request?: string) =>
+  const post = (path: string, body?: unknown, origin = ORIGIN, request?: string, shownFleet?: string) =>
     fetch(`${base}${path}`, {
       method: "POST",
-      headers: { origin, "content-type": "application/json", ...(request ? { "x-owner-request": request } : {}) },
+      headers: { origin, "content-type": "application/json", ...(request ? { "x-owner-request": request } : {}), ...(shownFleet ? { "x-owner-fleet": shownFleet } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   const settled = async (id: string) => {
@@ -147,6 +147,23 @@ describe("the owner signer", () => {
     expect(await s.act(`/owner/cosign/${ID}`)).toBe(202);
     expect(await s.act("/owner/limits", { name: "agent-3", budget: "30", cosign: "8" })).toBe(202);
     expect(s.runs).toEqual([["freeze"], ["unfreeze"], ["cosign", ID], ["vault-limits", "agent-3", "30", "8"]]);
+  });
+
+  // A Freeze confirmed in the console must reach only the
+  // fleet that page showed, never one that replaced it while the dialog was open.
+  it("signs only for the fleet the page says it showed", async () => {
+    const s = await start();
+    const other = await s.post("/owner/freeze", undefined, ORIGIN, undefined, "preprod:0000aaaa#1");
+    expect(other.status).toBe(409);
+    expect(s.runs).toEqual([]);
+    s.recordGone(true);
+    expect((await s.post("/owner/freeze", undefined, ORIGIN, undefined, "preprod:7ebfe491#1")).status).toBe(409);
+    expect(s.runs).toEqual([]);
+    s.recordGone(false);
+    const same = await s.post("/owner/freeze", undefined, ORIGIN, undefined, "preprod:7ebfe491#1");
+    expect(same.status).toBe(202);
+    await s.settled((await same.json()).id);
+    expect(s.runs).toEqual([["freeze"]]);
   });
 
   it("refuses requests that are not one of the owner actions with valid arguments", async () => {
