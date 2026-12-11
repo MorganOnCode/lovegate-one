@@ -356,7 +356,3 @@ export class Replay {
     ]);
   }
 }
-
-/** Hero animation steps, as ms from load; step i+1 begins at HERO_AT[i]. */
-export const HERO_AT = [700, 780, 1500, 1580, 2100, 2300, 2380, 3100] as const;
-export const HERO_DONE = HERO_AT.length + 1;

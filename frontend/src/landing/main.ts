@@ -3,10 +3,8 @@ import "./landing.css";
 
 import { AGENT3, REFILL_LEAVES, type Hash } from "./data";
 import { pageHtml } from "./markup";
-import { HERO_AT, HERO_DONE, Replay, type DemoState } from "./replay";
+import { Replay, type DemoState } from "./replay";
 
-type Theme = "light" | "dark";
-const THEME_KEY = "devex-theme";
 const NO_HASH: Hash = { short: "", full: "", href: "#" };
 
 const root = document.querySelector<HTMLElement>("#landing");
@@ -16,29 +14,7 @@ declare const __OWNER_RELAY__: boolean;
 root.innerHTML = pageHtml(__OWNER_RELAY__);
 
 const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-let heroStep = reduce ? HERO_DONE : 0;
-let theme: Theme = savedTheme() ?? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
 const replay = new Replay(paint);
-
-// Same key as the hosted console, so a viewer's pick carries between the two pages.
-function savedTheme(): Theme | null {
-  try {
-    const t = localStorage.getItem(THEME_KEY);
-    return t === "light" || t === "dark" ? t : null;
-  } catch {
-    return null;
-  }
-}
-
-function toggleTheme(): void {
-  theme = theme === "dark" ? "light" : "dark";
-  try {
-    localStorage.setItem(THEME_KEY, theme);
-  } catch {
-    // Storage off: the pick lasts for this visit.
-  }
-  paint();
-}
 
 const CHIPS: Record<DemoState["status"], [string, string]> = {
   live: ["live", "Paying"],
@@ -51,25 +27,14 @@ const CHIPS: Record<DemoState["status"], [string, string]> = {
 
 type Value = string | number | boolean | Hash | { label: string; cls: string } | (() => void);
 
-/** Every bound value and action of the page, from the replay's state and the hero step. */
+/** Every bound value and action of the page, from the replay's state. */
 function values(): Record<string, Value> {
   const s = replay.state;
-  const h = heroStep;
   const f = (n: number) => n.toFixed(2);
   const stage = (i: number) => ({ label: s.labels[i] ?? "", cls: s.bad === i ? "bad" : i < s.stage ? "done" : i === s.stage ? "now" : "" });
   const [chipCls, chipText] = CHIPS[s.status];
   const signing = s.busy && s.scene === "ask";
   return {
-    themeLabel: theme === "dark" ? "Light theme" : "Dark theme",
-    toggleTheme,
-    // Hero coins: refill (hc), fee (hf) and payment (h1), and their stacked twins on a phone.
-    hSeg: h >= 3 ? "on" : "",
-    hc: h >= 2 ? "a1 on" : h === 1 ? "a0 on jump" : "a0 jump",
-    hf: h >= 5 ? "b2 on" : h === 4 ? "b1 on" : h === 3 ? "b0 on jump" : "b0 jump",
-    h1: h >= 7 ? "c1 on" : h === 6 ? "c0 on jump" : "c0 jump",
-    nhc: h >= 6 ? "p4" : h >= 4 ? "p4 on" : h >= 2 ? "p3 on" : h === 1 ? "p2 on jump" : "p2 jump",
-    nhf: h >= 6 ? "pt" : h >= 4 ? "pt on" : h === 3 ? "p3 on jump" : "p3 jump",
-    nh1: h >= 8 ? "p5" : h === 7 ? "p5 on" : h === 6 ? "p4 on jump" : "p4 jump",
     jPay: s.jump === "pay" ? "on" : "",
     jAsk: s.jump === "ask" ? "on" : "",
     jHeld: s.jump === "held" ? "on" : "",
@@ -154,14 +119,12 @@ function pick(v: Record<string, Value>, path: string): unknown {
 }
 
 const all = <T extends HTMLElement = HTMLElement>(sel: string) => Array.from(root.querySelectorAll<T>(sel));
-const page = root;
 // The classes each bound node was written with; data-cls adds to these.
 for (const el of all("[data-cls]")) el.dataset.base = el.className;
 
 /** Updates bound nodes in place; only what changed is written, so transitions run. */
 function paint(): void {
   const v = values();
-  page.classList.toggle("dark", theme === "dark");
   for (const el of all("[data-t]")) {
     const t = String(pick(v, el.dataset.t!));
     if (el.textContent !== t) el.textContent = t;
@@ -186,5 +149,46 @@ root.addEventListener("click", (e) => {
 
 paint();
 
-// The hero plays once on load and leaves its three coins parked.
-if (!reduce) HERO_AT.forEach((at, i) => setTimeout(() => ((heroStep = i + 1), paint()), at));
+// The flow: Play lights each step in order, once, left to right (top to
+// bottom on a phone); a step's number jumps to it. At rest every step shows.
+const steps = all<HTMLLIElement>(".fs");
+const list = root.querySelector<HTMLOListElement>(".steps")!;
+const payoff = root.querySelector<HTMLElement>(".payoff")!;
+const playBtn = root.querySelector<HTMLButtonElement>("[data-flow=play]")!;
+const playLabel = root.querySelector<HTMLElement>("[data-flow-label]")!;
+const STEP_MS = reduce ? 0 : 1600;
+let timers: number[] = [];
+
+function show(n: number): void {
+  list.classList.add("playing");
+  steps.forEach((li, i) => {
+    li.classList.toggle("done", i + 1 < n);
+    li.classList.toggle("on", i + 1 === n);
+  });
+  payoff.classList.toggle("on", n > steps.length);
+}
+
+function play(): void {
+  timers.forEach(clearTimeout);
+  timers = [];
+  playBtn.disabled = true;
+  playLabel.textContent = "Playing";
+  for (let n = 1; n <= steps.length + 1; n++) timers.push(window.setTimeout(() => show(n), (n - 1) * STEP_MS));
+  timers.push(
+    window.setTimeout(() => {
+      playBtn.disabled = false;
+      playLabel.textContent = "Play again";
+    }, steps.length * STEP_MS + 200),
+  );
+}
+
+playBtn.addEventListener("click", play);
+root.addEventListener("click", (e) => {
+  const b = (e.target as Element).closest<HTMLButtonElement>("[data-go]");
+  if (!b) return;
+  timers.forEach(clearTimeout);
+  timers = [];
+  playBtn.disabled = false;
+  playLabel.textContent = "Play the flow";
+  show(Number(b.dataset.go));
+});

@@ -47,110 +47,174 @@ const ICONS: Record<(typeof PROBLEMS)[number]["icon"], string> = {
 };
 
 const dot = `<span aria-hidden="true" style="width: 8px; height: 8px; border-radius: 50%; background: var(--ok); flex: none"></span>`;
-const gateRule = `${AGENT3.budget} ADA ${AGENT3.period} · co-sign above ${AGENT3.cosignAbove} ADA`;
 
 function header(): string {
-  return `<header style="background: var(--surface); border-bottom: 1px solid var(--line)">
+  return `<header class="top">
 <div class="wrap" style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding-top: 10px; padding-bottom: 10px">
 <div style="display: flex; align-items: center; gap: 10px">
 <span style="font-size: 16px; font-weight: 700; letter-spacing: -0.01em">devex-hackathon</span>
 <span class="chip held">Preprod test network</span>
 </div>
 <nav class="nav" aria-label="Sections">
+<a href="#flow">How it works</a>
 <a href="#demo">Demo</a>
-<a href="#how">How it works</a>
 <a href="#security">Security</a>
 <a href="#live">Live on preprod</a>
 <a href="#earns">How it earns</a>
 <a href="#mcp">MCP tools</a>
 </nav>
-<div style="display: flex; align-items: center; gap: 8px">
-<button type="button" class="btn quiet" data-on="toggleTheme"><span data-t="themeLabel"></span></button>
 <a class="btn" href="${REPO}" ${ext}>Repository ↗</a>
-</div>
 </div>
 </header>`;
 }
 
+// The mascots, cut one by one from a single piece of artwork, keep their
+// places in it: x, y and width are in the artwork's own pixels inside the
+// frame FRAME (left, top, width, height), so the ring reads as it was drawn.
+// d is the length of each one's float loop in seconds; unequal lengths keep
+// them out of step.
+const FRAME = { x: 70, y: 100, w: 890, h: 820 };
+const ART = import.meta.glob<string>("./mascots/*.png", { eager: true, query: "?url", import: "default" });
+const MASCOTS: { k: string; x: number; y: number; w: number; d: number; big?: boolean }[] = [
+  { k: "blob", x: 357, y: 164, w: 117, d: 7.2 },
+  { k: "disco", x: 530, y: 129, w: 136, d: 8.4 },
+  { k: "pod", x: 682, y: 220, w: 176, d: 6.6 },
+  { k: "retro", x: 170, y: 222, w: 165, d: 7.8 },
+  { k: "astro", x: 95, y: 435, w: 150, d: 6.9 },
+  { k: "fluffy", x: 752, y: 410, w: 185, d: 8.8 },
+  { k: "globe", x: 150, y: 625, w: 139, d: 7.5 },
+  { k: "scope", x: 700, y: 630, w: 165, d: 6.4 },
+  { k: "boxbot", x: 275, y: 725, w: 141, d: 8.1 },
+  { k: "coral", x: 425, y: 801, w: 145, d: 7.0 },
+  { k: "rocket", x: 588, y: 735, w: 140, d: 7.7 },
+  { k: "core", x: 305, y: 395, w: 420, d: 9.5, big: true },
+  { k: "orb-pink", x: 574, y: 338, w: 48, d: 5.2 },
+  { k: "orb-blue", x: 335, y: 371, w: 47, d: 5.8 },
+  { k: "star", x: 462, y: 285, w: 50, d: 4.9 },
+  { k: "moon", x: 600, y: 640, w: 55, d: 6.1 },
+  { k: "spiky", x: 92, y: 333, w: 48, d: 5.5 },
+  { k: "orb-coral", x: 344, y: 668, w: 43, d: 5.0 },
+  { k: "disco-mini", x: 870, y: 345, w: 50, d: 5.6 },
+  { k: "orb-navy", x: 746, y: 787, w: 47, d: 6.3 },
+];
+
+function crew(): string {
+  const pct = (v: number, of: number) => `${((v / of) * 100).toFixed(3)}%`;
+  const imgs = MASCOTS.map((m, i) => {
+    const src = ART[`./mascots/${m.k}.png`];
+    const style = `left: ${pct(m.x - FRAME.x, FRAME.w)}; top: ${pct(m.y - FRAME.y, FRAME.h)}; width: ${pct(m.w, FRAME.w)}; --d: ${m.d}s; --dl: -${((i * 1.37) % m.d).toFixed(2)}s`;
+    return `<img class="m${m.big ? " big" : ""}" src="${src}" alt="" style="${style}" draggable="false">`;
+  }).join("\n");
+  return `<div class="crew" role="img" aria-label="Friendly robot mascots float in a ring around a large round robot: the AI agents a vault can serve">
+<span class="halo" aria-hidden="true"></span>
+<svg class="ring" viewBox="${FRAME.x} ${FRAME.y} ${FRAME.w} ${FRAME.h}" aria-hidden="true"><circle cx="510" cy="522" r="327"></circle></svg>
+${imgs}
+</div>`;
+}
+
 function hero(): string {
-  return `<section class="wrap" style="padding-top: 48px">
-<div style="display: flex; flex-direction: column; align-items: center; gap: 20px; text-align: center">
+  return `<section class="hero">
+<div class="wrap hero-grid">
+<div class="hero-copy">
 <span class="pill">Cardano preprod test network · agent vaults</span>
-<h1 style="max-width: 760px; font-size: clamp(36px, 5cqi, 56px); line-height: 1.08; font-weight: 700; letter-spacing: -0.025em; text-wrap: balance">Give the agent a budget, not the treasury.</h1>
-<p style="max-width: 640px; font-size: 20px; line-height: 1.45; color: var(--muted); text-wrap: pretty">Each AI agent gets a vault on Cardano with a budget, an approval limit and an off switch that the chain enforces, so a stolen agent key can take only so much.</p>
-<div style="display: flex; flex-wrap: wrap; justify-content: center; gap: 12px">
-<a class="btn pri" href="#demo" style="min-height: 48px; padding: 0 20px; font-size: 16px">Watch the demo ↓</a>
-<a class="btn" href="${TXS.agent3Created.href}" ${ext} style="min-height: 48px; padding: 0 20px; font-size: 16px">See it on chain ↗</a>
+<h1>Give the agent a budget, <span class="glow">not the treasury.</span></h1>
+<p class="lead">Each AI agent gets a vault on Cardano with a budget, an approval limit and an off switch that the chain enforces, so a stolen agent key can take only so much.</p>
+<div class="cta">
+<a class="btn pri" href="#flow">See how it works ↓</a>
+<a class="btn" href="${TXS.agent3Created.href}" ${ext}>See it on chain ↗</a>
 </div>
-</div>
-<div style="margin-top: 40px; display: flex; flex-wrap: wrap; gap: 16px">
-<div class="card" style="flex: 3 1 760px; min-width: 0; padding: 20px; display: flex; flex-direction: column; gap: 12px">
-<div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px">
-<h2 style="font-size: 16px; font-weight: 650">Where the test ADA can go</h2>
-<span class="chip">agent-3 · recorded</span>
-</div>
-<div class="vzw">
-<div class="vz">
-<svg class="vs" viewBox="0 0 800 250" aria-hidden="true">
-<path class="pa" d="M 100 125 L 175 125"></path>
-<path class="pa" d="M 169 120 L 176 125 L 169 130"></path>
-<path class="pa d" d="M 312 125 L 483 125"></path>
-<path class="pa" d="M 477 120 L 484 125 L 477 130"></path>
-<path class="pa" d="M 612 116 C 640 116 634 58 659 58"></path>
-<path class="pa" d="M 653 53 L 660 58 L 653 63"></path>
-<path class="pa d" d="M 423 131 C 450 205 560 192 659 192"></path>
-<path class="pa" d="M 653 187 L 660 192 L 653 197"></path>
-<rect class="gp" x="407" y="96" width="8" height="54" rx="2"></rect>
-<rect class="gp" x="381" y="87" width="36" height="10" rx="2"></rect>
-<path class="gs" d="M 388 95 L 391 89 M 396 95 L 399 89 M 404 95 L 407 89"></path>
-<rect class="gp" x="383" y="97" width="8" height="57" rx="2"></rect>
-<path class="pa" d="M 377 154 L 397 154 M 402 150 L 421 150"></path>
-</svg>
-<div class="vb" style="left: 0; top: 38.4%; width: 12.5%; height: 23.2%"><b>Owner</b><span>DAO treasury</span></div>
-<div class="vl" style="left: 12.5%; width: 9.75%; top: calc(50% - 24px)">Fund deposit</div>
-<div class="vb" style="left: 22.5%; top: 38.4%; width: 16.5%; height: 23.2%"><b>Vault, agent-3</b><span>${AGENT3.vault.toFixed(2)} test ADA</span></div>
-<div class="vl" style="left: 38.6%; width: 22.5%; top: 3%; display: flex; flex-direction: column; align-items: center; gap: 2px"><b style="font-size: 13px; line-height: 18px; font-weight: 650; color: var(--fg)">Limits gate</b><span>${gateRule}</span><span class="hb" style="width: 72px; margin-top: 2px" aria-hidden="true"><span data-cls="hSeg"></span><span></span><span></span></span></div>
-<div class="vb" style="left: 61%; top: 38.4%; width: 15.5%; height: 23.2%"><b>Agent wallet</b><span>${AGENT3.wallet.toFixed(2)} test ADA</span></div>
-<div class="vl" style="left: 68.5%; width: 13.5%; top: 5%; text-align: right">${PAYMENT.price} ADA a call</div>
-<div class="vb" style="left: 83%; top: 12%; width: 17%; height: 22.4%"><b>Data seller</b><span>HTTP 402 API</span></div>
-<div class="vl" style="left: 60%; width: 22%; top: 85%">${f2(REFILL.fee)} ADA protocol fee</div>
-<div class="vb" style="left: 83%; top: 65.6%; width: 17%; height: 22.4%"><b>Protocol treasury</b><span>fee per refill</span></div>
-<span class="cn" data-cls="hc" aria-hidden="true">${REFILL.amount}</span>
-<span class="cn fee" data-cls="hf" aria-hidden="true">${f2(REFILL.fee)}</span>
-<span class="cn" data-cls="h1" aria-hidden="true">${PAYMENT.price}</span>
-</div>
-</div>
-<div class="mf sm vzn">
-<span class="ln l1"></span>
-<span class="ln l2"></span>
-<span class="ln l3"></span>
-<span class="ln l4"></span>
-<span class="ln lf"></span>
-<div class="nd n1"><span class="nl">You</span><span class="nv">Owner</span><span class="ns">DAO or team treasury</span></div>
-<div class="nd n2"><span class="nl">Vault, agent-3</span><span class="nv">${AGENT3.vault.toFixed(2)}</span><span class="ns">test ADA</span></div>
-<div class="nd n3 gate"><span class="nl">Limits gate</span><span class="ng">${AGENT3.budget} ADA / hour</span><span class="ns">co-sign above ${AGENT3.cosignAbove} ADA</span><span class="hb" aria-hidden="true"><span data-cls="hSeg"></span><span></span><span></span></span></div>
-<div class="nd n4"><span class="nl">Agent wallet</span><span class="nv">${AGENT3.wallet.toFixed(2)}</span><span class="ns">test ADA</span></div>
-<div class="nd n5"><span class="nl">Data seller</span><span class="nv">${PAYMENT.price}</span><span class="ns">test ADA a call</span></div>
-<div class="nd nt"><span class="nl">Protocol treasury</span><span class="ng">${f2(REFILL.fee)} ADA fee per refill</span></div>
-<span class="cn" data-cls="nhc" aria-hidden="true">${REFILL.amount}</span>
-<span class="cn fee" data-cls="nhf" aria-hidden="true">${f2(REFILL.fee)}</span>
-<span class="cn" data-cls="nh1" aria-hidden="true">${PAYMENT.price}</span>
-</div>
-<p style="font-size: 12px; color: var(--muted); text-align: center">A ${REFILL.amount} ADA refill passes the gate, its ${f2(REFILL.fee)} ADA fee goes to the protocol, and the agent pays a seller ${PAYMENT.price} ADA from its wallet.</p>
-</div>
-<div class="card" style="flex: 1 1 260px; padding: 20px; display: flex; flex-direction: column; justify-content: center; gap: 8px">
-<span class="pill" style="align-self: flex-start">Loss limit, agent-3</span>
-<p style="font-size: 40px; line-height: 1.1; font-weight: 700; letter-spacing: -0.03em">${AGENT3.lossLimit}<span style="margin-left: 6px; font-size: 16px; font-weight: 600; letter-spacing: 0; color: var(--muted); white-space: nowrap">test ADA</span></p>
-<p style="font-size: 14px; color: var(--muted); text-wrap: pretty">The most a stolen agent-3 key could ever take before it expires on ${AGENT3.expires}: its ${AGENT3.wallet.toFixed(2)} ADA wallet plus ${AGENT3.budget} ADA for each hour left. A freeze stops it sooner.</p>
-<p style="font-size: 12px; color: var(--muted)">Read on ${READ_AT}; it falls by ${AGENT3.budget} ADA each hour.</p>
-</div>
-</div>
-<ul class="panel" style="margin-top: 16px; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 32px; padding: 12px 20px; font-size: 14px; font-weight: 500">
-<li style="display: flex; align-items: center; gap: 8px">${dot}Deployed on Cardano preprod</li>
-<li style="display: flex; align-items: center; gap: 8px">${dot}3 agents</li>
-<li style="display: flex; align-items: center; gap: 8px">${dot}A recorded agent paying a seller</li>
-<li style="display: flex; align-items: center; gap: 8px">${dot}Every recorded transaction links to the explorer</li>
+<ul class="facts">
+<li>${dot}Deployed on Cardano preprod</li>
+<li>${dot}3 agents</li>
+<li>${dot}Every recorded transaction links to the explorer</li>
 </ul>
+</div>
+${crew()}
+</div>
+</section>`;
+}
+
+const ACTOR = { you: "You, the owner", agent: "The agent", chain: "The chain" } as const;
+const STEPS: { actor: keyof typeof ACTOR; title: string; text: string; fig: string; unit: string; proof: Hash[]; proofLabel: string }[] = [
+  {
+    actor: "you",
+    title: "Fund the vault",
+    text: `You put test ADA in agent-3's vault and set its rules: at most ${AGENT3.budget} ADA ${AGENT3.period}, and your co-sign on any refill above ${AGENT3.cosignAbove} ADA.`,
+    fig: AGENT3.vault.toFixed(2),
+    unit: "test ADA in agent-3's vault",
+    proof: [TXS.agent3Created],
+    proofLabel: "Vault created",
+  },
+  {
+    actor: "agent",
+    title: "Pay per call",
+    text: `The agent pays a data seller ${PAYMENT.price} ADA a call from its own wallet, a small float outside the vault. It runs by itself, one round every ${AGENT3.roundEvery}.`,
+    fig: String(PAYMENT.price),
+    unit: "test ADA a call",
+    proof: [TXS.payment],
+    proofLabel: "A payment",
+  },
+  {
+    actor: "chain",
+    title: "Check every refill",
+    text: `When its wallet runs low, the agent asks the vault for more. The chain lets a refill through only with a valid key, inside this hour's ${AGENT3.budget} ADA, with the protocol fee paid.`,
+    fig: String(AGENT3.budget),
+    unit: `ADA ${AGENT3.period}, fee included`,
+    proof: [LOG[0].hashes[0]],
+    proofLabel: "A refill, earlier run",
+  },
+  {
+    actor: "you",
+    title: "Co-sign big refills",
+    text: `A refill over ${AGENT3.cosignAbove} ADA waits up to ${REFILL.answerSeconds / 60} minutes for your signature. Approve and it lands; decline and nothing moves.`,
+    fig: `${AGENT3.cosignAbove}`,
+    unit: "ADA co-sign limit",
+    proof: [TXS.cosigned],
+    proofLabel: "A co-signed refill",
+  },
+  {
+    actor: "you",
+    title: "Stop it any time",
+    text: "Freeze all agents and every spend from their vaults fails. Close a vault and everything in it comes back to you.",
+    fig: String(FREEZE_SECONDS),
+    unit: "seconds to freeze on preprod",
+    proof: [TXS.freezePropose, TXS.freezeApply],
+    proofLabel: "Freeze: propose, apply",
+  },
+];
+
+function flow(): string {
+  const items = STEPS.map(
+    (s, i) => `<li class="fs">
+<div class="rail" aria-hidden="true"><button type="button" class="no" data-go="${i + 1}" tabindex="-1">${i + 1}</button><span class="ln2"><span></span></span></div>
+<div class="fc">
+<span class="actor ${s.actor}">${ACTOR[s.actor]}</span>
+<h3><span class="sr">Step ${i + 1}: </span>${esc(s.title)}</h3>
+<p class="tx">${esc(s.text)}</p>
+<p class="fig">${s.fig} <small>${esc(s.unit)}</small></p>
+<div class="pf"><span>${esc(s.proofLabel)}</span>${s.proof.map(hashLink).join("")}</div>
+</div>
+</li>`,
+  ).join("\n");
+  return `<section id="flow" class="sec flow">
+<div class="wrap">
+<div class="flow-head">
+<div>
+<p class="eyebrow">How it works</p>
+<h2 class="h2 xl">From your treasury to a paid call, in five steps</h2>
+<p class="lede">Each step says who acts and what happens, with agent-3's real numbers and a preprod transaction you can open.</p>
+</div>
+<button type="button" class="btn pri play" data-flow="play"><span aria-hidden="true">▶</span> <span data-flow-label>Play the flow</span></button>
+</div>
+<ol class="steps">
+${items}
+</ol>
+<div class="payoff">
+<p class="pk">The result</p>
+<p class="pv">${AGENT3.lossLimit} <small>test ADA</small></p>
+<p class="pt">The most a stolen agent-3 key could ever take: its ${AGENT3.wallet.toFixed(2)} ADA wallet plus ${AGENT3.budget} ADA for each hour left before it expires on ${AGENT3.expires}. A freeze stops it sooner. Read on ${READ_AT}; it falls by ${AGENT3.budget} ADA each hour.</p>
+</div>
+</div>
 </section>`;
 }
 
@@ -332,7 +396,7 @@ function agents(): string {
 function how(): string {
   return `<section id="how" class="sec">
 <div class="wrap">
-<h2 class="h2">How it works: rules on chain, tools off chain</h2>
+<h2 class="h2">Under the hood: rules on chain, tools off chain</h2>
 <p style="margin-top: 4px; font-size: 14px; color: var(--muted); max-width: 760px">The vault is the unmodified ContractsLibrary smart wallet. Every agent spend must pass four checks; the console, the CLI and the MCP server only build and sign transactions.</p>
 <div class="arch" style="margin-top: 16px">
 <div class="col" style="flex: 0 0 auto; min-width: 160px">
@@ -451,6 +515,6 @@ ${DOCS.map((d) => `<a href="${d.href}" ${ext}>${esc(d.label)}</a>`).join("\n")}$
 
 /** `live`: this server also runs the live console, at /live. */
 export function pageHtml(live: boolean): string {
-  return [header(), hero(), problem(), demo(live), agents(), how(), security(), log(), earns(), footer(live)].join("\n");
+  return [header(), hero(), flow(), problem(), demo(live), agents(), how(), security(), log(), earns(), footer(live)].join("\n");
 }
 
