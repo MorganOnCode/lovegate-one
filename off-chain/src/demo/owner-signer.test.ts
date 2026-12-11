@@ -483,6 +483,8 @@ describe("the owner signer", () => {
       error: `the outcome of "freeze the fleet" (job ${failed}) is not known yet: check the fleet, the queue and the vault on chain and confirm it on the page before acting again`,
       unresolved: failed,
     });
+    // The page learns which fleet the held job ran for, the only one whose page may acknowledge it.
+    expect(await (await fetch(`${s.base}/owner/info`)).json()).toMatchObject({ unresolved: failed, unresolvedFleet: FLEET });
     const ack = (origin: string, fleet: string) => fetch(`${s.base}/owner/acknowledge/${failed}`, { method: "POST", headers: { origin, "x-owner-fleet": fleet } });
     expect((await ack("https://example.com", FLEET)).status).toBe(403);
     // A page showing another fleet checked another chain: the job stays held.

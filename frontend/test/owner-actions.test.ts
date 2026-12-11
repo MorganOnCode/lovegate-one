@@ -127,6 +127,20 @@ describe("an owner press whose answer was lost", () => {
     expect(storage.kept.size).toBe(0);
     expect(posts(second.calls)).toEqual([]);
   });
+
+  it("stays off, its press kept, when the page that found no record shows another fleet than the signer acts on", async () => {
+    const storage = siteStorage();
+    const first = page(storage, () => Promise.reject(new TypeError("Failed to fetch")));
+    await first.owner.run("/unfreeze", undefined, () => {}, FLEET);
+    const signer = { ready: true, fleet: FLEET, shown: FLEET as string | null };
+    const second = page(storage, () => json(404, { error: "no such request" }), signer);
+    await second.owner.resume()!();
+    signer.shown = "preprod:4d1e2c3b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f00f#0";
+    expect(await second.owner.acknowledge()).toBe(false);
+    expect(second.owner.ready()).toBe(false);
+    expect(second.recoveries.at(-1)).toMatchObject({ ack: false });
+    expect(storage.kept.size).toBe(1);
+  });
 });
 
 describe("an owner job that ends failed", () => {
@@ -356,7 +370,7 @@ describe("the operator's word that the chain was checked", () => {
     expect(await p.owner.acknowledge()).toBe(false);
     expect(p.owner.ready()).toBe(false);
     expect(p.recoveries.at(-1)).toMatchObject({ ack: true });
-    expect(p.recoveries.at(-1)!.text).toContain("owner actions stay off");
+    expect(p.recoveries.at(-1)!.text).toContain("Owner actions stay off");
     expect(storage.kept.size).toBe(1);
   });
 
@@ -407,7 +421,9 @@ describe("the operator's word that the chain was checked", () => {
   });
 
   it("keeps owner actions off when, after a refusal, the signer's hold cannot be read or names no valid job", async () => {
-    for (const info of [new Response("{}", { status: 500 }), { unresolved: "not a job" }, {}]) {
+    // The failed read's body says no hold: only its status keeps the lock.
+    const failedRead = new Response(JSON.stringify({ unresolved: null }), { status: 500, headers: { "content-type": "application/json" } });
+    for (const info of [failedRead, { unresolved: "not a job" }, {}]) {
       const { p, storage } = await failedFreeze(() => json(404, { error: "no action of unknown outcome has that job id" }), info);
       expect(await p.owner.acknowledge()).toBe(false);
       expect(p.owner.ready()).toBe(false);
@@ -441,6 +457,85 @@ describe("a hold the signer reports while the page shows another fleet than the 
     await vi.waitFor(() => expect(p.recoveries.length).toBeGreaterThan(shown));
     expect(p.recoveries.at(-1)).toMatchObject({ ack: false });
     expect(p.owner.ready()).toBe(false);
+  });
+});
+
+describe("a hold whose job ran for another fleet than the signer acts on now", () => {
+  const OLD = "preprod:4d1e2c3b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f00f#0";
+  it("is shown read-only on a page showing the signer's new fleet, and no acknowledgment is sent", async () => {
+    // The fleet was redeployed after the job failed; the page shows the new fleet.
+    const p = page(siteStorage(), () => json(200, { acknowledged: JOB }));
+    p.owner.held(JOB, OLD);
+    expect(p.recoveries.at(-1)).toMatchObject({ ack: false });
+    expect(await p.owner.acknowledge()).toBe(false);
+    expect(p.calls).toEqual([]);
+    expect(p.owner.ready()).toBe(false);
+  });
+
+  it("stays read-only when Check again reads the job and the signer names the fleet it ran for", async () => {
+    const p = page(siteStorage(), () =>
+      json(200, { id: JOB, action: "freeze the fleet", fleet: OLD, state: "failed", log: ["failed: it stopped, and a transaction may already be submitted"] }),
+    );
+    p.owner.held(JOB);
+    expect(p.recoveries.at(-1)).toMatchObject({ ack: true });
+    const shown = p.recoveries.length;
+    p.recoveries.at(-1)!.retry();
+    await vi.waitFor(() => expect(p.recoveries.length).toBeGreaterThan(shown));
+    expect(p.recoveries.at(-1)).toMatchObject({ ack: false });
+  });
+
+  it("offers the acknowledgment for a job that ran for the fleet the page shows", () => {
+    const p = page(siteStorage(), () => json(200, {}));
+    p.owner.held(JOB, FLEET);
+    expect(p.recoveries.at(-1)).toMatchObject({ ack: true });
+  });
+});
+
+describe("a recovery line while a read or an acknowledgment is in flight", () => {
+  const OTHER = "preprod:4d1e2c3b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f00f#0";
+  /** A server whose answers wait until the test lets each one go. */
+  function held() {
+    const waiting: (() => void)[] = [];
+    const answer = (r: Response) => new Promise<Response>((resolve) => waiting.push(() => resolve(r)));
+    return { waiting, answer };
+  }
+
+  it("is not drawn again during Check again's lookup, though the page now may acknowledge", async () => {
+    const storage = siteStorage();
+    const first = page(storage, () => Promise.reject(new TypeError("Failed to fetch")));
+    await first.owner.run("/unfreeze", undefined, () => {}, FLEET);
+    const server = held();
+    const signer = { ready: true, fleet: FLEET, shown: OTHER as string | null };
+    const p = page(storage, () => server.answer(json(404, { error: "no such request" })), signer);
+    const lookup = p.owner.resume()!();
+    server.waiting.shift()!();
+    await lookup;
+    expect(p.recoveries.at(-1)).toMatchObject({ ack: false });
+    p.recoveries.at(-1)!.retry();
+    await vi.waitFor(() => expect(server.waiting.length).toBe(1));
+    signer.shown = FLEET;
+    const drawn = p.recoveries.length;
+    p.owner.redraw();
+    expect(p.recoveries.length).toBe(drawn);
+    server.waiting.shift()!();
+    await vi.waitFor(() => expect(p.recoveries.length).toBe(drawn + 1));
+    expect(p.recoveries.at(-1)).toMatchObject({ ack: true });
+  });
+
+  it("is not drawn again while the acknowledgment waits for the signer", async () => {
+    const server = held();
+    const signer = { ready: true, fleet: FLEET, shown: FLEET as string | null };
+    const p = page(siteStorage(), () => server.answer(json(200, { acknowledged: JOB })), signer);
+    p.owner.held(JOB, FLEET);
+    const done = p.owner.acknowledge();
+    await vi.waitFor(() => expect(server.waiting.length).toBe(1));
+    signer.shown = OTHER;
+    const drawn = p.recoveries.length;
+    p.owner.redraw();
+    expect(p.recoveries.length).toBe(drawn);
+    server.waiting.shift()!();
+    expect(await done).toBe(true);
+    expect(p.owner.ready()).toBe(true);
   });
 });
 

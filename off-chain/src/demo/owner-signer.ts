@@ -101,6 +101,8 @@ export type Job = {
   /** The page's own id for the POST that started it, to find it again when that answer was lost. */
   request?: string;
   action: string;
+  /** The fleet the press was checked for and the command ran on. */
+  fleet: string;
   state: "running" | "done" | "failed";
   /** Receipt lines: stages and transaction hashes, never raw output. */
   log: string[];
@@ -201,12 +203,11 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
   /** The job started last, which a page must have read to start another. */
   let latest: Job | undefined;
   /**
-   * A job that failed in a way that may follow a submit, and the fleet it ran
-   * for. No other press runs until a page showing that fleet acknowledges
-   * it, once its operator has read that fleet's chain.
+   * A job that failed in a way that may follow a submit. No other press runs
+   * until a page showing the fleet it ran for acknowledges it, once its
+   * operator has read that fleet's chain.
    */
   let unresolved: Job | undefined;
-  let unresolvedFleet: string | null = null;
 
   // The kept step, also held here and read first: every change goes through
   // here, so it is never older than the file, and when the file cannot be
@@ -303,6 +304,7 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
           running: running?.id ?? null,
           latest: latest?.id ?? null,
           unresolved: unresolved?.id ?? null,
+          unresolvedFleet: unresolved?.fleet ?? null,
         });
       }
       const jobRead = /^\/owner\/jobs\/([0-9a-f]{16})$/.exec(path);
@@ -321,7 +323,7 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
       const ack = /^\/owner\/acknowledge\/([0-9a-f]{16})$/.exec(path);
       if (req.method === "POST" && ack) {
         if (unresolved?.id !== ack[1]) return json(404, { error: "no action of unknown outcome has that job id" });
-        if (req.headers["x-owner-fleet"] !== unresolvedFleet) {
+        if (req.headers["x-owner-fleet"] !== unresolved.fleet) {
           return json(409, { error: `job ${unresolved.id} ran for another fleet than the page shows; check that fleet's chain from a page showing it`, unresolved: unresolved.id });
         }
         unresolved = undefined;
@@ -458,6 +460,7 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
         id: randomBytes(8).toString("hex"),
         ...(/^[0-9a-f]{16}$/.test(requestId) ? { request: requestId } : {}),
         action: cmd.action,
+        fleet,
         state: "running",
         log: [],
         startedAt: Date.now(),
@@ -503,10 +506,7 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
         })
         .finally(() => {
           if (job.state === "failed") job.log.push(`failed: ${failureOf(cmd.argv[0]!, raw, exit)}`);
-          if (job.state === "failed" && !stoppedBeforeSigning(job.log)) {
-            unresolved = job;
-            unresolvedFleet = fleet;
-          }
+          if (job.state === "failed" && !stoppedBeforeSigning(job.log)) unresolved = job;
           job.endedAt = Date.now();
           running = undefined;
         });

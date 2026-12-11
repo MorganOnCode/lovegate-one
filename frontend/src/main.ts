@@ -157,7 +157,7 @@ let shownFleet: string | null = null;
 
 async function readOwnerSigner(d: DeploymentRecord): Promise<void> {
   if (!hosted) return;
-  let info: { connection?: string; fleet?: string | null; latest?: string | null; unresolved?: string | null } | null = null;
+  let info: { connection?: string; fleet?: string | null; latest?: string | null; unresolved?: string | null; unresolvedFleet?: string | null } | null = null;
   try {
     const res = await fetch("/api/owner/info");
     info = res.ok && (res.headers.get("content-type") ?? "").includes("json") ? await res.json() : null;
@@ -176,7 +176,7 @@ async function readOwnerSigner(d: DeploymentRecord): Promise<void> {
   }
   // A job the signer holds as of unknown outcome keeps owner actions off
   // before any control is drawn, though this page never pressed it.
-  if (typeof info?.unresolved === "string") owner.held(info.unresolved);
+  if (typeof info?.unresolved === "string") owner.held(info.unresolved, info.unresolvedFleet ?? undefined);
 }
 
 /**

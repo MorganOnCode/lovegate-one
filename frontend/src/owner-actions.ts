@@ -6,7 +6,7 @@ import { stoppedBeforeSigning } from "agentic-defi-off-chain";
 // refreshes and reloads, so no second signature is invited while the first
 // may have gone through; the page's readings go on.
 
-export type OwnerJob = { id?: string; request?: string; action?: string; state?: string; log?: string[]; error?: string; unresolved?: string };
+export type OwnerJob = { id?: string; request?: string; action?: string; fleet?: string; state?: string; log?: string[]; error?: string; unresolved?: string };
 
 export type OwnerUi = {
   say: (text: string) => void;
@@ -57,6 +57,10 @@ export function ownerActions(deps: {
   let lockedJob: string | undefined;
   /** The read-only check the recovery line offers for the job the lock is on. */
   let lockedCheck: () => void = () => {};
+  /** The fleet that job ran for, when the signer named it. */
+  let lockedFleet: string | undefined;
+  /** Reads or acknowledgments in flight: while any is, the recovery line is not drawn again from an older state. */
+  let inFlight = 0;
   /** The recovery line as last shown, so it can be drawn again when the page's eligibility to acknowledge changes. */
   let line: { text: string; retry: () => void; ack: boolean; offered: boolean } | undefined;
   let running = false;
@@ -98,6 +102,7 @@ export function ownerActions(deps: {
 
   function clear(requestId: string | undefined): void {
     line = undefined;
+    lockedFleet = undefined;
     unresolved = null;
     lockedOn = undefined;
     lockedJob = undefined;
@@ -112,13 +117,23 @@ export function ownerActions(deps: {
   }
 
   /**
+   * The fleet an acknowledgment may name now: the one this page shows, when
+   * the signer acts on it and the held job, if its fleet is known, ran for
+   * it; otherwise null, and the recovery line stays read-only.
+   */
+  function ackFleet(): string | null {
+    const fleet = deps.ackFleet();
+    return fleet !== null && (lockedFleet === undefined || lockedFleet === fleet) ? fleet : null;
+  }
+
+  /**
    * Show the recovery line. `ack` says the outcome cannot be learned from
    * the signer; the acknowledgment is offered only then and only while the
    * page shows the fleet the signer acts on, so a line drawn for another
    * fleet stays read-only.
    */
   function show(text: string, retry: () => void, ack: boolean): void {
-    const offered = ack && deps.ackFleet() !== null;
+    const offered = ack && ackFleet() !== null;
     line = { text, retry, ack, offered };
     ui.recovery(text, retry, offered);
   }
@@ -162,6 +177,7 @@ export function ownerActions(deps: {
       if (job.state !== "done" && !stoppedBeforeSigning(job.log ?? [])) {
         markUnresolved(`"${job.action}" (job ${job.id})`, requestId);
         lockedJob = job.id;
+        lockedFleet = job.fleet;
         const finished = job;
         // A check reads the server's record again, of the press or else of
         // the job; the job as last read has ended and would show nothing new.
@@ -189,8 +205,9 @@ export function ownerActions(deps: {
   async function recover(requestId: string, action: string): Promise<void> {
     markUnresolved(`the "${action}" press`, requestId);
     const retry = () => void recover(requestId, action);
+    inFlight++;
     try {
-      const res = await deps.fetch(`/api/owner/requests/${requestId}`);
+      const res = await deps.fetch(`/api/owner/requests/${requestId}`).finally(() => inFlight--);
       if (res.status === 404) {
         show(
           `The server keeps no record of the "${action}" press (it may have restarted), so whether it ran is unknown. Check the fleet, the queue and the vault on chain before pressing again.`,
@@ -242,12 +259,14 @@ export function ownerActions(deps: {
    * The signer reports a job it holds as of unknown outcome, perhaps another
    * tab's or an earlier load's: owner actions are off from now, as for a job
    * this page followed, with the same read-only check and, where the page
-   * may give it, the acknowledgment.
+   * may give it, the acknowledgment. `fleet` is the fleet the job ran for,
+   * as the signer names it.
    */
-  function hold(job: string): void {
+  function hold(job: string, fleet?: string): void {
     if (running || unresolved || !JOB_ID.test(job)) return;
     markUnresolved(`"an earlier owner action" (job ${job})`);
     lockedJob = job;
+    lockedFleet = fleet;
     lockedCheck = () => void follow({ id: job, action: "an earlier owner action", state: "running" }, undefined);
     show(`The server's signer holds job ${job}, whose outcome is not known yet. Check the fleet, the queue and the vault on chain before acting again.`, lockedCheck, true);
   }
@@ -321,31 +340,35 @@ export function ownerActions(deps: {
      */
     async acknowledge(): Promise<boolean> {
       const job = lockedJob;
-      let next: string | null = null;
-      if (job !== undefined) {
-        try {
-          const fleet = deps.ackFleet();
-          if (fleet === null) throw new Error("this page does not show the fleet the signer acts on");
+      let next: { job: string; fleet?: string } | null = null;
+      inFlight++;
+      try {
+        const fleet = ackFleet();
+        if (fleet === null) throw new Error("this page does not show the fleet the signer acts on and the action ran for");
+        if (job !== undefined) {
           const res = await deps.fetch(`/api/owner/acknowledge/${job}`, { method: "POST", headers: { "x-owner-fleet": fleet } });
           const answer: { acknowledged?: string; error?: string } = await res.json().catch(() => ({}));
           if (!res.ok || answer.acknowledged !== job) {
             // The signer may have let it go already (another tab acknowledged
             // it); only a good read of what it holds now tells.
             const read = await deps.fetch("/api/owner/info");
-            const info: { unresolved?: unknown } = read.ok ? await read.json() : {};
+            const info: { unresolved?: unknown; unresolvedFleet?: unknown } = read.ok ? await read.json() : {};
             if (info.unresolved !== null && (typeof info.unresolved !== "string" || !JOB_ID.test(info.unresolved) || info.unresolved === job)) {
               throw new Error(answer.error ?? `status ${res.status}`);
             }
-            next = info.unresolved;
+            if (info.unresolved !== null) next = { job: info.unresolved, fleet: typeof info.unresolvedFleet === "string" ? info.unresolvedFleet : undefined };
           }
-        } catch (err) {
-          show(`The signer did not confirm it let job ${job} go (${(err as Error).message}), so owner actions stay off. Try again once it answers.`, lockedCheck, true);
-          return false;
         }
+      } catch (err) {
+        const what = job === undefined ? "the outcome is unknown" : `the signer did not confirm it let job ${job} go`;
+        show(`Owner actions stay off: ${what} (${(err as Error).message}). Try again once it answers.`, lockedCheck, true);
+        return false;
+      } finally {
+        inFlight--;
       }
       clear(lockedOn);
       if (next === null) return true;
-      hold(next);
+      hold(next.job, next.fleet);
       return false;
     },
 
@@ -355,7 +378,7 @@ export function ownerActions(deps: {
      * readings; never while a check of the job is running.
      */
     redraw(): void {
-      if (line && !running && line.offered !== (line.ack && deps.ackFleet() !== null)) show(line.text, line.retry, line.ack);
+      if (line && !running && inFlight === 0 && line.offered !== (line.ack && ackFleet() !== null)) show(line.text, line.retry, line.ack);
     },
 
     held: hold,

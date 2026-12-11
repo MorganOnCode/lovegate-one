@@ -92,6 +92,8 @@ let app = new Element("main");
 const JOB = "9b1d4c07e2a85f36";
 let held: string | null = null;
 let signerFleet = fleetIdentity(d);
+// The fleet the held job ran for, as the signer names it.
+let heldFleet = fleetIdentity(d);
 let served = deployment;
 const requests: { method: string; url: string }[] = [];
 const g = globalThis as unknown as Record<string, unknown>;
@@ -121,7 +123,7 @@ globalThis.fetch = (async (input: string, init?: RequestInit) => {
   if (!url.startsWith("/")) return realFetch(input, init);
   requests.push({ method: init?.method ?? "GET", url });
   if (url === "/api/deployment") return new Response(served, { status: 200 });
-  if (url === "/api/owner/info") return json({ connection: "preprod via Koios public API", fleet: signerFleet, latest: null, unresolved: held });
+  if (url === "/api/owner/info") return json({ connection: "preprod via Koios public API", fleet: signerFleet, latest: null, unresolved: held, unresolvedFleet: held === null ? null : heldFleet });
   // The signer cannot answer an acknowledgment now, and keeps holding the job.
   if (url === `/api/owner/acknowledge/${JOB}`) return new Response(JSON.stringify({ error: "busy" }), { status: 503 });
   if (url === "/api/live-agent") return json(["round 7: budget left 12 ADA, float 9 ADA, in the vault 40 ADA"]);
@@ -184,7 +186,7 @@ describe("the hosted console's page while the signer holds an action of unknown 
     await press(freeze);
     expect(requests.filter((r) => r.method !== "GET")).toEqual([]);
     await press(button("I checked the chain: turn owner actions back on")!);
-    await vi.waitFor(() => expect(text(app)).toContain(`The signer did not confirm it let job ${JOB} go (busy), so owner actions stay off.`));
+    await vi.waitFor(() => expect(text(app)).toContain(`Owner actions stay off: the signer did not confirm it let job ${JOB} go (busy).`));
     expect(text(app)).not.toContain("Owner actions are back on.");
     expect(requests.filter((r) => r.method !== "GET")).toEqual([{ method: "POST", url: `/api/owner/acknowledge/${JOB}` }]);
   }, 60_000);
@@ -203,14 +205,16 @@ describe("the hosted console's page while a signer acting on another fleet holds
 });
 
 describe("the hosted console's page while a redeploy is read but not yet drawn", () => {
-  it("sends no acknowledgment from the old fleet's line, and offers it again once the new fleet is drawn", async () => {
+  it("sends no acknowledgment from the old fleet's line, and keeps the old fleet's job read-only once the new fleet is drawn", async () => {
     held = JOB;
     signerFleet = fleetIdentity(d);
+    heldFleet = fleetIdentity(d);
     served = deployment;
     await load();
     const oldAck = button("I checked the chain: turn owner actions back on")!;
     expect(oldAck).toBeDefined();
-    // The fleet was redeployed; the signer acts on the new one and holds a job.
+    // The fleet was redeployed; the signer acts on the new one and still
+    // holds the job that ran for the old one.
     const redeployed = JSON.parse(deployment);
     redeployed.fleet.seedUtxo.txHash = "4d".repeat(32);
     served = JSON.stringify(redeployed, null, 2);
@@ -223,11 +227,17 @@ describe("the hosted console's page while a redeploy is read but not yet drawn",
     await vi.waitFor(() => expect(reads()).toBeGreaterThan(before));
     // The old fleet's readings are still on screen: its line sends nothing.
     await press(oldAck);
-    await vi.waitFor(() => expect(text(app)).toContain(`The signer did not confirm it let job ${JOB} go (this page does not show the fleet the signer acts on)`));
+    await vi.waitFor(() => expect(text(app)).toContain(`Owner actions stay off: the signer did not confirm it let job ${JOB} go (this page does not show the fleet the signer acts on and the action ran for)`));
     expect(button("I checked the chain: turn owner actions back on")).toBeUndefined();
     expect(requests.filter((r) => r.method !== "GET")).toEqual([]);
+    const oldFreeze = button("Freeze every agent");
     release();
     stall = null;
-    await vi.waitFor(() => expect(button("I checked the chain: turn owner actions back on")).toBeDefined());
+    // The new fleet's readings are drawn; the old fleet's job can be
+    // acknowledged only from a page showing that fleet, so none is offered.
+    await vi.waitFor(() => expect(button("Freeze every agent")).not.toBe(oldFreeze));
+    expect(button("I checked the chain: turn owner actions back on")).toBeUndefined();
+    expect(button("Check again")).toBeDefined();
+    expect(requests.filter((r) => r.method !== "GET")).toEqual([]);
   }, 60_000);
 });
