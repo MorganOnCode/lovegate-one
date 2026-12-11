@@ -311,6 +311,35 @@ serves no transaction bytes (a Yaci devnet keeps none by default).
 Owner actions in the console (freeze, co-sign) use a
 CIP-30 browser wallet.
 
+#### Private hosted demo mode (demo branch only)
+
+A hosted demo can instead sign the owner's four console actions (co-sign,
+freeze, unfreeze, change an ADA vault's limits) on the server with a test
+owner key. Anyone who can open that page acts as the owner, so it runs on
+public preprod only and on a private network address only:
+
+- `just -f off-chain/Justfile owner-signer` starts the signer on 127.0.0.1
+  (`OWNER_SIGNER_PORT`, default 4403; `OWNER_SIGNER_ORIGINS` names the page's
+  origin). It holds no key: each action runs the CLI's `cosign`, `freeze`,
+  `unfreeze` or `vault-limits`, which reads `off-chain/.env.local`. It refuses
+  to start on a devnet or another network, and returns only a receipt (steps
+  and transaction hashes), never the command's output.
+- The console relays `/api/owner` to it when started with
+  `OWNER_SIGNER_PORT` set, and only when its `--host` is loopback or
+  `OWNER_CONSOLE_HOST` (for example a Tailscale address). The page uses the
+  signer only when it acts on the deployment the page shows.
+- Keep the files holding keys outside the console's tree: run the signer, the
+  CLI and the agent from a separate copy and point the console at it with
+  `CONSOLE_DATA_ROOT`, which it reads the deployment record, the co-sign
+  queue and the live agent's log from.
+- `just -f off-chain/Justfile live-agent <name>` runs a demo agent that does
+  not stop: a paid call each round, refills as its float runs low, and now and
+  then a refill above the co-sign amount for the owner. It pauses purchases
+  while the fleet is frozen (the freeze blocks vault withdrawals; the float is
+  the agent's own wallet) and while one of its refills waits for the owner.
+- To stop the mode, stop the signer and the live agent and start the console
+  without `OWNER_SIGNER_PORT`.
+
 On a machine where port 3001 is taken, set `YACI_NODE_PORT` (for example
 `YACI_NODE_PORT=4011 just test`) to move the devnet node.
 
