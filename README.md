@@ -282,27 +282,26 @@ key from `.env.local`: copy [`.env.example`](.env.example) and set
 its `dmtr-api-key` header), or `BLOCKFROST_PROJECT_ID` alone, or leave them
 empty to use Koios's public API. The same keys can live outside the working
 copy in `~/.config/devex-hackathon/provider.env`, which the console, the CLI
-and the MCP server read after the project's own files. A Demeter key allows 5
-requests a second. Each Node process (the CLI, the MCP server, the demo agent
-and seller) sends a Demeter or `BLOCKFROST_URL` endpoint at most
-`BLOCKFROST_MAX_RPS` requests a second (above 0 and at most 5; default 4),
-spaced evenly. Each console page sends 4 a second, fixed: `BLOCKFROST_MAX_RPS`
-does not reach the page. Processes and pages do not share a schedule, so two
-pages, or a page and a command, on one key at once can go over the key's
-limit: lowering `BLOCKFROST_MAX_RPS` lowers only the Node processes' share,
-so keep one console page open per key. A hosted demo that runs a page, an
-agent and a seller on one key needs its own lower rates for each, page
-included, set in its own build. A `BLOCKFROST_PROJECT_ID` for blockfrost.io is
-neither paced nor retried. On a Demeter or `BLOCKFROST_URL` endpoint, a 429
-holds the process's requests until its Retry-After, or 1, 2, 4 … seconds
-without one; reads are then sent again, up to six times, and a Retry-After
-over a minute fails the read at once. A transaction submit is never sent
-again: its hash is looked up with one request, and unless the chain shows that
-very transaction the submit is reported as unknown, naming the hash to check
-before sending again. The key is handed only to the console the local dev
-server serves, which also relays Koios (its public API sends no CORS header,
-so a page cannot read it directly); a production build embeds no key and has
-no such relay.
+and the MCP server read after the project's own files. Each process sends a
+`BLOCKFROST_URL` endpoint at most `BLOCKFROST_MAX_RPS` requests a second
+(above 0 and at most 1; default 1), spaced at 1.1 / rate seconds, so no
+process sends more than one request in any second. Processes do not share a
+schedule: the key's total is the sum of their rates plus any other work on
+the same key. For a `BLOCKFROST_URL` the console's dev server relays the API
+under `/blockfrost` and adds the key itself, so the page gets no key and
+sends no CORS preflight; every open page shares the relay's one request a
+second. The hosted demo below therefore sends at most 4 in any second (the
+console's relay, the agent, the seller and one owner action), however many
+pages are open. The page shows each vault's current state first and reads the
+vault histories (recent spends, trail, protocol fees) after it. A 429 holds
+the process's requests until its Retry-After; reads are then sent again. A
+transaction submit is never sent again: its hash is looked up once, and if
+the chain does not show it the submit is reported as unknown, naming that hash
+to check. Other provider keys (Demeter's `DEMETER_API_KEY`, Blockfrost's
+project id, a Koios key) are handed only to the console the local dev server
+serves, which also relays Koios (its public API sends no CORS header, so a
+page cannot read it directly); a production build embeds no key and has no
+such relay.
 Each vault's card, closed vaults included, has a button that downloads
 its disbursement trail as CSV, with a note when the reading could not be
 checked as complete. Each row names who signed (agent, owner or another key),
@@ -319,9 +318,9 @@ owner key. Anyone who can open that page acts as the owner, so it runs on
 public preprod only, and on a private network address only. Its chain
 connection is Koios's preprod API, or a Blockfrost-compatible API at
 `BLOCKFROST_URL` (such as a Demeter endpoint, from the provider file) whose
-`/genesis` is preprod's: network magic 1, started 1654041600. Under the dev
-server the page reads that API from the browser with its key, so the key
-reaches whoever can open the page:
+`/genesis` is preprod's: network magic 1, started 1654041600. The page reads
+that API through the dev server's `/blockfrost` relay, so the key stays on the
+server:
 
 - `just -f off-chain/Justfile owner-signer` starts the signer on 127.0.0.1
   (`OWNER_SIGNER_PORT`, default 4403; `OWNER_SIGNER_ORIGINS` names the page's

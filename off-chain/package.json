@@ -18,6 +18,10 @@
     "./provider-env": {
       "types": "./dist/provider-env.d.ts",
       "import": "./dist/provider-env.js"
+    },
+    "./blockfrost-relay": {
+      "types": "./dist/blockfrost-relay.d.ts",
+      "import": "./dist/blockfrost-relay.js"
     }
   },
   "files": [

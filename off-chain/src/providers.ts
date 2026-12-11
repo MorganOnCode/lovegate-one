@@ -28,11 +28,23 @@ export function httpsBaseUrl(url: string): string {
  * which takes its key in the dmtr-api-key header. Mesh sends no key for a
  * base URL, so the header is set on its HTTP client here.
  */
-export function blockfrostAt(url: string, key: string, maxPerSecond = DEFAULT_PER_SECOND): BlockfrostProvider {
-  const base = httpsBaseUrl(url);
+export function blockfrostAt(url: string, key: string, maxPerSecond = 1): BlockfrostProvider {
+  return pacedBlockfrost(httpsBaseUrl(url), key, maxPerSecond);
+}
+
+/**
+ * A Blockfrost-compatible API through a relay on the page's own server, such
+ * as the console dev server's /blockfrost (blockfrost-relay.ts), which adds
+ * the key itself: the page holds none and sends no preflight.
+ */
+export function blockfrostThrough(relay: string, maxPerSecond = 1): BlockfrostProvider {
+  return pacedBlockfrost(relay.replace(/\/$/, ""), null, maxPerSecond);
+}
+
+function pacedBlockfrost(base: string, key: string | null, maxPerSecond: number): BlockfrostProvider {
   const provider = new BlockfrostProvider(base);
   const http = (provider as unknown as { _axiosInstance: AxiosLike })._axiosInstance;
-  http.defaults.headers.common["dmtr-api-key"] = key;
+  if (key !== null) http.defaults.headers.common["dmtr-api-key"] = key;
   paceRequests(http, base, maxPerSecond);
   // A redirect would carry the key to wherever it points: Node's redirect
   // follower and the browser both keep custom headers across hosts. The

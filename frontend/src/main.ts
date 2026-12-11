@@ -9,6 +9,7 @@ import {
   Drip,
   dripSummary,
   blockfrostAt,
+  blockfrostThrough,
   blockfrostUrlServes,
   fleetIdentity,
   demeterUrl,
@@ -57,6 +58,9 @@ const blockfrostKey = __PROVIDER_KEYS__.BLOCKFROST_PROJECT_ID ?? "";
 const blockfrostUrl = __PROVIDER_KEYS__.BLOCKFROST_URL ?? "";
 const useBlockfrostUrl = blockfrostUrl !== "" && blockfrostKey !== "" && blockfrostUrlServes(__PROVIDER_KEYS__.BLOCKFROST_NETWORK ?? "", network);
 const koiosKey = __PROVIDER_KEYS__.KOIOS_API_KEY ?? "";
+// Set by vite.config.ts when its dev server relays the Blockfrost URL under
+// /blockfrost with the key added there; the page then holds no key.
+declare const __BLOCKFROST_RELAY__: boolean;
 
 /**
  * Koios answers without an Access-Control-Allow-Origin header, so a browser
@@ -74,8 +78,11 @@ function koiosThroughDevServer(koios: KoiosProvider): KoiosProvider {
 
 // The same order as the CLI: Demeter, then a Blockfrost URL, then Blockfrost, then Koios.
 const provider = demeterKey
-  ? // Four requests a second, as a CLI process: under the key's limit of five.
-    pacedBlockfrost(demeterUrl(network, demeterKey), DEFAULT_PER_SECOND)
+  ? new BlockfrostProvider(demeterUrl(network, demeterKey))
+  : __BLOCKFROST_RELAY__
+  ? // The relay paces every page together; this page's own pacing only keeps
+    // it from queueing more than the relay sends.
+    blockfrostThrough(`${location.origin}/blockfrost`, 1)
   : useBlockfrostUrl
   ? blockfrostAt(blockfrostUrl, blockfrostKey, DEFAULT_PER_SECOND)
   : blockfrostKey && !blockfrostUrl
@@ -85,6 +92,8 @@ const provider = demeterKey
     koiosThroughDevServer(new KoiosProvider(network === "mainnet" ? "api" : network, (koiosKey || undefined) as string));
 const providerName = demeterKey
   ? "Demeter (your key)"
+  : __BLOCKFROST_RELAY__
+  ? "Blockfrost-compatible API at BLOCKFROST_URL, through this server (your key stays on the server)"
   : useBlockfrostUrl
   ? "Blockfrost-compatible API at BLOCKFROST_URL (your key)"
   : blockfrostKey && !blockfrostUrl
@@ -355,20 +364,58 @@ function trailDownload(name: string, history: VaultHistory): HTMLElement {
   );
 }
 
+/**
+ * An element shown as "Reading …" until `content` resolves, then replaced by
+ * it (or by its error): the history waits behind the current state, so the
+ * owner's controls come first.
+ */
+function filledLater(placeholder: HTMLElement, content: Promise<HTMLElement>, onError: (err: unknown) => HTMLElement): HTMLElement {
+  content.then(
+    (el) => placeholder.replaceWith(el),
+    (err) => placeholder.replaceWith(onError(err)),
+  );
+  return placeholder;
+}
+const reading = (what: string) => h("p", { class: "muted" }, `Reading ${what}…`);
+
+/** A vault's recent spends and its trail download, from its history. */
+function spendsSection(v: VaultDeployment, history: VaultHistory): HTMLElement {
+  const show = (q: bigint) => amountOf(unitOf(v.budget), q);
+  const list = h("ul", { class: "txs" });
+  for (const sp of [...history.spends].reverse().slice(0, 6)) {
+    const to =
+      sp.recipients.length === 0
+        ? "a recipient not determined"
+        : sp.recipients.map((a) => (a === v.float ? "float" : v.sellers.includes(a) ? `seller ${short(a)}` : short(a))).join(", ");
+    list.append(
+      h(
+        "li",
+        {},
+        h("a", { href: explorer(sp.txHash), target: "_blank", rel: "noreferrer" }, short(sp.txHash)),
+        ` ${sp.payout === undefined ? "an amount not read" : show(sp.payout)} to ${to}, fee ${show(sp.fee)}${sp.time ? `, ${when(sp.time)}` : ""}`,
+      ),
+    );
+  }
+  if (history.spends.length === 0) list.append(h("li", { class: "muted" }, "No spends yet."));
+  return h("div", {}, list, trailDownload(v.name, history));
+}
+
 async function agentCard(
   d: DeploymentRecord,
   v: VaultDeployment,
   now: number,
-  history: VaultHistory,
+  history: Promise<VaultHistory>,
   vesting: Promise<UTxO[]>,
 ): Promise<HTMLElement> {
-  const spends = history.spends;
   const vault = new Vault(input, v, contextOf(d));
   const state = await vault.read();
   const card = h("section", { class: "card agent" }, h("h3", {}, v.name));
   if (!state) {
     // A closed vault keeps its trail: the treasury's record outlives it.
-    card.append(h("p", { class: "muted" }, "Closed by the owner."), trailDownload(v.name, history));
+    card.append(
+      h("p", { class: "muted" }, "Closed by the owner."),
+      filledLater(reading("the trail"), history.then((x) => trailDownload(v.name, x)), (err) => failedPanel("Trail", err)),
+    );
     return card;
   }
   const unit = unitOf(v.budget);
@@ -400,23 +447,10 @@ async function agentCard(
       h("dd", {}, show(v.cosignAbove)),
     ),
   );
-  const list = h("ul", { class: "txs" });
-  for (const sp of [...spends].reverse().slice(0, 6)) {
-    const to =
-      sp.recipients.length === 0
-        ? "a recipient not determined"
-        : sp.recipients.map((a) => (a === v.float ? "float" : v.sellers.includes(a) ? `seller ${short(a)}` : short(a))).join(", ");
-    list.append(
-      h(
-        "li",
-        {},
-        h("a", { href: explorer(sp.txHash), target: "_blank", rel: "noreferrer" }, short(sp.txHash)),
-        ` ${sp.payout === undefined ? "an amount not read" : show(sp.payout)} to ${to}, fee ${show(sp.fee)}${sp.time ? `, ${when(sp.time)}` : ""}`,
-      ),
-    );
-  }
-  if (spends.length === 0) list.append(h("li", { class: "muted" }, "No spends yet."));
-  card.append(h("h4", {}, "Recent spends"), list, trailDownload(v.name, history));
+  card.append(
+    h("h4", {}, "Recent spends"),
+    filledLater(reading("the history"), history.then((x) => spendsSection(v, x)), (err) => failedPanel("Recent spends", err)),
+  );
   if (hosted && unit === "lovelace") card.append(limitsForm(v));
   if (unit === "lovelace") card.append(dripSection(vault, now, vesting));
   return card;
@@ -731,31 +765,37 @@ async function render(): Promise<void> {
   const d = parseDeployment(await res.text());
   await readOwnerSigner(d);
   const now = await chainTime(provider);
+  // Requests leave one at a time (providers.ts), so the vault histories and
+  // the drip's vesting read, the most requests by far, start only once the
+  // current state is shown: the owner's controls never wait behind them.
+  let showHistory!: () => void;
+  const shown = new Promise<void>((r) => (showHistory = r));
+  const historyByVault = new Map(
+    d.vaults.map((v) => [
+      v.name,
+      shown.then(() =>
+        vaultHistory(new Vault(input, v, contextOf(d)), d.protocol.treasury).catch(
+          (err): VaultHistory => ({ spends: [], complete: false, gaps: [`its history could not be read (${(err as Error).message})`] }),
+        ),
+      ),
+    ]),
+  );
+  // One read of the public vesting address per refresh, shared by every card's drip panel.
+  const vesting = shown.then(() => vestingUtxos(input, network === "mainnet" ? 1 : 0));
+  vesting.catch(() => {});
+  const allHistory = Promise.all([...historyByVault].map(async ([name, x]) => [name, await x] as const)).then((xs) => new Map(xs));
   // Each panel is read on its own: one that fails shows its error, and the
   // fleet's freeze control stays usable whatever else cannot be read.
-  const historyByVault = new Map(
-    await Promise.all(
-      d.vaults.map(async (v) => {
-        const history = await vaultHistory(new Vault(input, v, contextOf(d)), d.protocol.treasury).catch(
-          (err): VaultHistory => ({ spends: [], complete: false, gaps: [`its history could not be read (${(err as Error).message})`] }),
-        );
-        return [v.name, history] as const;
-      }),
-    ),
-  );
-  // One read of the public vesting address per refresh, shared by every
-  // card's drip panel and awaited by none of the panels above.
-  const vesting = vestingUtxos(input, network === "mainnet" ? 1 : 0);
-  vesting.catch(() => {});
-  const [live, fleet, fees, pending, ...agents] = await Promise.all([
+  const [live, fleet, pending, ...agents] = await Promise.all([
     livePanel().catch((err) => failedPanel("Live agent", err)),
     fleetPanel(d).catch((err) => failedPanel("Fleet", err)),
-    feesPanel(d, historyByVault).catch((err) => failedPanel("Protocol fees earned", err)),
     pendingPanel(d, now).catch((err) => failedPanel("Waiting for your co-sign", err)),
     ...d.vaults.map((v) => agentCard(d, v, now, historyByVault.get(v.name)!, vesting).catch((err) => failedPanel(v.name, err))),
   ]);
+  const fees = filledLater(h("section", { class: "card" }, h("h2", {}, "Protocol fees earned"), reading("every vault's history")), allHistory.then((x) => feesPanel(d, x)), (err) => failedPanel("Protocol fees earned", err));
   // A newer render, a running owner action or a field being edited wins over
-  // this reading: it is dropped rather than replacing what the operator uses.
+  // this reading: it is dropped, history unread, rather than replacing what
+  // the operator uses.
   if (generation !== renders) return;
   if (refreshing && (ownerJobRunning || editing())) return;
   app.replaceChildren(
@@ -774,6 +814,9 @@ async function render(): Promise<void> {
     h("h2", {}, "Agents"),
     h("div", { class: "grid" }, ...agents),
   );
+  showHistory();
+  // Settled before the next refresh may start, so two readings never queue together.
+  await Promise.allSettled([allHistory, vesting]);
 }
 
 const editing = () => document.activeElement instanceof HTMLInputElement;
@@ -783,8 +826,9 @@ render().catch((err) => {
   document.getElementById("app")!.textContent = `Could not load: ${(err as Error).message}`;
 });
 
-// The live demo changes on its own: read it again each minute, unless an
-// owner action is running or the operator is typing in a form.
+// The live demo changes on its own: read it again every 90 seconds, unless an
+// owner action is running or the operator is typing in a form, and never
+// while the last reading's history is still being read.
 setInterval(() => {
   if (!hosted || ownerJobRunning || editing() || refreshing) return;
   refreshing = true;
