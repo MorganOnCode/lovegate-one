@@ -216,13 +216,18 @@ const S = {
   /** Requests declined from this page: a decline leaves no record on chain. */
   declined: [] as { vault: string; at: number }[],
   /**
-   * A limits change that is on chain but missing from the server's record:
-   * the record's budget and approval amount are the old ones, so the page
-   * shows no budget and offers nothing that relies on it (funding, approving,
-   * another change) until the record holds this hash. Freeze and decline
-   * stay on, as neither relies on the limits.
+   * A limits change that is on chain but missing from the server's record,
+   * as the owner signer keeps it for every page: the record's budget and
+   * approval amount are the old ones, so the page shows no budget and offers
+   * nothing that relies on it (funding, approving, another change) until the
+   * record holds this hash. Freeze and decline stay on, as neither relies on
+   * the limits.
    */
   limitsStale: null as { vault: string; hash: string } | null,
+  /** When this page itself last set `limitsStale`: a signer read begun earlier does not undo it. */
+  limitsStaleAt: 0,
+  /** A request the owner signer reports co-signed on chain while its queue file stays. */
+  cosignOnChain: null as string | null,
 };
 
 // ---------------------------------------------------------------- skeleton
@@ -627,7 +632,9 @@ function ownerOff(): string {
 }
 
 async function readSigner(d: DeploymentRecord): Promise<void> {
-  let info: { connection?: string; fleet?: string | null; depositVault?: string | null } | null = null;
+  type Unreconciled = { kind: "limits" | "cosign"; vault: string | null; hash: string };
+  let info: { connection?: string; fleet?: string | null; depositVault?: string | null; unreconciled?: Unreconciled | null } | null = null;
+  const asked = Date.now();
   try {
     const res = await fetch("/api/owner/info");
     info = res.ok && (res.headers.get("content-type") ?? "").includes("json") ? await res.json() : null;
@@ -636,6 +643,15 @@ async function readSigner(d: DeploymentRecord): Promise<void> {
   }
   S.signer = Boolean(info?.fleet && info.fleet === fleetIdentity(d) && info.connection?.startsWith(`${network} via `));
   S.depositVault = S.signer ? (info?.depositVault ?? null) : null;
+  // The signer's word on a confirmed step its files missed holds for every
+  // page and survives a reload; without the signer, the last word stands.
+  const open = S.signer ? (info?.unreconciled ?? null) : undefined;
+  if (open !== undefined && asked >= S.limitsStaleAt) S.limitsStale = open?.kind === "limits" && open.vault ? { vault: open.vault, hash: open.hash } : null;
+  if (open !== undefined) S.cosignOnChain = open?.kind === "cosign" ? open.hash : null;
+  if (open?.kind === "cosign") {
+    S.consumed.add(open.hash);
+    S.pending = S.pending.filter((p) => p.file !== open.hash);
+  }
   S.signerWhy = S.signer
     ? ""
     : info
@@ -785,7 +801,10 @@ async function followJob(job: PageJob): Promise<void> {
     settled(job.kind, job.path);
     S.receipts[job.place] = { ok: false, text: `${DONE_TEXT[job.kind] ?? "Done"}: on chain, but the server's own records were not all updated afterwards`, hashes, at: Date.now() };
     const changed = hashes.filter((x) => x.onChain).at(-1);
-    if (job.kind === "limits" && changed && S.hero) S.limitsStale = { vault: S.hero.name, hash: changed.hash };
+    if (job.kind === "limits" && changed && S.hero) {
+      S.limitsStale = { vault: S.hero.name, hash: changed.hash };
+      S.limitsStaleAt = Date.now();
+    }
     ownerLanded(done, hashes);
   } else if (failure.startsWith("refused before signing")) {
     forget();
@@ -1317,6 +1336,15 @@ function heroFigures(d: DeploymentRecord): { vault: number | null; wallet: numbe
   return { vault: vaultAda, wallet, left, used: left === null ? null : max - left };
 }
 
+/**
+ * Why funding, approving and a limits change wait while the server's files
+ * miss a confirmed owner step (the signer refuses them then), or "".
+ */
+function ownerHeld(): string {
+  if (staleLimits()) return staleLimits();
+  return S.cosignOnChain ? "A refill you approved is on chain, but this server's queue still lists it, so funding, approving and limits changes wait until it is cleared." : "";
+}
+
 /** Why the hero's limits cannot be read from the record, or "" when they can. */
 function staleLimits(): string {
   return S.limitsStale && S.limitsStale.vault === S.hero?.name
@@ -1392,6 +1420,7 @@ type Badge = [cls: string, text: string];
 const STEP2_BADGE: Record<string, Badge> = {
   paying: ["blue", "RUNNING"],
   refilling: ["blue", "REFILLING"],
+  confirming: ["blue", "CHECKING THE CHAIN"],
   between: ["blue", "RUNNING"],
   waiting: ["amber", "PAUSED"],
   frozen: ["red", "FROZEN"],
@@ -1490,6 +1519,7 @@ function draw(): void {
   const LIVE_LINE: Record<string, [string, string]> = {
     paying: ["ok", "1 live agent paying now"],
     refilling: ["ok", "1 live agent refilling now"],
+    confirming: ["ok", "1 live agent checking the chain"],
     between: ["ok", "1 live agent running"],
     waiting: ["warn", "1 live agent waiting for your approval"],
     held: ["warn", "1 live agent held by its budget"],
@@ -1513,8 +1543,8 @@ function draw(): void {
   tween("#s1-big", fig.vault, "test ADA");
   const fundWhy = off
     ? off
-    : staleLimits()
-      ? staleLimits()
+    : ownerHeld()
+      ? ownerHeld()
       : S.depositVault !== name || live === null
       ? "Add 50 test ADA works only for the live agent's own vault."
       : p
@@ -1528,7 +1558,7 @@ function draw(): void {
       const b = h("button", { class: "btn primary sm", type: "button", id: "btn-fund" }, h("span", { class: "plus", "aria-hidden": "true" }, "+"), " Add 50 test ADA") as HTMLButtonElement;
       b.disabled = fundOff;
       if (fundWhy) b.title = fundWhy;
-      const why = p && !off ? h("p", { class: "hint" }, "Paused while a request waits: adding funds now would void it.") : "";
+      const why = p && !off ? h("p", { class: "hint" }, "Paused while a request waits: adding funds now would void it.") : !off && ownerHeld() ? h("p", { class: "hint" }, ownerHeld()) : "";
       return [b, why, receiptEl("s1")];
     });
   }
@@ -1562,15 +1592,17 @@ function draw(): void {
     redraw($("#s3-act"), null, () => [jobBox("Signing on the server", j)]);
   } else {
     const reqOff = Boolean(!p || j || off);
-    redraw($("#s3-act"), `req:${p?.file ?? ""}:${reqOff}:${off}:${staleWhy}:${S.declining ?? ""}:${S.receipts.s3?.at ?? ""}`, () => {
+    const held = ownerHeld();
+    redraw($("#s3-act"), `req:${p?.file ?? ""}:${reqOff}:${off}:${held}:${S.declining ?? ""}:${S.receipts.s3?.at ?? ""}`, () => {
       const ok = h("button", { class: "btn primary sm", type: "button", id: "btn-approve", ...(p ? { "data-id": p.file } : {}) }, "Approve & Sign") as HTMLButtonElement;
       const no = h("button", { class: "btn sm", type: "button", id: "btn-decline", ...(p ? { "data-id": p.file } : {}) }, p && S.declining === p.file ? "Declining…" : "Decline") as HTMLButtonElement;
       ok.disabled = no.disabled = reqOff;
       if (off) ok.title = no.title = off;
-      // Approving checks the refill against the limits; declining does not.
-      if (staleWhy && !reqOff) {
+      // Approving checks the refill against the limits and needs the queue
+      // settled; declining needs neither.
+      if (held && !reqOff) {
         ok.disabled = true;
-        ok.title = staleWhy;
+        ok.title = held;
       }
       return [ok, no, receiptEl("s3")];
     });
@@ -1589,7 +1621,8 @@ function draw(): void {
   const period1 = periodEnd(now, v.interval);
   const since = counterStart(d, v, now);
   const used = fig.used === null ? null : Math.max(0, fig.used);
-  const pct = used === null ? 0 : Math.min(100, (used / max) * 100);
+  // Against superseded limits, used and left say nothing: the meter is empty.
+  const pct = used === null || staleWhy ? 0 : Math.min(100, (used / max) * 100);
   const counted = since > period1 - v.interval ? ` since its limits changed at ${hhmm(since)} UTC` : ` ${thisPer(v.interval)}`;
   $("#b-line").textContent = staleWhy
     ? `Budget unavailable: ${staleWhy.replace(", so the budget is unavailable", "").replace(/^The/, "the")}`
@@ -1598,8 +1631,15 @@ function draw(): void {
       : `Budget${counted}: ${fmt(used)} / ${fmt(max)} test ADA (${Math.round(pct)}% consumed)`;
   $("#bfill").style.width = `${pct}%`;
   $("#bbar").classList.toggle("held", st === "held");
-  $("#bbar").setAttribute("aria-valuemax", String(max));
-  $("#bbar").setAttribute("aria-valuenow", used === null ? "0" : fmt(used));
+  if (staleWhy) {
+    $("#bbar").removeAttribute("aria-valuemax");
+    $("#bbar").removeAttribute("aria-valuenow");
+    $("#bbar").setAttribute("aria-valuetext", "Budget unavailable until the server records the new limits");
+  } else {
+    $("#bbar").setAttribute("aria-valuemax", String(max));
+    $("#bbar").setAttribute("aria-valuenow", used === null ? "0" : fmt(used));
+    $("#bbar").removeAttribute("aria-valuetext");
+  }
 
   // Transaction track: the payment under way, else the latest confirmed one.
   // A refill that landed on the way to this payment is drawn to its end first.
@@ -1691,6 +1731,7 @@ function lastAction(d: DeploymentRecord, name: string, live: LiveStatus | null):
 const FLEET_PILL: Record<string, [string, string]> = {
   paying: ["green", "Paying"],
   refilling: ["green", "Refilling"],
+  confirming: ["green", "Checking the chain"],
   between: ["green", "Running"],
   waiting: ["amber", "Waiting for you"],
   held: ["red", "Limit held"],
@@ -1846,7 +1887,7 @@ function drawMore(d: DeploymentRecord, v: VaultDeployment, feesText: string, wai
   const off = ownerOff();
   // The form is rebuilt only when what it offers changes, so typed values
   // survive the redraws; its job track and receipt are drawn every time below.
-  const key = `${v.name}:${v.maxSpend}:${v.cosignAbove}:${off}:${waiting}:${Boolean(S.job)}:${staleLimits()}`;
+  const key = `${v.name}:${v.maxSpend}:${v.cosignAbove}:${off}:${waiting}:${Boolean(S.job)}:${ownerHeld()}`;
   if (key !== moreDrawn) {
     moreDrawn = key;
     drawLimitsForm(v, off, waiting);
@@ -1866,10 +1907,10 @@ function drawLimitsForm(v: VaultDeployment, off: string, waiting: boolean): void
   // Limits
   $("#m-limits-h").textContent = `Change ${v.name}'s limits`;
   const field = (label: string, name: string, value: bigint) =>
-    h("label", { class: "field" }, `${label} `, h("input", { name, type: "number", min: "0", step: "any", value: String(toAda(value)), required: "" }), " ADA");
+    h("label", { class: "field" }, `${label} `, h("input", { name, type: "number", min: "0", step: "any", value: staleLimits() ? "" : String(toAda(value)), required: "" }), " ADA");
   const submit = h("button", { class: "btn", type: "submit" }, "Sign the change on the server") as HTMLButtonElement;
-  submit.disabled = Boolean(S.job || off || waiting || staleLimits());
-  if (staleLimits()) submit.title = staleLimits();
+  submit.disabled = Boolean(S.job || off || waiting || ownerHeld());
+  if (ownerHeld()) submit.title = ownerHeld();
   const form = h(
     "form",
     { class: "limits" },
@@ -1878,6 +1919,8 @@ function drawLimitsForm(v: VaultDeployment, off: string, waiting: boolean): void
       {},
       staleLimits()
         ? "Your last change is on chain, but this server has not recorded it yet. Another change waits until it has."
+        : ownerHeld()
+          ? ownerHeld()
         : `Budget ${fmtShort(toAda(v.maxSpend))} ADA a ${per(v.interval)}, approval above ${fmtShort(toAda(v.cosignAbove))} ADA. A change is signed on the server and starts a fresh budget count.`,
     ),
     ...(waiting ? [h("p", {}, "Answer the waiting refill request first: a change now would void it.")] : []),
