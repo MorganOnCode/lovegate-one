@@ -359,4 +359,18 @@ describe("clients sharing one key at one request a second or less each", () => {
       await worker.terminate();
     }
   }, 30_000);
+
+  // The console's relay (blockfrost-relay.ts) already waits out a 429 for
+  // every page; a page sending the read again would multiply one refusal by
+  // each layer's retries.
+  it("sends a read through the console's relay once, leaving 429s to the relay", async () => {
+    let arrivals = 0;
+    const origin = await serve((_req, res) => {
+      arrivals++;
+      res.writeHead(429, { "content-type": "application/json", "retry-after": "1" });
+      res.end(overLimit);
+    });
+    await expect(blockfrostThrough(`${origin}/`, 1).get("blocks/latest")).rejects.toBeDefined();
+    expect(arrivals).toBe(1);
+  });
 });

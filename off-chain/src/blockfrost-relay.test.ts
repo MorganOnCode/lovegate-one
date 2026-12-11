@@ -11,7 +11,7 @@ import { blockfrostThrough } from "./providers.js";
 // the key stays on the server and every page shares one schedule: the
 // captain's key allows 5 requests a second across everything using it, and a
 // page that held the key sent a CORS preflight before each read, outside its
-// own pacing (review finding count-browser-preflights-in-demo-budget).
+// own pacing.
 
 const KEY = "dmtrKeyForRelayTests";
 // /blocks/latest as a Blockfrost preprod endpoint answers it (fields trimmed).
@@ -136,6 +136,40 @@ describe("the console's Blockfrost relay", () => {
     expect(answer.status).toBe(429);
     expect(api.arrivals.map((a) => [a.method, a.url, a.body])).toEqual([["POST", "/api/v0/tx/submit", TX]]);
   });
+
+  // As main's provider pacing: a Retry-After over a minute is a spent quota,
+  // so the read fails at once and the other pages are not held for it.
+  it("answers a spent quota's 429 at once, without holding the other pages", async () => {
+    const api = await upstream((a, n, res) => {
+      if (n === 1) {
+        res.statusCode = 429;
+        res.setHeader("retry-after", "3600");
+        return res.end();
+      }
+      res.end(JSON.stringify(latest));
+    });
+    const page = await devServer(api.origin);
+    const started = Date.now();
+    expect((await fetch(`${page}/blockfrost/blocks/latest`)).status).toBe(429);
+    expect((await fetch(`${page}/blockfrost/blocks/latest`)).status).toBe(200);
+    expect(api.arrivals).toHaveLength(2);
+    expect(Date.now() - started).toBeLessThan(5000);
+  }, 15_000);
+
+  // A page reconciles a refused submit with one lookup; the relay must not
+  // turn it into several, through the page's own provider as the console uses it.
+  it("sends a refused submit's lookup upstream once", async () => {
+    const api = await upstream((a, n, res) => {
+      res.statusCode = 429;
+      res.setHeader("retry-after", "1");
+      res.end();
+    });
+    const page = await devServer(api.origin);
+    const failure = await blockfrostThrough(`${page}/blockfrost`, 1).submitTx(TX).then(() => "resolved", (e: unknown) => e);
+    expect(failure).not.toBe("resolved");
+    expect(api.arrivals.map((a) => a.method)).toEqual(["POST", "GET"]);
+    expect(api.arrivals[1]!.url).toMatch(/^\/api\/v0\/txs\/[0-9a-f]{64}$/);
+  }, 15_000);
 
   it("follows no redirect, so the key never reaches where one points", async () => {
     const elsewhere = await upstream(ok);

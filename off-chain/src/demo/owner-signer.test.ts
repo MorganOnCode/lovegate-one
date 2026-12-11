@@ -99,9 +99,9 @@ describe("the owner signer", () => {
     expect(s.runs).toEqual([]);
   });
 
-  // HACK-34's approved plan: "Add 50 test ADA" is a fixed 50 ADA into the
+  // The approved console design: "Add 50 test ADA" is a fixed 50 ADA into the
   // live agent's vault, signed with the owner key; the page chooses neither
-  // the amount nor another vault (HACK-37 review, bind-demo-vault).
+  // the amount nor another vault.
   it("adds exactly 50 test ADA to the demo's own vault, and nothing else", async () => {
     const s = await start();
     expect(await s.act("/owner/deposit", { name: "agent-3" })).toBe(202);
@@ -116,7 +116,7 @@ describe("the owner signer", () => {
   });
 
   // A deposit or limits change would spend the vault output a waiting
-  // request was built on, leaving it unsignable (HACK-37 review, protect-waiting-refill).
+  // request was built on, leaving it unsignable.
   it("holds a deposit or limits change while a refill request for that vault waits", async () => {
     const s = await start({ waitingFor: ["agent-3"] });
     const statuses = [await s.act("/owner/deposit", { name: "agent-3" }), await s.act("/owner/limits", { name: "agent-3", budget: "30", cosign: "8" })];
@@ -221,6 +221,21 @@ describe("the owner signer", () => {
     const found = await (await fetch(`${s.base}/owner/requests/00112233aabbccdd`)).json();
     expect(found.id).toBe(started.id);
     expect((await fetch(`${s.base}/owner/requests/ffffffffffffffff`)).status).toBe(404);
+  });
+
+  // One press signs once: the same request delivered again after its job
+  // ended must not run the command a second time.
+  it("gives a press delivered again the job it started, without running it twice", async () => {
+    const s = await start();
+    const first = await s.post("/owner/deposit", { name: "agent-3" }, ORIGIN, "00112233aabbccdd");
+    const started = await first.json();
+    expect(first.status).toBe(202);
+    await s.settled(started.id);
+    const again = await s.post("/owner/deposit", { name: "agent-3" }, ORIGIN, "00112233aabbccdd");
+    expect(again.status).toBe(200);
+    expect((await again.json()).id).toBe(started.id);
+    expect((await s.post("/owner/freeze", undefined, ORIGIN, "00112233aabbccdd")).status).toBe(409);
+    expect(s.runs).toEqual([["deposit", "agent-3", "50"]]);
   });
 
   it("answers other actions when the deployment record cannot be read", async () => {

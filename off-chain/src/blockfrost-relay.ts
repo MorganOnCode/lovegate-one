@@ -15,6 +15,11 @@ import { blockfrostUrlServes, httpsBaseUrl, requestRate, retryAfterMs } from "./
 export const RELAY_PREFIX = "/blockfrost";
 
 const RETRIES_ON_429 = 6;
+// As providers.ts: a longer Retry-After is a spent quota, answered at once
+// without holding the other pages' requests for it.
+const LONGEST_RETRY_AFTER_MS = 60_000;
+/** A page's header for a read it must see answered once, such as a refused submit's lookup. */
+export const ONCE_HEADER = "x-relay-once";
 // A signed transaction is at most 16 KiB; its hex or CBOR body fits well under this.
 const MAX_SUBMIT_BYTES = 64 * 1024;
 // Answer headers a page may see; no cookie or provider diagnostics header.
@@ -90,9 +95,11 @@ export type Relay = (req: IncomingMessage, res: ServerResponse, next: () => void
  * The relay for `base` (an absolute URL the caller has checked) with `key`,
  * sending at most `maxPerSecond` requests a second (above 0, at most 1).
  * It answers GET for any API path and POST only for /tx/submit. A 429 holds
- * every request until its Retry-After; a read is sent again, a submit is not:
- * its answer goes back to the page, which reconciles it by the transaction's
- * hash (providers.ts).
+ * every request until its Retry-After, unless that is over a minute (a spent
+ * quota, answered at once); a read is sent again, a submit is not: its answer
+ * goes back to the page, which reconciles it by the transaction's hash with
+ * one lookup marked ONCE_HEADER, which is not sent again either
+ * (providers.ts).
  */
 export function blockfrostRelay(base: string, key: string, maxPerSecond: number, send: typeof fetch = fetch): Relay {
   const gapMs = 1100 / requestRate(maxPerSecond, 1);
@@ -143,13 +150,15 @@ export function blockfrostRelay(base: string, key: string, maxPerSecond: number,
       const headers: Record<string, string> = { "dmtr-api-key": key, accept: String(req.headers.accept ?? "application/json") };
       if (submit) headers["content-type"] = String(req.headers["content-type"] ?? "application/cbor");
       const body = submit ? Buffer.concat(chunks) : undefined;
+      const once = submit || req.headers[ONCE_HEADER] === "1";
       const attempt = async (tries: number): Promise<Response> => {
         // A redirect would carry the key to wherever it points.
         const answer = await paced(() => send(target.href, { method: req.method, headers, body, redirect: "error" }));
         if (answer.status !== 429) return answer;
         const asked = retryAfterMs(answer.headers.get("retry-after") ?? undefined, Date.now());
-        holdUntil = Math.max(holdUntil, Date.now() + (asked ?? 1000 * 2 ** tries));
-        if (submit || tries >= RETRIES_ON_429) return answer;
+        const spentQuota = asked !== null && asked > LONGEST_RETRY_AFTER_MS;
+        if (!spentQuota) holdUntil = Math.max(holdUntil, Date.now() + (asked ?? 1000 * 2 ** tries));
+        if (once || spentQuota || tries >= RETRIES_ON_429) return answer;
         await answer.arrayBuffer();
         return attempt(tries + 1);
       };

@@ -157,14 +157,23 @@ async function buyOne(agent: AgentClient): Promise<void> {
   log(`submitted a ${ada(BigInt(invoice.price))} payment for a call: ${payment.txHash}`);
   // The payment is already sent: a failed read below leaves it unverified,
   // never reported as a failure before any rule ran, and never paid again.
+  // Confirmation and the seller's receipt are separate facts: a payment on
+  // chain counts whether or not the seller answers.
   try {
     await waitForTx(provider, payment.txHash);
-    const answer = await fetch(sellerUrl, { headers: { "x-payment-tx": payment.txHash } });
-    log(`payment ${payment.txHash} confirmed; seller receipt ${answer.status === 200 ? "served" : `refused (${answer.status})`}`);
   } catch (err) {
     console.error(err);
-    log(`payment ${payment.txHash} submitted; its confirmation or seller receipt could not be checked`);
+    return log(`payment ${payment.txHash} submitted; its confirmation could not be checked`);
   }
+  let receipt: string;
+  try {
+    const answer = await fetch(sellerUrl, { headers: { "x-payment-tx": payment.txHash } });
+    receipt = answer.status === 200 ? "served" : `refused (${answer.status})`;
+  } catch (err) {
+    console.error(err);
+    receipt = "unavailable";
+  }
+  log(`payment ${payment.txHash} confirmed; seller receipt ${receipt}`);
 }
 
 async function askForCosign(agent: AgentClient): Promise<void> {

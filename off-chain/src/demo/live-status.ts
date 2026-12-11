@@ -166,7 +166,7 @@ export function liveStatus(lines: string[], now: number): LiveStatus {
       s.state = "paying";
       s.doing = `Paying the seller ${paying} ADA for a call`;
       reach(2, at, x[2]);
-    } else if ((x = new RegExp(`^payment (${HASH}) confirmed; seller receipt (served|refused \\((\\d+)\\))$`).exec(text))) {
+    } else if ((x = new RegExp(`^payment (${HASH}) confirmed; seller receipt (served|unavailable|refused \\((\\d+)\\))$`).exec(text))) {
       const amount = paying || 1;
       s.payments.push({ at, hash: x[1]!, amount });
       reach(4, at, x[1]);
@@ -176,12 +176,14 @@ export function liveStatus(lines: string[], now: number): LiveStatus {
       event({
         at,
         kind: "pay",
-        text: `Paid the seller ${amount} ADA for a call. ${x[2] === "served" ? "The seller sent the data." : `The seller did not serve the data (HTTP ${x[3]}).`}`,
+        text: `Paid the seller ${amount} ADA for a call. ${
+          x[2] === "served" ? "The seller sent the data." : x[2] === "unavailable" ? "The seller's answer could not be read." : `The seller did not serve the data (HTTP ${x[3]}).`
+        }`,
         hash: x[1],
         amount,
       });
       paying = 0;
-    } else if ((x = new RegExp(`^payment (${HASH}) submitted; its confirmation or seller receipt could not be checked$`).exec(text))) {
+    } else if ((x = new RegExp(`^payment (${HASH}) submitted; its confirmation (?:or seller receipt )?could not be checked$`).exec(text))) {
       s.payment = null;
       s.state = "between";
       s.doing = "Resting until its next round";

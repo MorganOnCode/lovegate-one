@@ -2,14 +2,13 @@ import { describe, expect, it } from "vitest";
 
 import { liveStatus } from "./live-status.js";
 
-// The approved console plan (HACK-34, builder spec items 2 to 4) maps the live
-// agent's log lines to what the page shows: "submitted a … payment" is Paying
-// at Sent, "payment … confirmed" is On chain, a refill line is Refilling, an
-// owner request is Waiting for you, "fleet frozen" is Frozen, and "refused:
-// over the budget" is Limit held; "building" and "signed" lines make Built and
-// Signed real. Lines below are from the preprod demo's own log, except the
-// building, signed and refilling lines, which live-agent.ts writes from this
-// change on, in its own format.
+// The approved console design maps the live agent's log lines to what the
+// page shows: "submitted a … payment" is Paying at Sent, "payment …
+// confirmed" is On chain, a refill line is Refilling, an owner request is
+// Waiting for you, "fleet frozen" is Frozen, and a refill the budget stops is
+// Limit held; "building" and "signed" lines make Built and Signed real. Lines
+// below are from the preprod demo's own log, or in the format live-agent.ts
+// writes them.
 
 const T = (iso: string) => Date.parse(iso);
 const PAY = "ced65af999ede460eb4d380d49b166d9cb4a064cbffcad23898f69e0ca2b9332";
@@ -52,6 +51,24 @@ describe("the live agent's status, read from its log", () => {
     expect(done.nextRoundAt).toBe(T("2026-12-11T10:15:37Z"));
   });
 
+  // The meter counts payments that landed, not seller answers: a payment on
+  // chain whose receipt could not be read still moves its money.
+  it("counts a confirmed payment whose seller receipt could not be read", () => {
+    const lines = [
+      ...start,
+      "2026-12-11T10:14:00Z building a 1.00 ADA payment for a call",
+      `2026-12-11T10:14:04Z submitted a 1.00 ADA payment for a call: ${PAY}`,
+      `2026-12-11T10:15:07Z payment ${PAY} confirmed; seller receipt unavailable`,
+    ];
+    const s = liveStatus(lines, T("2026-12-11T10:15:10Z"));
+    expect(s.payments).toEqual([{ at: T("2026-12-11T10:15:07Z"), hash: PAY, amount: 1 }]);
+    expect(s.events.at(-1)).toMatchObject({ kind: "pay", amount: 1, text: "Paid the seller 1 ADA for a call. The seller's answer could not be read." });
+
+    const unseen = liveStatus([...lines.slice(0, 3), `2026-12-11T10:19:04Z payment ${PAY} submitted; its confirmation could not be checked`], T("2026-12-11T10:19:05Z"));
+    expect(unseen.payments).toEqual([]);
+    expect(unseen.events.at(-1)).toMatchObject({ kind: "info", hash: PAY });
+  });
+
   it("dates a stage the log skipped with the stage after it, so the track still passes through it", () => {
     // Logs written before the signed line existed go from building to submitted.
     const s = liveStatus(
@@ -71,7 +88,7 @@ describe("the live agent's status, read from its log", () => {
     });
   });
 
-  // HACK-37 review (animate-confirmed-movements): a refill on its way is
+  // A refill on its way is
   // progress; money moves only when it lands, and a timeout is unknown.
   it("moves a refill's money only when it lands, with its amount and fee", () => {
     const lines = [...start, "2026-12-11T10:14:00Z building a 1.00 ADA payment for a call", `2026-12-11T10:14:03Z refilling the float with 6.60 ADA from the vault, fee 1.14 ADA: ${REFILL}`];
@@ -88,8 +105,8 @@ describe("the live agent's status, read from its log", () => {
     expect(lost.events.at(-1)?.amount).toBeUndefined();
   });
 
-  // HACK-37 review (retain-loop-identity): the start line leaves the log's
-  // tail; every round line names the vault and the pace.
+  // Once the start line leaves the log's tail, every round line still names
+  // the vault and the pace.
   it("knows the vault and the pace from a round line alone", () => {
     const s = liveStatus(["2026-12-11T12:00:00Z round 140: budget left 22.00 ADA, float 5.10 ADA, in the vault 310.00 ADA; agent-3, a round every 30 s"], T("2026-12-11T12:00:05Z"));
     expect([s.vault, s.roundSeconds, s.nextRoundAt]).toEqual(["agent-3", 30, T("2026-12-11T12:00:30Z")]);
@@ -128,8 +145,8 @@ describe("the live agent's status, read from its log", () => {
     expect(frozen.figures?.frozen).toBe(true);
     expect(frozen.events.at(-1)).toMatchObject({ kind: "stop", at: T("2026-12-11T09:06:02Z") });
 
-    // The agent's own check stops the refill before anything is sent
-    // (HACK-37 review, describe-actual-refusal): held, and said so.
+    // The agent's own check stops the refill before anything is sent:
+    // held, and said so.
     const held = liveStatus(
       [...start, "2026-12-11T10:14:00Z building a 1.00 ADA payment for a call", "2026-12-11T10:14:09Z not sent: a refill with its fee would exceed the budget left this period"],
       T("2026-12-11T10:14:10Z"),

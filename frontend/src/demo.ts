@@ -98,6 +98,8 @@ type Job = {
   error?: string;
 };
 type OwnerPlace = "s1" | "s3" | "stop" | "limits";
+/** What a press did, kept at its control: every transaction it sent, named. */
+type Receipt = { ok: boolean; text: string; hashes?: { label: string; hash: string }[]; at: number };
 
 const S = {
   d: null as DeploymentRecord | null,
@@ -127,7 +129,9 @@ const S = {
   /** The one vault the signer's "Add 50 test ADA" funds. */
   depositVault: null as string | null,
   /** The last finished action at each control, kept until the next press there. */
-  receipts: {} as Partial<Record<OwnerPlace, { ok: boolean; text: string; hash?: string; at: number }>>,
+  receipts: {} as Partial<Record<OwnerPlace, Receipt>>,
+  /** The request a decline is under way for: its controls stay off until it answers. */
+  declining: null as string | null,
   /** Requests declined from this page, for the activity list: a decline leaves no record on chain. */
   declined: [] as { vault: string; at: number }[],
 };
@@ -299,6 +303,7 @@ function skeleton(): void {
 /** Owner actions go to the server's signer only, and only while it acts on this page's deployment. */
 function ownerOff(): string {
   if (S.unresolved) return `Owner actions are off until the outcome of ${S.unresolved} is known.`;
+  if (S.declining) return "Declining the waiting request…";
   if (!S.signer) return S.signerWhy || "Reaching the owner signer…";
   return "";
 }
@@ -327,12 +332,14 @@ const randomId = () => [...crypto.getRandomValues(new Uint8Array(8))].map((b) =>
 // is not known yet.
 type Pressed = { requestId: string; kind: string; place: OwnerPlace };
 const PRESSED = "devex-demo-owner-press";
-function remember(p: Pressed | null): void {
+/** False when this browser cannot keep the press: it is then not sent. */
+function remember(p: Pressed | null): boolean {
   try {
     if (p) localStorage.setItem(PRESSED, JSON.stringify(p));
     else localStorage.removeItem(PRESSED);
+    return true;
   } catch {
-    // Storage off: the press is followed in this page only.
+    return false;
   }
 }
 function remembered(): Pressed | null {
@@ -360,11 +367,17 @@ const DONE_TEXT: Record<string, string> = {
  */
 async function runOwner(place: OwnerPlace, kind: string, path: string, body?: unknown): Promise<void> {
   if (S.job || ownerOff()) return;
+  const requestId = randomId();
+  if (!remember({ requestId, kind, place })) {
+    // Without it a reload could not find this press again, and an unknown
+    // outcome could be pressed a second time.
+    S.receipts[place] = { ok: false, text: "Not started: this browser cannot store a record of the press (site storage is off), so it is not sent", at: Date.now() };
+    draw();
+    return;
+  }
   S.job = { place, kind, state: "starting", log: [] };
   S.receipts[place] = undefined;
   draw();
-  const requestId = randomId();
-  remember({ requestId, kind, place });
   let res: Response;
   let job: Job;
   try {
@@ -406,14 +419,17 @@ async function followJob(job: Job & { place: OwnerPlace; kind: string }): Promis
       return lockUnknown(`"${job.action}"`, false, () => void followJob(job));
     }
   }
-  const hash = (done.log ?? []).map((l) => /([0-9a-f]{64})$/.exec(l)?.[1]).filter((x): x is string => Boolean(x)).at(-1);
+  const hashes = txHashes(done.log ?? []);
   const failure = (done.log ?? []).find((l) => l.startsWith("failed: "))?.slice(8) ?? "";
+  // The track steps through every stage the job reached before its receipt replaces it.
+  S.job = done;
+  await trackSettled(done);
   S.job = null;
   if (done.state === "done") {
     remember(null);
     S.unresolved = null;
-    S.receipts[job.place] = { ok: true, text: DONE_TEXT[job.kind] ?? "Done", hash, at: Date.now() };
-    ownerLanded(done, hash);
+    S.receipts[job.place] = { ok: true, text: DONE_TEXT[job.kind] ?? "Done", hashes, at: Date.now() };
+    ownerLanded(done, hashes);
   } else if (failure.startsWith("refused before signing")) {
     remember(null);
     S.unresolved = null;
@@ -421,7 +437,7 @@ async function followJob(job: Job & { place: OwnerPlace; kind: string }): Promis
   } else {
     // It may have sent a transaction: owner actions stay off until the
     // operator has checked the chain, never offering another signature first.
-    S.receipts[job.place] = { ok: false, text: `Stopped: ${failure || "no reason given"}.`, hash, at: Date.now() };
+    S.receipts[job.place] = { ok: false, text: `Stopped: ${failure || "no reason given"}.`, hashes, at: Date.now() };
     lockUnknown(`"${done.action}"`, true, () => void followJob(done), failure);
     return;
   }
@@ -478,9 +494,24 @@ function lockUnknown(what: string, missing: boolean, retry: () => void, failure 
   draw();
 }
 
+/**
+ * The transactions a job's receipt names, in order: each confirmed step by
+ * what it was (a freeze's proposal and change), else the last one sent.
+ */
+function txHashes(log: string[]): { label: string; hash: string }[] {
+  const steps = log.flatMap((l) => {
+    const m = /^(.*): ([0-9a-f]{64})$/.exec(l);
+    if (!m) return [];
+    return [{ label: /\(propose\)/.test(m[1]!) ? "Proposal" : /\(apply\)/.test(m[1]!) ? "Change" : "", hash: m[2]! }];
+  });
+  if (steps.length) return steps;
+  const sent = [...log].reverse().map((l) => /^stage: (?:signed|sent) ([0-9a-f]{64})$/.exec(l)?.[1]).find(Boolean);
+  return sent ? [{ label: "Sent, not confirmed", hash: sent }] : [];
+}
+
 /** A finished owner action's money, drawn moving once. */
-function ownerLanded(job: Job & { kind: string }, hash: string | undefined): void {
-  if (hash) S.seen.add(hash);
+function ownerLanded(job: Job & { kind: string }, hashes: { hash: string }[]): void {
+  for (const x of hashes) S.seen.add(x.hash);
   if (job.kind === "deposit") {
     coin("#n-owner", "#n-vault", "50");
     flash("#n-vault");
@@ -493,43 +524,62 @@ function ownerLanded(job: Job & { kind: string }, hash: string | undefined): voi
 
 const TX_STAGES = ["Built", "Signed", "Sent", "On chain"];
 
-/** A transaction's stages from the signer's receipt lines: the index under way, 4 once on chain. */
+/** How many of a transaction's stages the signer's receipt lines show done: 4 once on chain. */
 function txStage(lines: string[]): number {
   const last = [...lines].reverse().find((l) => l.startsWith("stage: "));
   return last?.startsWith("stage: sent") ? 3 : last?.startsWith("stage: signed") ? 2 : last?.startsWith("stage: built") ? 1 : 0;
 }
 
-/** The job's track: a freeze's proposal, wait and change, or one transaction's stages. */
-function jobStage(job: Job & { kind: string }): { labels: string[]; i: number; sub: string } {
+/** The job's track: a freeze's proposal, wait and change, or one transaction's stages; `target` stages are done. */
+function jobTrack(job: Job & { kind: string }): { labels: string[]; key: string; target: number; sub: string } {
   const log = job.log ?? [];
   if (job.kind === "freeze" || job.kind === "unfreeze") {
-    const proposed = log.findIndex((l) => /\(propose\)/.test(l));
+    const proposed = log.some((l) => /\(propose\)/.test(l));
     const applied = log.some((l) => /\(apply\)/.test(l));
     const w = log.findIndex((l) => l.startsWith("waiting until"));
     // After the wait, stage lines belong to the change itself.
     const changing = w >= 0 && log.slice(w + 1).some((l) => l.startsWith("stage: "));
-    const i = applied ? 3 : changing ? 2 : proposed >= 0 ? 1 : 0;
-    const tx = TX_STAGES[Math.min(3, txStage(changing ? log.slice(w + 1) : log))]!.toLowerCase();
+    const target = applied ? 3 : changing ? 2 : proposed ? 1 : 0;
+    // The last stage a receipt line shows reached, never the one after it.
+    const n = txStage(changing ? log.slice(w + 1) : log);
+    const tx = n === 0 ? "building" : TX_STAGES[n - 1]!.toLowerCase();
     const until = w >= 0 ? /waiting until (\S+) to apply/.exec(log[w]!)?.[1] : undefined;
-    const sub = i === 0 ? `Proposal: ${tx}` : i === 1 ? (until ? `Applies after ${hhmm(Date.parse(until))} UTC` : "Proposal on chain") : i === 2 ? `Change: ${tx}` : "";
-    return { labels: ["Proposed", "Waiting to apply", "Applied"], i: smooth(`job-${job.id ?? "new"}-${job.kind}`, i), sub };
+    const sub = target === 0 ? `Proposal: ${tx}` : target === 1 ? (until ? `Applies after ${hhmm(Date.parse(until))} UTC` : "Proposal on chain") : target === 2 ? `Change: ${tx}` : "";
+    return { labels: ["Proposed", "Waiting to apply", "Applied"], key: `job-${job.id ?? "new"}-${job.kind}`, target, sub };
   }
-  const i = job.state === "done" ? 4 : txStage(log);
-  return { labels: TX_STAGES, i: smooth(`job-${job.id ?? "new"}`, i), sub: "" };
+  return { labels: TX_STAGES, key: `job-${job.id ?? "new"}`, target: job.state === "done" ? 4 : txStage(log), sub: "" };
 }
 
-// A stage reached between two polls is still drawn, one step at a time.
-const shownStage = new Map<string, number>();
+/** Resolves once a finished job's track has stepped to the last stage it reached. */
+async function trackSettled(job: Job & { kind: string }): Promise<void> {
+  const t = jobTrack(job);
+  for (let i = 0; i < 12 && (shownStage.get(t.key)?.i ?? 0) < t.target; i++) {
+    draw();
+    await new Promise((r) => setTimeout(r, STEP_MS));
+  }
+  // The last stage stays on screen for one step before the receipt replaces it.
+  draw();
+  await new Promise((r) => setTimeout(r, STEP_MS * 2));
+}
+
+// Stages are drawn one at a time in order, from the first, so a stage
+// reached between two polls, or before the page first saw the transaction, is
+// still passed through.
+// A step is taken by time, not by redraw: several redraws close together
+// must not skip a stage.
+const STEP_MS = 450;
+const shownStage = new Map<string, { i: number; at: number }>();
 let stepTimer: ReturnType<typeof setTimeout> | undefined;
 function smooth(key: string, target: number): number {
-  const shown = shownStage.get(key);
-  const next = shown === undefined || target <= shown ? target : shown + 1;
-  shownStage.set(key, next);
+  const now = performance.now();
+  const shown = shownStage.get(key) ?? { i: 0, at: now };
+  const next = target <= shown.i ? target : now - shown.at >= STEP_MS ? shown.i + 1 : shown.i;
+  shownStage.set(key, next === shown.i ? shown : { i: next, at: now });
   if (next < target && !stepTimer) {
     stepTimer = setTimeout(() => {
       stepTimer = undefined;
       draw();
-    }, 450);
+    }, STEP_MS);
   }
   return next;
 }
@@ -826,13 +876,26 @@ function receiptEl(place: OwnerPlace): HTMLElement | "" {
     "p",
     { class: `receipt ${r.ok ? "ok" : "bad"}`, role: "status" },
     `${r.text} · ${hhmm(r.at)}`,
-    ...(r.hash ? [" ", h("a", { class: "mono", href: explorer(r.hash), target: "_blank", rel: "noreferrer" }, `${shortHash(r.hash)} ↗`)] : []),
+    ...(r.hashes ?? []).flatMap((x) => [" ", h("a", { class: "mono", href: explorer(x.hash), target: "_blank", rel: "noreferrer" }, `${x.label ? `${x.label} ` : ""}${shortHash(x.hash)} ↗`)]),
   );
 }
 
+/**
+ * Replaces an action area only when what it shows changed, so a button that
+ * has keyboard focus keeps it across the five-second redraws. A null key
+ * (a job's moving track, nothing to focus) redraws every time.
+ */
+function redraw(el: HTMLElement, key: string | null, build: () => (Node | string)[]): void {
+  if (key !== null && el.dataset.drawn === key) return;
+  if (key === null) delete el.dataset.drawn;
+  else el.dataset.drawn = key;
+  el.replaceChildren(...build());
+}
+
 function jobBox(text: string, j: Job & { kind: string }): HTMLElement {
-  const t = jobStage(j);
-  return h("div", { style: "width:100%" }, h("div", { class: "jobline" }, text), trackEl(t.labels, t.i, t.i < t.labels.length), ...(t.sub ? [h("div", { class: "mono muted", style: "margin-top:4px" }, t.sub)] : []));
+  const t = jobTrack(j);
+  const i = smooth(t.key, t.target);
+  return h("div", { style: "width:100%" }, h("div", { class: "jobline" }, text), trackEl(t.labels, i, i < t.labels.length), ...(t.sub ? [h("div", { class: "mono muted", style: "margin-top:4px" }, t.sub)] : []));
 }
 
 function draw(): void {
@@ -880,13 +943,16 @@ function draw(): void {
         ? "Answer the waiting request first: adding funds now would void it."
         : "";
   if (j?.place === "s1") {
-    $("#s1-act").replaceChildren(jobBox("Adding 50 test ADA…", j));
+    redraw($("#s1-act"), null, () => [jobBox("Adding 50 test ADA…", j)]);
   } else {
-    const b = h("button", { class: "btn", type: "button", id: "btn-fund" }, "Add 50 test ADA") as HTMLButtonElement;
-    b.disabled = Boolean(j || fundWhy);
-    if (fundWhy) b.title = fundWhy;
-    const why = p && !off ? h("p", { class: "muted", style: "font-size:var(--t-xs);width:100%" }, "Paused while a request waits: adding funds now would void it.") : "";
-    $("#s1-act").replaceChildren(b, why, receiptEl("s1"));
+    const fundOff = Boolean(j || fundWhy);
+    redraw($("#s1-act"), `fund:${fundOff}:${fundWhy}:${Boolean(p && !off)}:${S.receipts.s1?.at ?? ""}`, () => {
+      const b = h("button", { class: "btn", type: "button", id: "btn-fund" }, "Add 50 test ADA") as HTMLButtonElement;
+      b.disabled = fundOff;
+      if (fundWhy) b.title = fundWhy;
+      const why = p && !off ? h("p", { class: "muted", style: "font-size:var(--t-xs);width:100%" }, "Paused while a request waits: adding funds now would void it.") : "";
+      return [b, why, receiptEl("s1")];
+    });
   }
 
   // Step 2
@@ -940,15 +1006,18 @@ function draw(): void {
     );
   }
   if (j?.place === "s3") {
-    $("#s3-act").replaceChildren(jobBox("Signing on the server…", j));
+    redraw($("#s3-act"), null, () => [jobBox("Signing on the server…", j)]);
   } else if (p) {
-    const ok = h("button", { class: "btn primary", type: "button", id: "btn-approve", "data-id": p.file }, "Approve and sign") as HTMLButtonElement;
-    const no = h("button", { class: "btn quiet", type: "button", id: "btn-decline", "data-id": p.file }, "Decline") as HTMLButtonElement;
-    ok.disabled = no.disabled = Boolean(j || off);
-    if (off) ok.title = no.title = off;
-    $("#s3-act").replaceChildren(ok, no, receiptEl("s3"));
+    const reqOff = Boolean(j || off);
+    redraw($("#s3-act"), `req:${p.file}:${reqOff}:${off}:${S.receipts.s3?.at ?? ""}`, () => {
+      const ok = h("button", { class: "btn primary", type: "button", id: "btn-approve", "data-id": p.file }, "Approve and sign") as HTMLButtonElement;
+      const no = h("button", { class: "btn quiet", type: "button", id: "btn-decline", "data-id": p.file }, S.declining === p.file ? "Declining…" : "Decline") as HTMLButtonElement;
+      ok.disabled = no.disabled = reqOff;
+      if (off) ok.title = no.title = off;
+      return [ok, no, receiptEl("s3")];
+    });
   } else {
-    $("#s3-act").replaceChildren(receiptEl("s3"));
+    redraw($("#s3-act"), `none:${S.receipts.s3?.at ?? ""}`, () => [receiptEl("s3")]);
   }
   const cur = j?.place === "s1" ? 1 : p || j?.place === "s3" ? 3 : 2;
   ["#step1", "#step2", "#step3"].forEach((sel, i) => {
@@ -972,7 +1041,7 @@ function draw(): void {
     const shownAt = smooth(`pay-${pay.reached[0]}`, pay.stage);
     $("#now-track").replaceChildren(
       trackEl(TX_STAGES, shownAt, shownAt < 4),
-      ...(pay.hash ? [h("div", { class: "mono muted", style: "margin-top:4px" }, `${shortHash(pay.hash)} · ${shownAt >= 4 ? "on chain" : shownAt >= 2 ? "waiting for the chain" : "signed by the agent"}`)] : []),
+      ...(pay.hash ? [h("div", { class: "mono muted", style: "margin-top:4px" }, `${shortHash(pay.hash)} · ${shownAt >= 4 ? "on chain" : shownAt >= 2 ? "sent, waiting for the chain" : shownAt >= 1 ? "signed by the agent" : "being built"}`)] : []),
     );
   } else {
     $("#now-track").replaceChildren();
@@ -1065,6 +1134,9 @@ function labelText(label: string, name: string): string | null {
   if (new RegExp(`^vault ${n} closed by the owner$`).test(label)) return "you closed its vault and took the funds back";
   if (new RegExp(`^vault ${n} created$`).test(label)) return "you created its vault";
   if ((m = new RegExp(`^agent ${n} refill (\\S+) ADA$`).exec(label))) return `refilled its wallet with ${m[1]} ADA`;
+  if (new RegExp(`^agent ${n} refill \\(automatic\\)$`).test(label)) return "refilled its wallet from the vault";
+  if ((m = new RegExp(`^agent ${n} paid (.+) from the float$`).exec(label))) return `paid ${m[1]} from its wallet`;
+  if ((m = new RegExp(`^drip cranked (\\S+) ADA into ${n}$`).exec(label))) return `a drip moved ${m[1]} ADA into its vault`;
   if ((m = new RegExp(`^drip of (\\S+) ADA into ${n} until`).exec(label))) return `a ${m[1]} ADA drip began feeding its vault`;
   if (new RegExp(`^drip forwarder for ${n} registered`).test(label)) return "its drip forwarder was set up";
   if (new RegExp(`^fleet adds agent ${n} \\(apply\\)$`).test(label)) return "you added its key to the fleet";
@@ -1142,9 +1214,9 @@ function drawStop(waiting: boolean): void {
         : "If something looks wrong, stop every agent taking money from its vault. Money already in an agent's wallet stays spendable.";
   $("#dlg-waiting").hidden = !waiting;
   if (j?.place === "stop") {
-    $("#stop-job").replaceChildren(jobBox(j.kind === "freeze" ? "Freezing all agents…" : "Unfreezing all agents…", j));
+    redraw($("#stop-job"), null, () => [jobBox(j.kind === "freeze" ? "Freezing all agents…" : "Unfreezing all agents…", j)]);
   } else {
-    $("#stop-job").replaceChildren(receiptEl("stop"));
+    redraw($("#stop-job"), `${S.receipts.stop?.at ?? ""}`, () => [receiptEl("stop")]);
   }
   const fb = $<HTMLButtonElement>("#btn-freeze");
   fb.textContent = frozen ? "Unfreeze all agents" : "Freeze all agents";
@@ -1171,6 +1243,8 @@ function ownerEvents(d: DeploymentRecord): LiveEvent[] {
     let m: RegExpExecArray | null;
     if (/^owner co-signed refill /.test(t.label)) return [{ at, kind: "info", text: "You approved a refill. It moved into the agent's wallet, with its fee to the protocol.", hash: t.txHash }];
     if ((m = /^vault (\S+) deposit of (\d+) ADA$/.exec(t.label))) return [{ at, kind: "info", text: `You added ${m[2]} test ADA to ${m[1]}'s vault.`, hash: t.txHash }];
+    if ((m = /^fleet (frozen|unfrozen) \(propose\)$/.exec(t.label)))
+      return [{ at, kind: "info", text: `You proposed to ${m[1] === "frozen" ? "freeze" : "unfreeze"} all agents. It applies after the fleet's waiting time.`, hash: t.txHash }];
     if ((m = /^fleet (frozen|unfrozen) \(apply\)$/.exec(t.label)))
       return [{ at, kind: "stop", text: m[1] === "frozen" ? "You froze all agents. No agent can take money from its vault." : "You unfroze all agents. They go back to work on their next round.", hash: t.txHash }];
     if ((m = /^vault (\S+) limits changed$/.exec(t.label))) return [{ at, kind: "info", text: `You changed ${m[1]}'s limits.`, hash: t.txHash }];
@@ -1363,29 +1437,61 @@ function wire(): void {
   });
 }
 
-/** Decline: the server removes the request; nothing is signed or sent. */
+/**
+ * Decline: the server removes the request; nothing is signed or sent. Its
+ * controls stay off until the answer; a lost answer is settled by the queue,
+ * and said to be unknown when the queue cannot settle it.
+ */
 async function decline(id: string): Promise<void> {
   if (S.job || ownerOff()) return;
   const vault = S.pending.find((p) => p.file === id)?.request.vault ?? S.hero?.name ?? "the agent";
+  S.declining = id;
+  S.receipts.s3 = undefined;
+  draw();
+  let answered: { ok: boolean; status: number; error?: string } | null = null;
   try {
     const res = await fetch(`/api/owner/decline/${id}`, { method: "POST" });
     const body = (await res.json().catch(() => ({}))) as { error?: string };
-    if (res.ok) {
-      S.receipts.s3 = { ok: true, text: "Declined: nothing was signed or sent", at: Date.now() };
-      S.declined.push({ vault, at: Date.now() });
-    } else {
-      S.receipts.s3 = { ok: false, text: `Not declined: ${body.error ?? `status ${res.status}`}.`, at: Date.now() };
-    }
+    // A 5xx is the relay's or the signer's failure, not its answer: the
+    // decline may have happened, so it is settled by the queue below.
+    answered = res.status >= 500 ? null : { ok: res.ok, status: res.status, error: body.error };
   } catch {
-    S.receipts.s3 = { ok: false, text: "Not declined: the server did not answer. The request may still be waiting.", at: Date.now() };
+    answered = null;
   }
+  // The queue as it now stands, read before the controls come back.
+  S.declining = null;
   await readLive();
+  const still = S.pendingError ? null : S.pending.some((p) => p.file === id);
+  if (answered?.ok) {
+    S.receipts.s3 = { ok: true, text: "Declined: nothing was signed or sent", at: Date.now() };
+    S.declined.push({ vault, at: Date.now() });
+  } else if (answered) {
+    S.receipts.s3 = { ok: false, text: `Not declined: ${answered.error ?? `status ${answered.status}`}.`, at: Date.now() };
+  } else if (still === true) {
+    S.receipts.s3 = { ok: false, text: "Not declined: the server did not answer, and the request is still waiting.", at: Date.now() };
+  } else {
+    S.receipts.s3 = {
+      ok: false,
+      text: `Unknown: the server did not answer, and the request ${still === false ? "no longer waits" : "could not be read again"}; it may have been declined`,
+      at: Date.now(),
+    };
+  }
+  draw();
 }
 
 async function start(): Promise<void> {
+  // A press this browser sent before a reload is followed again, never resent:
+  // owner actions stay off from the first draw until its record is found.
+  const pressed = remembered();
+  if (pressed) S.unresolved = `the "${pressed.kind}" press from before this page loaded`;
   skeleton();
   wire();
   drawWalletCheck();
+  if (pressed) {
+    $("#notice").textContent = `Finding what happened to ${S.unresolved}; owner actions are off until then.`;
+    $("#notice").hidden = false;
+  }
+  if (pressed) void recoverRequest(pressed);
   await readDeployment();
   // The cheap feeds and the clock start at once; the paced chain reads follow
   // and never hold them up.
@@ -1399,9 +1505,6 @@ async function start(): Promise<void> {
     if (!S.job) refreshChain();
   }, 90_000);
   setInterval(() => scheduleHistory(0), 5 * 60_000);
-  // A press this browser sent before a reload is followed again, never resent.
-  const pressed = remembered();
-  if (pressed) void recoverRequest(pressed);
 }
 
 start().catch((err) => {

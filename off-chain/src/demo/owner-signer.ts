@@ -214,9 +214,15 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
       }
       const cmd = ownerCommand(req.method ?? "", path, body, opts.vaults, opts.depositVault, opts.waiting);
       if ("error" in cmd) return json(cmd.status, { error: cmd.error });
+      // A press delivered again (a retried POST, a replayed request) gets the
+      // job it already started, never a second signature.
+      const requestId = String(req.headers["x-owner-request"] ?? "");
+      const earlier = requestId ? [...jobs.values()].find((j) => j.request === requestId) : undefined;
+      if (earlier) {
+        return earlier.action === cmd.action ? json(200, earlier) : json(409, { error: "this request id already started another action", job: earlier.id });
+      }
       if (running) return json(409, { error: `busy: ${running.action}`, job: running.id });
 
-      const requestId = String(req.headers["x-owner-request"] ?? "");
       const job: Job = {
         id: randomBytes(8).toString("hex"),
         ...(/^[0-9a-f]{16}$/.test(requestId) ? { request: requestId } : {}),
