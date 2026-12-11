@@ -141,8 +141,18 @@ export function liveStatus(lines: string[], now: number): LiveStatus {
     let x: RegExpExecArray | null;
 
     if ((x = new RegExp(`^live agent for (\\S+) on \\S+: a round every ${NUM} s`).exec(text))) {
-      // Figures read for another vault's loop are not this loop's.
-      if (s.vault !== x[1]) s.figures = null;
+      // Figures, payments and events read for another vault's loop are not
+      // this loop's: one log holds every loop the server ran.
+      if (s.vault !== x[1]) {
+        s.figures = null;
+        s.last = null;
+        s.earlier = null;
+        s.payments = [];
+        s.events = [];
+        paying = 0;
+        refill = null;
+        payBuiltAt = null;
+      }
       s.vault = x[1]!;
       s.roundSeconds = Number(x[2]);
       s.state = "between";
