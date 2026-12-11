@@ -316,18 +316,22 @@ CIP-30 browser wallet.
 A hosted demo can instead sign the owner's four console actions (co-sign,
 freeze, unfreeze, change an ADA vault's limits) on the server with a test
 owner key. Anyone who can open that page acts as the owner, so it runs on
-public preprod only and on a private network address only:
+preprod through Koios's public API only, and on a private network address only:
 
 - `just -f off-chain/Justfile owner-signer` starts the signer on 127.0.0.1
   (`OWNER_SIGNER_PORT`, default 4403; `OWNER_SIGNER_ORIGINS` names the page's
   origin). It holds no key: each action runs the CLI's `cosign`, `freeze`,
   `unfreeze` or `vault-limits`, which reads `off-chain/.env.local`. It refuses
-  to start on a devnet or another network, and returns only a receipt (steps
-  and transaction hashes), never the command's output.
+  to start on a devnet, through another provider or on another network, and
+  returns only a receipt (steps and transaction hashes), never the command's
+  output. A command that stops after it may have submitted says so: check the
+  chain before acting again.
 - The console relays `/api/owner` to it when started with
-  `OWNER_SIGNER_PORT` set, and only when its `--host` is loopback or
-  `OWNER_CONSOLE_HOST` (for example a Tailscale address). The page uses the
-  signer only when it acts on the deployment the page shows.
+  `OWNER_SIGNER_PORT` set, only under the dev server (never `vite preview`),
+  and only when its `--host` is loopback or `OWNER_CONSOLE_HOST`, which must
+  be this machine's own Tailscale address. The page sends owner actions only
+  to the signer, and turns them off while the signer is unreachable or acts
+  on another deployment than the page shows.
 - Keep the files holding keys outside the console's tree: run the signer, the
   CLI and the agent from a separate copy and point the console at it with
   `CONSOLE_DATA_ROOT`, which it reads the deployment record, the co-sign
