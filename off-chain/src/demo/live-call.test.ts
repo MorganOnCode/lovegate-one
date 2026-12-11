@@ -267,6 +267,40 @@ describe("whether a held refill is seen", () => {
       expect(answers).toEqual([null, true]);
     });
 
+    it("starts over when a rollback after it checked where it stopped put a spender before that block", async () => {
+      // Review finding validate-refill-frontier-identity (at 87906b1): the
+      // second check confirms the block it stopped at, then the chain rolls
+      // back to the block after the refill's; on the new chain an owner's
+      // limits change sits two blocks after the refill, before where the
+      // check starts, and the deposits from there on come again at the same
+      // heights, so the history the check reads twice agrees.
+      const deposits = Array.from({ length: 12 }, (_, i) => `a${(i + 1).toString(16).padStart(63, "0")}`);
+      const funding = "7ebfe491358b8f55175de60b78dd6b7972722623fac658b4ace3dde850610a8b";
+      const spender = "5f0f0c3b5e6a7d8e9f00112233445566778899aabbccddeeff0011223344556f";
+      const deposited = deposits.map((d, i) => row(d, 4_118_231 + i));
+      const sent = Object.fromEntries(deposits.map((d, i) => [d, { hash: d, inputs: [input(owner, funding, i + 2)], outputs: [out(vault.address, 0)] }]));
+      const c = chain(found, { ...floatListsIt, [vault.address]: deposits }, { [vault.address]: [row(H, 4_118_230), ...deposited] }, { [H]: refill, ...sent });
+      expect(await seen(c)).toBe(null);
+      let from = 0;
+      c.before = (url) => {
+        const at = /&from=(\d+)$/.exec(url)?.[1];
+        if (!at || Number(at) === 4_118_230) return;
+        from = Number(at);
+        c.before = () => {};
+        Object.assign(c.world, {
+          listed: { ...floatListsIt, [vault.address]: [spender, ...deposits] },
+          history: { [vault.address]: [row(H, 4_118_230), ...deposited.slice(0, 2), row(spender, 4_118_232, 1), ...deposited.slice(2)] },
+          moves: { [H]: refill, [spender]: { ...limitsChange, hash: spender }, ...sent },
+          blocks: Object.fromEntries(Array.from({ length: 12 }, (_, i) => 4_118_232 + i).map((h) => [h, h.toString(16).padStart(64, "c")])),
+        });
+      };
+      const answers: (boolean | null)[] = [];
+      while (answers.at(-1) !== true && answers.length < 10) answers.push(await seen(c));
+      // The rollback came during the second check, from past the spender's block.
+      expect(from).toBeGreaterThan(4_118_232);
+      expect(answers.at(-1)).toBe(true);
+    });
+
     it("keeps its progress when the read of where it stopped fails", async () => {
       // Review finding retain-frontier-on-transient-read: 30 deposits came
       // between the refill and the limits change that spent its output, and

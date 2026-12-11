@@ -43,7 +43,8 @@ export async function waitForTx(provider: ChainProvider, txHash: string, address
  * the frontier block's identity (on a search's first check, the
  * transaction's own block and outputs instead), history pages, later
  * transactions, and, when the frontier moves, the new frontier block's
- * identity and the same history pages again. The next check goes on from there.
+ * identity, the same history pages again and the old frontier's identity
+ * again. The next check goes on from there.
  */
 const MAX_READS = 10;
 /** The largest page of an address's transactions: Blockfrost's, and Koios's per response. */
@@ -212,6 +213,9 @@ export async function addressReflects(provider: ChainProvider, address: string, 
   try {
     let reads = 0;
     let kept = searches.get(key);
+    // Where this check starts: a transaction of the frontier block, whose
+    // block must still be that one when new progress is kept.
+    let anchor: { txHash: string; hash: string };
     if (kept) {
       reads++;
       const now = await blockOf(provider, kept.done.values().next().value!);
@@ -219,12 +223,14 @@ export async function addressReflects(provider: ChainProvider, address: string, 
         searches.delete(key);
         return false;
       }
+      anchor = { txHash: kept.done.values().next().value!, hash: kept.frontier.hash };
     } else {
       const own = await blockOf(provider, txHash);
       if (own === "absent") return false;
       const outputs = (await txMoves(provider, txHash)).outputs;
       reads += 2;
       kept = { followed: new Set(outputs.filter((o) => o.address === address).map((o) => o.ref)), unplaced: [], frontier: own, done: new Set([txHash]) };
+      anchor = { txHash, hash: own.hash };
     }
     searches.delete(key);
     searches.set(key, kept);
@@ -241,13 +247,16 @@ export async function addressReflects(provider: ChainProvider, address: string, 
     // Progress is worked on a copy and kept only once the history it read is
     // shown to be the chain's: after the new frontier block's hash is read,
     // the same pages are read again and must name the same transactions up
-    // to that block. A rollback in between changes them, and the search
-    // stays where it was verified. Reads are kept back for that.
+    // to that block, and then the block this check started from must still
+    // be the anchor's. A rollback in between changes the pages; one that
+    // reached back before the start, where a replacement spender may now
+    // sit, replaced the anchor's block, and the search starts over. Reads
+    // are kept back for that.
     const from = s.frontier.height;
     const pages: { txHash: string; height: number }[][] = [];
     let moved: string | undefined;
     let found = false;
-    const room = () => MAX_READS - reads - (pages.length + 1);
+    const room = () => MAX_READS - reads - (pages.length + 2);
     scan: for (let page = 1; room() > 1; page++) {
       const { rows, full } = await historyPage(provider, address, from, page);
       reads++;
@@ -295,6 +304,11 @@ export async function addressReflects(provider: ChainProvider, address: string, 
     const again: { txHash: string; height: number }[][] = [];
     for (let page = 1; page <= pages.length; page++) again.push((await historyPage(provider, address, from, page)).rows);
     if (upTo(again) !== upTo(pages)) return false;
+    const start = await blockOf(provider, anchor.txHash);
+    if (start === "absent" || start.hash !== anchor.hash) {
+      searches.delete(key);
+      return false;
+    }
     s.frontier = block;
     searches.set(key, s);
     return false;
