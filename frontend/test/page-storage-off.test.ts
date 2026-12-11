@@ -241,3 +241,31 @@ describe("the hosted console's page while a redeploy is read but not yet drawn",
     expect(requests.filter((r) => r.method !== "GET")).toEqual([]);
   }, 60_000);
 });
+
+describe("the hosted console's page when the operator's check finds the signer replaced by one of another fleet", () => {
+  it("keeps the line read-only, with Check again, until a later reading finds the signer back on the fleet shown", async () => {
+    held = JOB;
+    signerFleet = fleetIdentity(d);
+    heldFleet = fleetIdentity(d);
+    served = deployment;
+    stall = null;
+    await load();
+    const ack = "I checked the chain: turn owner actions back on";
+    expect(button(ack)).toBeDefined();
+    // The signer is replaced by one acting on another fleet; the page's last
+    // reading of it still names the fleet on screen.
+    signerFleet = "preprod:4d1e2c3b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f00f#0";
+    await press(button(ack)!);
+    await vi.waitFor(() => expect(text(app)).toContain("the signer now acts on another fleet than this page shows"));
+    expect(button(ack)).toBeUndefined();
+    expect(button("Check again")).toBeDefined();
+    expect(requests.filter((r) => r.method !== "GET")).toEqual([{ method: "POST", url: `/api/owner/acknowledge/${JOB}` }]);
+    // A later reading finds the signer acting on the fleet shown again.
+    signerFleet = fleetIdentity(d);
+    const reads = () => requests.filter((r) => r.url === "/api/owner/info").length;
+    const before = reads();
+    tick();
+    await vi.waitFor(() => expect(reads()).toBeGreaterThan(before));
+    await vi.waitFor(() => expect(button(ack)).toBeDefined());
+  }, 60_000);
+});

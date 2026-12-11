@@ -78,6 +78,15 @@ export function ownerActions(deps: {
   /** The recovery line as last shown, so it can be drawn again when the page's eligibility to acknowledge changes. */
   let line: { text: string; retry: () => void; ack: boolean; offered: boolean } | undefined;
   let running = false;
+  /** Readings of the signer the page started (signerReading). */
+  let reads = 0;
+  /**
+   * Set, to the readings started by then, when an acknowledgment's own read
+   * found the signer acting on another fleet than the page's last reading of
+   * it: that reading is stale, so no acknowledgment is offered or sent until
+   * a reading started after it lands.
+   */
+  let staleSince: number | null = null;
 
   /** Every saved request of this browser's tabs, or "unreadable" when the storage cannot be read. */
   function outstanding(): Press[] | "unreadable" {
@@ -136,7 +145,7 @@ export function ownerActions(deps: {
    * it; otherwise null, and the recovery line stays read-only.
    */
   function ackFleet(): string | null {
-    const fleet = deps.ackFleet();
+    const fleet = staleSince === null ? deps.ackFleet() : null;
     return fleet !== null && (lockedFleet === undefined || lockedFleet === fleet) ? fleet : null;
   }
 
@@ -150,6 +159,14 @@ export function ownerActions(deps: {
     const offered = ack && ackFleet() !== null;
     line = { text, retry, ack, offered };
     ui.recovery(text, retry, offered);
+  }
+
+  /**
+   * Draw the recovery line again when the page's eligibility to give the
+   * acknowledgment changed; never while a check of the job is running.
+   */
+  function redraw(): void {
+    if (line && !running && inFlight === 0 && line.offered !== (line.ack && ackFleet() !== null)) show(line.text, line.retry, line.ack);
   }
 
   /** Poll a started job until it ends; an unreadable status leaves it to be checked again, never resent. */
@@ -391,7 +408,10 @@ export function ownerActions(deps: {
           const info: { fleet?: unknown; unresolved?: unknown; unresolvedFleet?: unknown } = read.ok ? await read.json() : {};
           // A signer now acting on another fleet than the acknowledgment names
           // says nothing about this fleet's job or press.
-          if (read.ok && info.fleet !== fleet) throw new Error("the signer now acts on another fleet than this page shows");
+          if (read.ok && info.fleet !== fleet) {
+            staleSince = reads;
+            throw new Error("the signer now acts on another fleet than this page shows");
+          }
           if (info.unresolved !== null && (typeof info.unresolved !== "string" || !JOB_ID.test(info.unresolved) || info.unresolved === job)) {
             throw new Error(refusal || (read.ok ? "the signer's hold could not be read" : `status ${read.status}`));
           }
@@ -410,16 +430,25 @@ export function ownerActions(deps: {
       return false;
     },
 
-    /**
-     * Draw the recovery line again when the page's eligibility to give the
-     * acknowledgment changed, as when a refresh drew another fleet's
-     * readings; never while a check of the job is running.
-     */
-    redraw(): void {
-      if (line && !running && inFlight === 0 && line.offered !== (line.ack && ackFleet() !== null)) show(line.text, line.retry, line.ack);
-    },
+    /** Draw the recovery line again, as when a refresh drew another fleet's readings. */
+    redraw,
 
     held: hold,
+
+    /**
+     * The page starts a reading of the signer; call the answer once that
+     * reading is what `ackFleet` answers from. A reading started after an
+     * acknowledgment found the signer on another fleet ends that staleness,
+     * and the recovery line is drawn again from it.
+     */
+    signerReading(): () => void {
+      const n = ++reads;
+      return () => {
+        if (staleSince === null || n <= staleSince) return;
+        staleSince = null;
+        redraw();
+      };
+    },
 
     /**
      * On load: a request an earlier load sent and never learned the outcome

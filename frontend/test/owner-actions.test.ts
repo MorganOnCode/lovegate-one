@@ -464,10 +464,31 @@ describe("the operator's word that the chain was checked", () => {
     // The signer was replaced by one acting on a new fleet since this page last read it.
     const NEW = "preprod:4d1e2c3b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f00f#0";
     const { p, storage } = await failedFreeze(() => json(404, { error: "no action of unknown outcome has that job id" }), { fleet: NEW, unresolved: null });
+    // A reading of the signer the page started before this acknowledgment.
+    const older = p.owner.signerReading();
     expect(await p.owner.acknowledge()).toBe(false);
     expect(p.owner.ready()).toBe(false);
     expect(p.recoveries.at(-1)!.text).toContain("the signer now acts on another fleet");
     expect(storage.kept.size).toBe(1);
+    // The page's last reading of the signer still names this fleet, but the
+    // line is read-only: Check again stays and reads, sending nothing, and a
+    // second acknowledgment sends no POST.
+    expect(p.recoveries.at(-1)).toMatchObject({ ack: false });
+    const sent = posts(p.calls).length;
+    const reads = p.calls.length;
+    const lines = p.recoveries.length;
+    p.recoveries.at(-1)!.retry();
+    await vi.waitFor(() => expect(p.recoveries.length).toBeGreaterThan(lines));
+    expect(p.calls.length).toBeGreaterThan(reads);
+    expect(p.recoveries.at(-1)).toMatchObject({ ack: false });
+    expect(await p.owner.acknowledge()).toBe(false);
+    expect(posts(p.calls).length).toBe(sent);
+    older();
+    p.owner.redraw();
+    expect(p.recoveries.at(-1)).toMatchObject({ ack: false });
+    // Only a reading started after it, here naming this fleet again, offers it.
+    p.owner.signerReading()();
+    expect(p.recoveries.at(-1)).toMatchObject({ ack: true });
   });
 
   it("keeps owner actions off when the signer's success names no release of this job", async () => {
