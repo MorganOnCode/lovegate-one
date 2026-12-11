@@ -187,6 +187,41 @@ function ownerControl<T extends HTMLElement>(control: T): T {
   return control;
 }
 
+/**
+ * The recovery line for an action of unknown outcome, kept apart from the
+ * status line: a refresh error or a drip message there must not remove the
+ * only controls that can end the lock.
+ */
+const recovery = h("p", { class: "status recovery", role: "alert" });
+
+/**
+ * Show what is known of the unresolved action, a read-only check, and, when
+ * the signer keeps no record (`missing`), the operator's confirmation that
+ * the chain was checked; only that confirmation ends the lock without a status.
+ */
+function showRecovery(text: string, retry: () => void, missing: boolean): void {
+  const again = h("button", { type: "button" }, "Check again");
+  again.addEventListener("click", retry);
+  const parts: (Node | string)[] = [`${text} `, again];
+  if (missing) {
+    const checked = h("button", { type: "button" }, "I checked the chain: turn owner actions back on");
+    checked.addEventListener("click", () => {
+      clearRecovery();
+      say("Owner actions are back on.");
+      void render().catch((err) => say(`Refresh failed: ${(err as Error).message}`));
+    });
+    parts.push(" ", checked);
+  }
+  recovery.replaceChildren(...parts);
+  // The status line may still say the action is being signed; it is not known to be.
+  say("");
+}
+
+function clearRecovery(): void {
+  unresolved = null;
+  recovery.replaceChildren();
+}
+
 /** Record an owner action of unknown outcome and disable the owner controls already drawn. */
 function markUnresolved(what: string): void {
   unresolved = what;
@@ -202,19 +237,31 @@ async function followJob(job: OwnerJob): Promise<void> {
     while (job.state === "running") {
       say(`Server signing: ${job.action}… ${job.log?.at(-1) ?? ""}`);
       await new Promise((r) => setTimeout(r, 3000));
+      const known = job;
       try {
         const res = await fetch(`/api/owner/jobs/${job.id}`);
+        if (res.status === 404) {
+          markUnresolved(`"${job.action}" (job ${job.id})`);
+          showRecovery(
+            `The server keeps no record of "${job.action}" (job ${job.id}); it may have restarted, so whether it ran is unknown. Check the fleet, the queue and the vault on chain before pressing again.`,
+            () => void followJob(known),
+            true,
+          );
+          return;
+        }
         if (!res.ok) throw new Error(`status ${res.status}`);
         job = await res.json();
       } catch (err) {
         markUnresolved(`"${job.action}" (job ${job.id})`);
-        const again = h("button", { type: "button" }, "Check its status again");
-        again.addEventListener("click", () => void followJob(job));
-        status.replaceChildren(`The status of "${job.action}" (job ${job.id}) could not be read (${(err as Error).message}); it may still finish. Do not start it again. `, again);
+        showRecovery(
+          `The status of "${job.action}" (job ${job.id}) could not be read (${(err as Error).message}); it may still finish. Do not start it again.`,
+          () => void followJob(known),
+          false,
+        );
         return;
       }
     }
-    unresolved = null;
+    clearRecovery();
     const lines = (job.log ?? []).slice(-3).join("; ");
     say(job.state === "done" ? `Done: ${job.action}. ${lines}` : `Stopped: ${job.action}. ${lines}`);
   } finally {
@@ -232,30 +279,21 @@ async function followJob(job: OwnerJob): Promise<void> {
  */
 async function recoverRequest(requestId: string, action: string): Promise<void> {
   markUnresolved(`the "${action}" press`);
-  const again = h("button", { type: "button" }, "Check again");
-  again.addEventListener("click", () => void recoverRequest(requestId, action));
+  const retry = () => void recoverRequest(requestId, action);
   try {
     const res = await fetch(`/api/owner/requests/${requestId}`);
     if (res.status === 404) {
-      // Only the operator, having read the chain, can say the press did not land.
-      const checked = h("button", { type: "button" }, "I checked the chain: turn owner actions back on");
-      checked.addEventListener("click", () => {
-        unresolved = null;
-        say("Owner actions are back on.");
-        void render().catch((err) => say(`Refresh failed: ${(err as Error).message}`));
-      });
-      status.replaceChildren(
-        `The server keeps no record of the "${action}" press (it may have restarted), so whether it ran is unknown. Check the fleet, the queue and the vault on chain before pressing again. `,
-        again,
-        " ",
-        checked,
+      showRecovery(
+        `The server keeps no record of the "${action}" press (it may have restarted), so whether it ran is unknown. Check the fleet, the queue and the vault on chain before pressing again.`,
+        retry,
+        true,
       );
       return;
     }
     if (!res.ok) throw new Error(`status ${res.status}`);
     return await followJob(await res.json());
   } catch (err) {
-    status.replaceChildren(`No answer from the server (${(err as Error).message}); the action may have started. Do not press it again. `, again);
+    showRecovery(`No answer from the server (${(err as Error).message}); the action may have started. Do not press it again.`, retry, false);
   }
 }
 
@@ -722,6 +760,7 @@ async function render(): Promise<void> {
       h("p", { class: "muted" }, `${network} via ${providerName}; chain time ${when(now)}`),
       walletBar(),
       status,
+      recovery,
     ),
     h("div", { class: "grid top" }, fleet, fees, pending),
     live,
