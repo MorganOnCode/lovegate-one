@@ -16,7 +16,7 @@ import { describe, expect, it } from "vitest";
 
 import { AgentClient, cosignAndSubmit, type PendingCosign } from "../src/agent.js";
 import { hasBundledBlueprint } from "../src/blueprint.js";
-import { ADA as LIVE_ADA, FLOAT_FEE_RESERVE, roundStep } from "../src/demo/live-round.js";
+import { ADA as LIVE_ADA, FLOAT_FEE_RESERVE, reserveRefill, roundStep } from "../src/demo/live-round.js";
 import {
   ADA_BUDGET,
   type BudgetAsset,
@@ -110,9 +110,14 @@ const DAY = 86_400_000;
       // The next round, with no request waiting: the float cannot pay a call
       // and keep its reserve, so the agent asks for a refill instead.
       expect(roundStep({ frozen: false, waiting: false, round: 3, cosignEvery: 6, float: floatAtStart, price: LIVE_ADA })).toBe("refill-reserve");
-      const quote = await client.refillCost(deployment.cosignAbove);
+      const amount = await reserveRefill(
+        { cosignAbove: deployment.cosignAbove, float: floatAtStart, price: LIVE_ADA, budgetLeft: (await client.status()).budgetLeft },
+        async (a) => (await client.refillCost(a)).outflow,
+      );
+      expect(amount).toBe(8n * ADA);
+      const quote = await client.refillCost(amount!);
       expect(quote.outflow).toBeGreaterThan(deployment.cosignAbove);
-      const replacement = await client.requestRefill(deployment.cosignAbove);
+      const replacement = await client.requestRefill(amount!);
       expect(replacement.status).toBe("needs-cosign");
       const pending = queued[1]!;
       expect(pending.amount).toBe((8n * ADA).toString());

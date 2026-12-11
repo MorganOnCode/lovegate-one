@@ -1,6 +1,6 @@
 import { rmSync } from "node:fs";
 
-import { ScriptEvaluationError, type ScriptFailure } from "@meshsdk/core";
+import { output, ScriptEvaluationError, type ScriptFailure, TxBuilder } from "@meshsdk/core";
 
 import { AgentClient } from "../agent.js";
 import { contextOf } from "../deployment.js";
@@ -21,7 +21,7 @@ import {
 import { chainTime, Vault } from "../vault.js";
 import { unknownSubmitHash } from "../providers.js";
 import { requirePublicPreprod } from "./live-boundary.js";
-import { ADA, landRefill, reserveRefill, roundStep } from "./live-round.js";
+import { ADA, FLOAT_FEE_RESERVE, keepsReserve, reserveRefill, roundStep } from "./live-round.js";
 
 // The live demo's agent: the demo agent (agent.ts) on a loop that does not
 // end, so a console shows a vault at work. Each round it does one thing:
@@ -36,8 +36,8 @@ import { ADA, landRefill, reserveRefill, roundStep } from "./live-round.js";
 //   it asks for a refill, which waits for the owner's co-sign;
 // - in round 2 and every few rounds after, it asks for a refill just above
 //   the co-sign amount, which waits in the queue for the owner;
-// - otherwise it buys one call from the demo seller, paying from its float
-//   and refilling the float from the vault when it runs low.
+// - otherwise it buys one call from the demo seller, paying from its float,
+//   and only when the built payment's fee leaves the float its reserve.
 // A refusal is logged and the loop goes on; the vault's rules decide.
 //
 // Its standard output is the console's Live agent panel, so it prints only
@@ -112,7 +112,7 @@ function client() {
   const v = d?.vaults.find((x) => x.name === name);
   if (!d || !v) throw new Error(`No vault ${name} in deployments/${record}.json`);
   if (v.budget.policyId !== "") throw new Error(`${name} budgets a token; the live agent pays ADA`);
-  return { d, agent: new AgentClient(new Vault({ provider, network }, v, contextOf(d)), wallet, { floatTarget: FLOAT_TARGET, onCosign: queueWriter(d) }) };
+  return { d, agent: new AgentClient(new Vault({ provider, network }, v, contextOf(d)), wallet, { onCosign: queueWriter(d) }) };
 }
 
 /** This vault's request still waiting for the owner, after removing its expired ones. */
@@ -130,7 +130,7 @@ function waitingRequest(d: ReturnType<typeof client>["d"], now: number): string 
   return waiting;
 }
 
-async function buyOne(agent: AgentClient): Promise<void> {
+async function buyOne(float: bigint): Promise<void> {
   const ask = await fetch(sellerUrl);
   if (ask.status !== 402) return log(`seller answered ${ask.status}; no purchase this round`);
   const invoice = (await ask.json()) as { price: string; unit?: string; payTo: string; network?: string };
@@ -140,25 +140,17 @@ async function buyOne(agent: AgentClient): Promise<void> {
   if (!/^\d{1,15}$/.test(invoice.price) || BigInt(invoice.price) !== CALL_PRICE) {
     return log(`the seller asks for a price other than ${ada(CALL_PRICE)}; not paying`);
   }
-  // The console's status feed (live-status.ts) reads these lines as the
-  // payment's stages: building, signed, submitted, confirmed.
-  log(`building a ${ada(BigInt(invoice.price))} payment for a call`);
-  const payment = await agent.pay(
-    seller,
-    BigInt(invoice.price),
-    async (h, r) => {
-      log(`refilling the float with ${ada(r.amount)} from the vault, fee ${ada(r.fee)}: ${h}`);
-      await waitForRefill(provider, h, agent.vault);
-      log(`refilled the float from the vault: ${h}`);
-    },
-    (h) => log(`signed the payment: ${h}`),
-  );
-  if (payment.status === "needs-cosign") return log(`the float's refill needs the owner: queued ${payment.pending.id}`);
-  if (payment.status === "refill-unconfirmed") {
-    console.error(payment.reason);
-    return log(`sent a refill of the float (${payment.refill.txHash}) but did not see it land in time; no payment this round`);
+  // The round gate let this call through on an estimate of its fee; the
+  // built payment's own fee decides, before anything is signed.
+  const payment = await new TxBuilder({ network, provider }).build([output({ address: seller, value: [{ unit: "lovelace", quantity: invoice.price }] })], {
+    payer: wallet,
+  });
+  if (!keepsReserve(float, CALL_PRICE, BigInt(payment.fee))) {
+    return log(`this call's fee (${ada(BigInt(payment.fee))}) would take the float under its ${ada(FLOAT_FEE_RESERVE)} reserve; not paying`);
   }
-  log(`submitted a ${ada(BigInt(invoice.price))} payment for a call: ${payment.txHash}`);
+  await payment.sign();
+  await payment.submit();
+  log(`submitted a ${ada(CALL_PRICE)} payment for a call: ${payment.txHash}`);
   // The payment is already sent: a failed read below leaves it unverified,
   // never reported as a failure before any rule ran, and never paid again.
   // Confirmation and the seller's receipt are separate facts: a payment on
@@ -189,14 +181,19 @@ async function askForCosign(agent: AgentClient): Promise<void> {
 }
 
 /**
- * Ask for a refill of the co-sign amount. With the ADA vault's protocol fee
- * its outflow is above that amount, so it waits for the owner like the
- * scheduled request: the float keeps its fee reserve to build it, and a
- * request that expires unanswered is replaced in a later round.
+ * Ask for a refill when the float is near its reserve: the co-sign amount, or
+ * what one call needs when that is more, within the budget left. With the ADA
+ * vault's protocol fee a co-sign-sized refill is above the co-sign amount, so
+ * it waits for the owner like the scheduled request; the float keeps its fee
+ * reserve to build it, and a request that expires unanswered is replaced in a
+ * later round.
  */
-async function refillReserve(agent: AgentClient, float: bigint): Promise<void> {
-  const amount = reserveRefill(float, FLOAT_TARGET, CALL_PRICE);
-  log(`building a refill of ${ada(amount)} from the vault: the float (${ada(float)}) is near its fee reserve`);
+async function refillReserve(agent: AgentClient, float: bigint, budgetLeft: bigint): Promise<void> {
+  const amount = await reserveRefill(
+    { cosignAbove: agent.vault.deployment.cosignAbove, float, price: CALL_PRICE, budgetLeft },
+    async (a) => (await agent.refillCost(a)).outflow,
+  );
+  if (amount === null) return log(`the float (${ada(float)}) is near its fee reserve, and no refill that lets it pay a call fits the budget left this period (${ada(budgetLeft)})`);
   const r = await agent.requestRefill(amount);
   if (r.status === "needs-cosign") return log(`the float (${ada(float)}) is near its fee reserve: asked the owner to co-sign a refill of ${ada(amount)}: ${r.pending.id}`);
   await waitForRefill(provider, r.txHash, agent.vault);
@@ -226,9 +223,9 @@ for (let round = 1; ; round++) {
     const step = roundStep({ frozen: s.frozen, waiting: waiting !== undefined, round, cosignEvery, float: s.float, price: CALL_PRICE });
     if (step === "probe-frozen") await probeFrozenVault(agent);
     else if (step === "wait-for-owner") log(`waiting for the owner to co-sign ${waiting}; spending nothing until then`);
-    else if (step === "refill-reserve") await refillReserve(agent, s.float);
+    else if (step === "refill-reserve") await refillReserve(agent, s.float, s.budgetLeft);
     else if (step === "ask-cosign") await askForCosign(agent);
-    else await buyOne(agent);
+    else await buyOne(s.float);
   } catch (err) {
     // The rules refusing a spend is part of the demo, not the end of it.
     log(failure(err));

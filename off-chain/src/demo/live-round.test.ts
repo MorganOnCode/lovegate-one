@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { landRefill, reserveRefill, roundStep } from "./live-round.js";
-import { liveStatus } from "./live-status.js";
+import { keepsReserve, reserveRefill, roundStep } from "./live-round.js";
 
 // The live demo's float drained while the owner left 9 ADA refill requests
 // unanswered: each expired, the agent kept paying 1 ADA calls, and at
@@ -23,15 +22,16 @@ describe("a live demo round", () => {
 
   it("still pays calls while the float keeps its reserve", () => {
     expect(round("12.07")).toBe("buy");
-    // 5.50 less the call and the most its network fee may be leaves 4.00 ADA.
-    expect(round("5.50")).toBe("buy");
+    // 6.00 less the call and the most its network fee may be leaves 4.00 ADA.
+    expect(round("6.00")).toBe("buy");
   });
 
   it("counts a call's network fee: 5.00 ADA less 1 ADA and 0.17 ADA would leave 3.83, under the reserve", () => {
     // Round 1 of the first live run: 5.00 ADA paid a call and left 3.83 ADA
     // (review finding cover-expired-refill-fee-reserve, second round).
     expect(round("5.00")).toBe("refill-reserve");
-    expect(round("5.49")).toBe("refill-reserve");
+    // Up to 0.876 ADA on preprod's parameters, bounded at 1 ADA.
+    expect(round("5.99")).toBe("refill-reserve");
   });
 
   it("keeps the owner's turn first: a waiting request or a freeze spends nothing, whatever the float", () => {
@@ -83,5 +83,44 @@ describe("a live demo round", () => {
     expect(unknown.events.at(-1)).toMatchObject({ kind: "info", hash: H });
     expect(unknown.events.at(-1)?.text).not.toMatch(/refus/);
     expect(unknown.state).toBe("error");
+  });
+});
+
+describe("a call's built payment", () => {
+  // The gate lets 6.00 ADA through on the fee's bound; the built payment's
+  // own fee decides (review finding cover-expired-refill-fee-reserve, third round).
+  it("is paid when its fee leaves the reserve: 6.00 less 1 ADA and the 0.17 ADA measured on preprod", () => {
+    expect(keepsReserve(ada("6.00"), ADA, ada("0.17"))).toBe(true);
+    expect(keepsReserve(ada("6.00"), ADA, ada("1.00"))).toBe(true);
+  });
+
+  it("is not signed when its fee is above the bound the gate assumed", () => {
+    expect(keepsReserve(ada("6.00"), ADA, ada("1.01"))).toBe(false);
+  });
+});
+
+describe("the refill asked for near the reserve", () => {
+  // The live fee config: 1% of the payout with a 1 ADA floor, paid from the
+  // vault on top of the payout (review finding size-reserve-refill-within-current-budget).
+  const outflow = async (a: bigint) => a + (a / 100n > ADA ? a / 100n : ADA);
+  const at = (over: Partial<Parameters<typeof reserveRefill>[0]>) =>
+    reserveRefill({ cosignAbove: 8n * ADA, float: ada("4.00"), price: ADA, budgetLeft: 30n * ADA, ...over }, outflow);
+
+  it("is the co-sign amount when the budget left pays it and its fee", async () => {
+    expect(await at({})).toBe(8n * ADA);
+  });
+
+  it("is cut to what the budget left pays with its fee when the co-sign amount equals the budget", async () => {
+    // 30 ADA plus its 1 ADA fee is over a fresh 30 ADA period; 29 plus 1 fits.
+    expect(await at({ cosignAbove: 30n * ADA })).toBe(29n * ADA);
+  });
+
+  it("is a call with its fee plus the reserve when the co-sign amount is zero", async () => {
+    // 1 ADA call, 1 ADA fee bound, 4 ADA reserve.
+    expect(await at({ cosignAbove: 0n })).toBe(6n * ADA);
+  });
+
+  it("is none when the budget left cannot pay what one call needs with its fee", async () => {
+    expect(await at({ budgetLeft: 2n * ADA })).toBe(null);
   });
 });

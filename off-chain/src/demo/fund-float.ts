@@ -2,7 +2,8 @@ import { appendFileSync, existsSync } from "node:fs";
 
 import { output, TxBuilder } from "@meshsdk/core";
 
-import { createProvider, loadDeployment, loadEnv, providerEnvFile, resolveNetwork, secret, waitForTx, walletFromMnemonic } from "../node.js";
+import { createProvider, loadDeployment, loadEnv, providerEnvFile, resolveNetwork, waitForTx, walletFromMnemonic } from "../node.js";
+import { readEnvFile } from "../provider-env.js";
 import { requirePublicPreprod } from "./live-boundary.js";
 
 // A one-off top-up of a live demo vault's float from the owner's test wallet,
@@ -14,8 +15,11 @@ import { requirePublicPreprod } from "./live-boundary.js";
 //   fund-float <vault> <float-address> <lovelace>
 //   CARDANO_INIT_EXPECT_CONNECTION  the connection the demo's units pin (required)
 //   FUND_RECEIPT                    a file that must not exist yet
-//   OWNER_MNEMONIC                  the owner's test key (.env.local), used only after
-//                                   the chain is shown to be public preprod
+//   OWNER_MNEMONIC                  the owner's test key, read from .env.local only
+//                                   once the chain is shown to be public preprod
+//
+// After those checks, output holds only fixed stage words and the hash: a
+// provider's error carries its response body and headers.
 
 /** The most one top-up may send: 50 test ADA. */
 const MAX_LOVELACE = 50_000_000n;
@@ -35,28 +39,43 @@ if (!(process.env.CARDANO_INIT_EXPECT_CONNECTION ?? "").trim()) {
   throw new Error("CARDANO_INIT_EXPECT_CONNECTION is not set: run with the connection the demo's units pin");
 }
 
-const env = loadEnv(["../.env", ".env.local", providerEnvFile()]);
+// The connection only: the owner's key file is not read here.
+const env = loadEnv(["../.env", providerEnvFile()]);
 await requirePublicPreprod(env, "The float top-up");
 const float = loadDeployment("preprod")?.vaults.find((v) => v.name === vault)?.float;
 if (float !== floatAddress) throw new Error(`${vault}'s float in deployments/preprod.json is not the address given; not sending`);
 
+/** Runs one stage; a failure ends the run with the stage's fixed words. */
+async function stage<T>(words: string, run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch {
+    console.log(`top-up stopped: ${words}`);
+    process.exit(1);
+  }
+}
+
 const provider = createProvider(env.provider);
-const network = await resolveNetwork(env, provider);
-const owner = await walletFromMnemonic(provider, env.networkId, secret("OWNER_MNEMONIC"));
-const built = await new TxBuilder({ network, provider }).build([output({ address: float, value: [{ unit: "lovelace", quantity: lovelace.toString() }] })], {
-  payer: owner,
-});
-if (BigInt(built.fee) > MAX_FEE) throw new Error(`the fee, ${built.fee} lovelace, is over the ${MAX_FEE} bound; not signing`);
-await built.sign();
+const network = await stage("the chain could not be read", () => resolveNetwork(env, provider));
+const mnemonic = (readEnvFile(".env.local").OWNER_MNEMONIC ?? "").trim();
+if (!mnemonic) throw new Error("OWNER_MNEMONIC is not in .env.local");
+const owner = await stage("the owner's wallet could not be loaded", () => walletFromMnemonic(provider, env.networkId, mnemonic));
+const built = await stage("the payment could not be built from the owner's wallet", () =>
+  new TxBuilder({ network, provider }).build([output({ address: float, value: [{ unit: "lovelace", quantity: lovelace.toString() }] })], { payer: owner }),
+);
+if (BigInt(built.fee) > MAX_FEE) {
+  console.log(`top-up stopped: the fee, ${built.fee} lovelace, is over the ${MAX_FEE} bound; nothing was signed`);
+  process.exit(1);
+}
+await stage("the payment could not be signed", () => built.sign());
 appendFileSync(receipt, `${built.txHash} signed, sending once\n`, { flag: "wx" });
 try {
   await built.submit();
-} catch (err) {
-  console.error(err);
+} catch {
   appendFileSync(receipt, `${built.txHash} outcome unknown\n`);
   console.log(`top-up ${built.txHash}: the submit failed or went unanswered; its outcome is unknown. Look the hash up; do not run again.`);
   process.exit(1);
 }
-await waitForTx(provider, built.txHash, float);
+await stage(`${built.txHash} was sent; its confirmation could not be read. Look the hash up; do not run again.`, () => waitForTx(provider, built.txHash, float));
 appendFileSync(receipt, `${built.txHash} confirmed\n`);
 console.log(`${Number(lovelace) / 1e6} test ADA to ${vault}'s float: ${built.txHash}`);

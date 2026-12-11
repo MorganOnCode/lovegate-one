@@ -8,10 +8,11 @@ export const ADA = 1_000_000n;
 // once an unanswered co-sign request expires, no refill can be built at all.
 export const FLOAT_FEE_RESERVE = 4n * ADA;
 
-// A call debits its price and its own network fee (0.17 test ADA on preprod,
-// measured from the live log's float before and after each 1 ADA call); this
-// bound keeps the reserve whole after any call the agent pays.
-export const PAYMENT_FEE_BOUND = ADA / 2n;
+// The most a call's payment can cost in network fee: it is a plain wallet
+// transaction with no scripts, so at most minFeeA * maxTxSize + minFeeB.
+// Preprod's parameters (44, 16384, 155381) give 0.876277 ADA; a call
+// measured on the live float cost 0.17 ADA.
+export const PAYMENT_FEE_BOUND = 1n * ADA;
 
 export type RoundStep = "probe-frozen" | "wait-for-owner" | "refill-reserve" | "ask-cosign" | "buy";
 
@@ -23,41 +24,28 @@ export function roundStep(s: { frozen: boolean; waiting: boolean; round: number;
   return "buy";
 }
 
-/**
- * The refill a round asks for when the float is near its reserve: back up to
- * the float's target, and never less than a call with its fee plus the
- * reserve, so it is
- * positive whatever the owner's co-sign threshold (zero included). Whether
- * it needs the owner is the vault's own quote: the refill plus its fee
- * against that threshold.
- */
-export function reserveRefill(float: bigint, target: bigint, price: bigint): bigint {
-  const toTarget = target - float;
-  const least = price + PAYMENT_FEE_BOUND + FLOAT_FEE_RESERVE;
-  return toTarget > least ? toTarget : least;
+/** Whether paying `price` with a built payment's `fee` leaves the float its reserve. */
+export function keepsReserve(float: bigint, price: bigint, fee: bigint): boolean {
+  return float - price - fee >= FLOAT_FEE_RESERVE;
 }
 
 /**
- * Follow a refill the agent sent until it lands, in the lines the console's
- * status feed reads (live-status.ts), the same for every refill the agent
- * sends: its hash, amount and protocol fee once sent; landed once the chain
- * shows it; and, when it is not seen in time, its outcome unknown, never a
- * refusal. True once it landed.
+ * The refill to ask for when the float is near its reserve: the co-sign
+ * amount, and never less than a call with its fee plus the reserve, so it is
+ * positive whatever the co-sign amount (zero included); cut to what the
+ * budget left can pay with its protocol fee (`outflowOf`, the vault's quote),
+ * as long as the float can then pay a call and keep its reserve. Null when no
+ * such refill fits. Whether it needs the owner is the quote's to say.
  */
-export async function landRefill(
-  log: (line: string) => void,
-  wait: (txHash: string) => Promise<void>,
-  r: { txHash: string; amount: bigint; fee: bigint },
-  ada: (q: bigint) => string,
-): Promise<boolean> {
-  log(`refilling the float with ${ada(r.amount)} from the vault, fee ${ada(r.fee)}: ${r.txHash}`);
-  try {
-    await wait(r.txHash);
-  } catch (err) {
-    console.error(err);
-    log(`sent a refill of the float (${r.txHash}) but did not see it land in time; no payment this round`);
-    return false;
-  }
-  log(`refilled the float from the vault: ${r.txHash}`);
-  return true;
+export async function reserveRefill(
+  s: { cosignAbove: bigint; float: bigint; price: bigint; budgetLeft: bigint },
+  outflowOf: (amount: bigint) => Promise<bigint>,
+): Promise<bigint | null> {
+  const least = s.price + PAYMENT_FEE_BOUND + FLOAT_FEE_RESERVE;
+  const needed = least - s.float;
+  const wanted = s.cosignAbove > least ? s.cosignAbove : least;
+  if ((await outflowOf(wanted)) <= s.budgetLeft) return wanted;
+  // The fee on the whole budget left is at least the fee on any smaller amount.
+  const most = s.budgetLeft - ((await outflowOf(s.budgetLeft)) - s.budgetLeft);
+  return most >= needed && (await outflowOf(most)) <= s.budgetLeft ? most : null;
 }

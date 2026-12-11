@@ -367,14 +367,19 @@ relayed for this network:
   while the fleet is frozen (the freeze blocks vault withdrawals; the float is
   the agent's own wallet) and while one of its refills waits for the owner.
   It keeps 4 ADA in its float for the next refill's own fee: below that plus
-  a call's price and its network fee (bounded at 0.5 ADA) it asks for a refill
-  of the co-sign amount instead of paying. With the protocol fee that refill
-  is above the co-sign amount, so it waits for the owner too; an unanswered
-  request that expires never leaves the float unable to build its replacement.
+  a call's price and its network fee (at most 1 ADA: a plain payment's fee on
+  preprod's parameters) it asks for a refill instead of paying, and it signs a
+  call only when the built payment's own fee leaves the 4 ADA. The refill is
+  the co-sign amount, or 6 ADA when that is more, cut to what the budget left
+  pays with its protocol fee. With that fee a co-sign-sized refill is above
+  the co-sign amount, so it waits for the owner too; an unanswered request
+  that expires never leaves the float unable to build its replacement.
 - `src/demo/fund-float.ts` tops up a float from the owner's test wallet once,
   for a float that can no longer pay a refill's fee: on public preprod only,
   under the units' connection pin, to the float its vault's record names, with
-  the transaction's hash written to a receipt file before it is sent.
+  the transaction's hash written to a receipt file before it is sent. It
+  reads the owner's key only after the chain is shown to be preprod, and
+  prints only fixed words for its stages and the hash.
 - To stop the mode, stop the signer and the live agent and start the console
   without `OWNER_SIGNER_PORT`.
 
