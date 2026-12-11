@@ -68,12 +68,14 @@ export function receiptOf(line: string): string | null {
 /**
  * A failed command's cause in a few fixed words. Only causes the CLI states
  * before it signs are named; anything else may have stopped after a
- * submit, so the operator is sent to read the chain, not to try again.
+ * submit, so the operator is sent to read the chain, not to try again. A
+ * missing queue file is not one of them: `cosign` removes the file after its
+ * transaction confirms, so its absence says nothing about when it went.
  */
 export function failureOf(lines: string[]): string {
   const text = lines.join("\n");
   if (/Refusing to co-sign/.test(text)) return "refused before signing: the request does not match its transaction or has expired";
-  if (/is not a pending co-sign id|ENOENT/.test(text)) return "refused before signing: no such request in the queue";
+  if (/is not a pending co-sign id/.test(text)) return "refused before signing: that is not a co-sign request id";
   return "it stopped, and a transaction may already be submitted: refresh and check the fleet, the queue and the vault on chain before acting again";
 }
 

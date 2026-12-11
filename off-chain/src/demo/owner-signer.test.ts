@@ -138,6 +138,17 @@ describe("the owner signer", () => {
     ]);
   });
 
+  it("does not call a co-sign whose queue file is gone a refusal before signing", async () => {
+    // cosign removes its queue file after the transaction confirms, so a
+    // missing file can come after the submit.
+    const s = await start({ lines: [`Error: ENOENT: no such file or directory, open 'pending/preprod/${ID}.json'`], code: 1 });
+    const { id } = await (await s.post(`/owner/cosign/${ID}`)).json();
+    const job = await s.settled(id);
+    expect(job.log).toEqual([
+      "failed: it stopped, and a transaction may already be submitted: refresh and check the fleet, the queue and the vault on chain before acting again",
+    ]);
+  });
+
   it("finds the job a page's request started, so a lost answer is never resent", async () => {
     const s = await start();
     const started = await (await s.post("/owner/unfreeze", undefined, ORIGIN, "00112233aabbccdd")).json();
