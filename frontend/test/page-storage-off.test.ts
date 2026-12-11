@@ -242,6 +242,43 @@ describe("the hosted console's page while a redeploy is read but not yet drawn",
   }, 60_000);
 });
 
+describe("the hosted console's page while a redeploy whose signer holds a new fleet's action is read but not yet drawn", () => {
+  it("offers no acknowledgment until the new fleet's readings are drawn, then offers it", async () => {
+    held = null;
+    signerFleet = fleetIdentity(d);
+    heldFleet = fleetIdentity(d);
+    served = deployment;
+    stall = null;
+    await load();
+    const ack = "I checked the chain: turn owner actions back on";
+    // The fleet was redeployed, and an action that ran for the new fleet is
+    // held by the signer, which acts on the new fleet.
+    const redeployed = JSON.parse(deployment);
+    redeployed.fleet.seedUtxo.txHash = "4d".repeat(32);
+    served = JSON.stringify(redeployed, null, 2);
+    signerFleet = fleetIdentity(parseDeployment(served));
+    heldFleet = signerFleet;
+    held = JOB;
+    let release!: () => void;
+    stall = new Promise<void>((r) => (release = r));
+    const reads = () => requests.filter((r) => r.url === "/api/owner/info").length;
+    const before = reads();
+    tick();
+    await vi.waitFor(() => expect(text(app)).toContain(`The server's signer holds job ${JOB}, whose outcome is not known yet.`));
+    expect(reads()).toBeGreaterThan(before);
+    // The old fleet's readings are still on screen: the line is read-only.
+    expect(button(ack)).toBeUndefined();
+    expect(button("Check again")).toBeDefined();
+    const oldFreeze = button("Freeze every agent");
+    release();
+    stall = null;
+    await vi.waitFor(() => expect(button("Freeze every agent")).not.toBe(oldFreeze));
+    expect(button(ack)).toBeDefined();
+    expect(requests.filter((r) => r.method !== "GET")).toEqual([]);
+    held = null;
+  }, 60_000);
+});
+
 describe("the hosted console's page when the operator's check finds the signer replaced by one of another fleet", () => {
   it("keeps the line read-only, with Check again, until a later reading finds the signer back on the fleet shown", async () => {
     held = JOB;
