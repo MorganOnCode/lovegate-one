@@ -139,13 +139,16 @@ const S = {
   /** Requests declined from this page, for the activity list: a decline leaves no record on chain. */
   declined: [] as { vault: string; at: number }[],
   /**
-   * A limits change that is on chain but missing from the server's record:
-   * the record's budget and approval amount are the old ones, so the page
-   * shows no budget and offers nothing that relies on it (funding, approving,
-   * another change) until the record holds this hash. Freeze and decline
-   * stay on, as neither relies on the limits.
+   * A limits change that is on chain but missing from the server's record,
+   * as the owner signer keeps it for every page: the record's budget and
+   * approval amount are the old ones, so the page shows no budget and offers
+   * nothing that relies on it (funding, approving, another change) until the
+   * record holds this hash. Freeze and decline stay on, as neither relies on
+   * the limits.
    */
   limitsStale: null as { vault: string; hash: string } | null,
+  /** When this page itself last set `limitsStale`: a signer read begun earlier does not undo it. */
+  limitsStaleAt: 0,
 };
 
 // ---------------------------------------------------------------- skeleton
@@ -321,7 +324,9 @@ function ownerOff(): string {
 }
 
 async function readSigner(d: DeploymentRecord): Promise<void> {
-  let info: { connection?: string; fleet?: string | null; depositVault?: string | null } | null = null;
+  type Unreconciled = { kind: "limits" | "cosign"; vault: string | null; hash: string };
+  let info: { connection?: string; fleet?: string | null; depositVault?: string | null; unreconciled?: Unreconciled | null } | null = null;
+  const asked = Date.now();
   try {
     const res = await fetch("/api/owner/info");
     info = res.ok && (res.headers.get("content-type") ?? "").includes("json") ? await res.json() : null;
@@ -330,6 +335,14 @@ async function readSigner(d: DeploymentRecord): Promise<void> {
   }
   S.signer = Boolean(info?.fleet && info.fleet === fleetIdentity(d) && info.connection?.startsWith(`${network} via `));
   S.depositVault = S.signer ? (info?.depositVault ?? null) : null;
+  // The signer's word on a confirmed step its files missed holds for every
+  // page and survives a reload; without the signer, the last word stands.
+  const open = S.signer ? (info?.unreconciled ?? null) : undefined;
+  if (open !== undefined && asked >= S.limitsStaleAt) S.limitsStale = open?.kind === "limits" && open.vault ? { vault: open.vault, hash: open.hash } : null;
+  if (open?.kind === "cosign") {
+    S.consumed.add(open.hash);
+    S.pending = S.pending.filter((p) => p.file !== open.hash);
+  }
   S.signerWhy = S.signer
     ? ""
     : info
@@ -453,7 +466,10 @@ async function followJob(job: PageJob): Promise<void> {
     settled(job.kind, job.path);
     S.receipts[job.place] = { ok: false, text: `${DONE_TEXT[job.kind] ?? "Done"}: on chain, but the server's own records were not all updated afterwards`, hashes, at: Date.now() };
     const changed = hashes.filter((x) => x.onChain).at(-1);
-    if (job.kind === "limits" && changed && S.hero) S.limitsStale = { vault: S.hero.name, hash: changed.hash };
+    if (job.kind === "limits" && changed && S.hero) {
+      S.limitsStale = { vault: S.hero.name, hash: changed.hash };
+      S.limitsStaleAt = Date.now();
+    }
     ownerLanded(done, hashes);
   } else if (failure.startsWith("refused before signing")) {
     remember(null);
@@ -1189,7 +1205,8 @@ function draw(): void {
 
   // Budget bar: one segment per spend from the vault since this budget count began, newest glowing as it lands.
   const spends = (S.history?.spends ?? []).filter((sp) => sp.time !== undefined && sp.time >= since && sp.outflow !== undefined);
-  const segs = spends.map((sp) => ({ v: toAda(sp.outflow!), key: sp.txHash }));
+  // Against superseded limits, used and left say nothing: the meter is empty.
+  const segs = staleLimits() ? [] : spends.map((sp) => ({ v: toAda(sp.outflow!), key: sp.txHash }));
   const fromHistory = segs.reduce((a, s) => a + s.v, 0);
   // Spends the history has not read yet still count: the chain's own figure is the total.
   if (fig.used !== null && fig.used - fromHistory > 0.005) segs.push({ v: fig.used - fromHistory, key: `rest-${since}` });
@@ -1208,8 +1225,15 @@ function draw(): void {
     el.style.width = `${Math.min(100, (s.v / max) * 100)}%`;
     el.title = `${fmt(s.v)} ADA`;
   });
-  bar.setAttribute("aria-valuemax", String(max));
-  bar.setAttribute("aria-valuenow", fig.used === null ? "0" : fmt(fig.used));
+  if (staleLimits()) {
+    bar.removeAttribute("aria-valuemax");
+    bar.removeAttribute("aria-valuenow");
+    bar.setAttribute("aria-valuetext", "Budget unavailable until the server records the new limits");
+  } else {
+    bar.setAttribute("aria-valuemax", String(max));
+    bar.setAttribute("aria-valuenow", fig.used === null ? "0" : fmt(fig.used));
+    bar.removeAttribute("aria-valuetext");
+  }
   bar.classList.toggle("held", st === "held");
   $("#b-title").textContent = `Budget ${thisPer(v.interval)}`;
   $("#b-of").textContent = staleLimits() ? "ADA left" : `ADA left of ${fmtShort(max)}`;
@@ -1434,7 +1458,7 @@ function drawLimitsForm(v: VaultDeployment, off: string, waiting: boolean): void
   // Limits
   $("#m-limits-h").textContent = `Change ${v.name}'s limits`;
   const field = (label: string, name: string, value: bigint) =>
-    h("label", { class: "field" }, `${label} `, h("input", { name, type: "number", min: "0", step: "any", value: String(toAda(value)), required: "" }), " ADA");
+    h("label", { class: "field" }, `${label} `, h("input", { name, type: "number", min: "0", step: "any", value: staleLimits() ? "" : String(toAda(value)), required: "" }), " ADA");
   const submit = h("button", { class: "btn", type: "submit" }, "Sign the change on the server") as HTMLButtonElement;
   submit.disabled = Boolean(S.job || off || waiting || staleLimits());
   if (staleLimits()) submit.title = staleLimits();

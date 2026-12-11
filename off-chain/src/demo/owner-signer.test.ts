@@ -2,7 +2,7 @@ import type { AddressInfo } from "node:net";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { createOwnerSigner, type VaultInfo } from "./owner-signer.js";
+import { createOwnerSigner, type Unreconciled, type VaultInfo } from "./owner-signer.js";
 
 // The live demo's owner signer must run only the owner's commands, with
 // checked arguments, from the console's own page, one at a time, and must
@@ -20,10 +20,15 @@ const VAULTS: VaultInfo[] = [
 let close: () => void = () => {};
 afterEach(() => close());
 
-async function start(opts: { lines?: string[]; code?: number; vaults?: () => VaultInfo[]; hold?: boolean; queued?: string[]; waitingFor?: string[] } = {}) {
+async function start(
+  opts: { lines?: string[]; code?: number; vaults?: () => VaultInfo[]; hold?: boolean; queued?: string[]; waitingFor?: string[]; stuck?: boolean } = {},
+) {
   const runs: string[][] = [];
   const queue = new Set(opts.queued ?? []);
   const declined: string[] = [];
+  // The deployment record's transactions, and the signer's kept step.
+  const recorded = new Set<string>();
+  let kept: Unreconciled | null = null;
   let release: () => void = () => {};
   const gate = opts.hold ? new Promise<void>((r) => (release = r)) : Promise.resolve();
   const server = createOwnerSigner({
@@ -35,8 +40,13 @@ async function start(opts: { lines?: string[]; code?: number; vaults?: () => Vau
     waiting: (vault) => (opts.waitingFor ?? []).includes(vault),
     decline: (id) => {
       declined.push(id);
+      // A queue folder the signer cannot write in.
+      if (opts.stuck) throw new Error("EACCES: permission denied");
       return queue.delete(id);
     },
+    queued: (id) => queue.has(id),
+    recorded: (h) => recorded.has(h),
+    unreconciled: { get: () => kept, set: (u) => void (kept = u) },
     run: async (argv, line) => {
       runs.push(argv);
       await gate;
@@ -70,7 +80,8 @@ async function start(opts: { lines?: string[]; code?: number; vaults?: () => Vau
     if (res.status === 202) await settled(job.id);
     return res.status;
   };
-  return { runs, declined, post, act, settled, release, base };
+  const info = async () => (await (await fetch(`${base}/owner/info`)).json()) as { unreconciled: Unreconciled | null };
+  return { runs, declined, post, act, settled, release, base, queue, recorded, info };
 }
 
 describe("the owner signer", () => {
@@ -139,9 +150,9 @@ describe("the owner signer", () => {
     expect(log[4]).toMatch(/^failed: /);
   });
 
-  // Review finding: a co-signed refill that reached the chain must not stay
-  // queued when cosign's own clean-up fails, or the agent, the signer's guard
-  // and the page all keep showing a spent request as waiting.
+  // A confirmed owner step whose bookkeeping failed must not leave the queue
+  // or the record saying what is no longer so: not to the agent, the signer's
+  // own guard, or any page, and without signing again.
   it("removes a co-signed request from the queue once its refill is confirmed, even when the clean-up after it fails", async () => {
     const s = await start({
       queued: [ID],
@@ -150,7 +161,21 @@ describe("the owner signer", () => {
     });
     const { id } = await (await s.post(`/owner/cosign/${ID}`)).json();
     await s.settled(id);
-    expect(s.declined).toEqual([ID]);
+    expect(s.queue.has(ID)).toBe(false);
+    expect((await s.info()).unreconciled).toBeNull();
+  });
+
+  it("refuses what relies on the queue while a confirmed co-sign stays in it, and lets it go once it is gone", async () => {
+    const s = await start({ queued: [ID], stuck: true, lines: [`  stage: confirmed ${ID}`, "Error: EACCES: permission denied"], code: 1 });
+    await s.settled((await (await s.post(`/owner/cosign/${ID}`)).json()).id);
+    const open = { fleet: "preprod:7ebfe491#1", kind: "cosign", vault: null, hash: ID };
+    expect((await s.info()).unreconciled).toEqual(open);
+    expect((await s.post(`/owner/cosign/${ID}`)).status).toBe(409);
+    expect((await s.post("/owner/deposit", { name: "agent-3" })).status).toBe(409);
+    expect((await s.post("/owner/freeze")).status).toBe(202);
+    expect(s.runs.length).toBe(2);
+    s.queue.delete(ID);
+    expect((await s.info()).unreconciled).toBeNull();
   });
 
   it("leaves a co-sign request queued when its refill was never confirmed", async () => {
@@ -158,6 +183,18 @@ describe("the owner signer", () => {
     const { id } = await (await s.post(`/owner/cosign/${ID}`)).json();
     await s.settled(id);
     expect(s.declined).toEqual([]);
+    expect((await s.info()).unreconciled).toBeNull();
+  });
+
+  it("holds the record's old limits as unknown after a confirmed change the record missed, until the record lists it", async () => {
+    const s = await start({ lines: [`  stage: confirmed ${HASH}`, "Error: EACCES: permission denied, open 'deployments/preprod.json'"], code: 1 });
+    await s.settled((await (await s.post("/owner/limits", { name: "agent-3", budget: "30", cosign: "8" })).json()).id);
+    expect((await s.info()).unreconciled).toEqual({ fleet: "preprod:7ebfe491#1", kind: "limits", vault: "agent-3", hash: HASH });
+    expect((await s.post("/owner/limits", { name: "agent-3", budget: "20", cosign: "8" })).status).toBe(409);
+    expect((await s.post("/owner/deposit", { name: "agent-3" })).status).toBe(409);
+    s.recorded.add(HASH);
+    expect((await s.info()).unreconciled).toBeNull();
+    expect((await s.post("/owner/deposit", { name: "agent-3" })).status).toBe(202);
   });
 
   it("passes each transaction's stages to the page in order", async () => {

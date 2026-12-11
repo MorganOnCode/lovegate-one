@@ -351,6 +351,12 @@ relayed for this network:
   pressing again. The signer keeps its latest 20 jobs in memory only: after
   a restart, or once a job leaves those 20, its id is unknown and the page
   asks the operator to check the chain.
+  When the chain confirms a limits change the deployment record then misses,
+  or a co-sign whose queue file cannot be removed, the signer keeps that step
+  in `.owner-unreconciled.json` and shows it at `/owner/info`. Until the
+  record lists the change, or the file is gone, it refuses deposits,
+  co-signs and limits changes, and every page shows the budget as
+  unavailable; freeze and decline stay on.
 - The console relays `/api/owner` to it when started with
   `OWNER_SIGNER_PORT` set, only under the dev server (never `vite preview`),
   and only when its `--host` is loopback or `OWNER_CONSOLE_HOST`, which must
@@ -373,17 +379,36 @@ relayed for this network:
   and the payment's own fee, keep the 4 ADA. The refill is the co-sign amount,
   or 6 ADA when that is more, cut to what the budget left pays with its
   protocol fee; when not even 6 ADA fits, it asks for none and says so. A
-  refill it sends is logged with its hash before it waits for it to land, and
-  one not seen landing is an unknown outcome, never sent again. With the
+  refill it sends is logged with its hash before it waits for it to land.
+  Every transaction it submits, payment or refill, is kept in
+  `.live-unsettled.json` from just before the submit until the chain shows
+  it, or until it can no longer land (ten minutes past its end of validity):
+  until then every round, including after a restart, spends nothing. With the
   protocol fee a co-sign-sized refill is above the co-sign amount, so it
   waits for the owner too; an unanswered request that expires never leaves
   the float unable to build its replacement.
-- `src/demo/fund-float.ts` tops up a float from the owner's test wallet once,
-  for a float that can no longer pay a refill's fee: on public preprod only,
-  under the units' connection pin, to the float its vault's record names, with
-  the transaction's hash written to a receipt file before it is sent. It
-  reads the owner's key only after the chain is shown to be preprod, and
-  prints only fixed words for its stages and the hash.
+- In this mode the console shows the demo page (`frontend/src/demo.ts`)
+  instead of the operator console: three numbered steps (fund the vault,
+  watch the agent spend, approve a bigger refill), the live agent's money
+  moving between vault, wallet and seller, each payment's stages (built,
+  signed, sent, on chain), a status for every agent, and freeze as a
+  secondary emergency stop. It reads the live agent's log as parsed state at
+  `/api/live-agent/status` every 5 seconds, and the chain every 90 seconds.
+  It shows no wallet button; More holds a check of whether a browser wallet
+  would connect. To serve it under an HTTPS name in front of the dev server
+  (for example with `tailscale serve`), set `CONSOLE_PUBLIC_HOST` to that name
+  and add its origin to `OWNER_SIGNER_ORIGINS`. The console's server
+  forbids other pages to frame any of its answers, its API, relays and the
+  proxied signer included (`X-Frame-Options: DENY` and `frame-ancestors
+  'none'`), so no page can steer a click onto an owner action. The
+  [demo walkthrough](docs/demo-walkthrough.md#the-hosted-demo-console) says
+  what each step shows. `OWNER_DEPOSIT_VAULT` names the one vault "Add 50
+  test ADA" funds, the live agent's; unset, the signer adds to none. A
+  deposit or limits change waits while a refill request for that vault is
+  waiting, since it would void the request. The console's queue deletion
+  serves only the local wallet console; the hosted page declines through
+  the signer.
+- The live agent acts every `LIVE_ROUND_S` seconds (default 30).
 - To stop the mode, stop the signer and the live agent and start the console
   without `OWNER_SIGNER_PORT`.
 
