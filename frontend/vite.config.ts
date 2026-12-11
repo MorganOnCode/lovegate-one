@@ -6,7 +6,7 @@ import { answerInertly, blockfrostRelay, consoleProvider } from "agentic-defi-of
 import { liveStatus } from "agentic-defi-off-chain/live-status";
 import { mergeEnvSources, providerEnvFile, readEnvFile, viteEnvSources } from "agentic-defi-off-chain/provider-env";
 
-import { defineConfig, type Plugin, type ProxyOptions } from "vite";
+import { type ConfigEnv, defineConfig, type Plugin, type ProxyOptions, type UserConfig } from "vite";
 import { nodePolyfills } from "vite-plugin-node-polyfills";
 
 import { framePolicy } from "./frame-policy";
@@ -191,12 +191,8 @@ function blockfrostUrlRelay(url: string, key: string): Plugin {
   };
 }
 
-
-export default defineConfig(({ command, mode, isPreview }) => {
-  // The process environment, then the mode files, .env.local and .env, as
-  // Vite orders them, then the provider file kept outside the project; each
-  // source stays separate so a Blockfrost key keeps its own URL.
-  const env = mergeEnvSources([...viteEnvSources(envRoot, mode), readEnvFile(providerEnvFile())]);
+/** The console's configuration for one Vite command, from the settings `env` it is given. */
+export function consoleConfig({ command, isPreview }: ConfigEnv, env: Record<string, string | undefined>): UserConfig {
   // The owner relay runs only under the dev server; `vite preview` reports
   // command "serve" too, so isPreview tells them apart.
   const relay = Boolean(process.env.OWNER_SIGNER_PORT) && command === "serve" && !isPreview;
@@ -269,4 +265,12 @@ export default defineConfig(({ command, mode, isPreview }) => {
     build: { target: "es2022" },
     optimizeDeps: { esbuildOptions: { target: "es2022" } },
   };
-});
+}
+
+export default defineConfig((c) =>
+  // The process environment, then the mode files, .env.local and .env, as
+  // Vite orders them, then the provider file kept outside the project; each
+  // source stays separate so a Blockfrost key keeps its own URL.
+  consoleConfig(c, mergeEnvSources([...viteEnvSources(root, c.mode), readEnvFile(providerEnvFile())])),
+);
+
