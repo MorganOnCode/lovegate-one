@@ -229,6 +229,25 @@ export function validityEnd(tx: string): number {
   return ttl === undefined ? Number.NaN : Number(ttl);
 }
 
+// The error names and codes the journal may show; any other value is dropped,
+// as a provider can put its own words in either.
+const KNOWN_NAMES = new Set(["Error", "TypeError", "RangeError", "SyntaxError", "TxError", "TxBuildError", "TxPlanError", "TxPartError", "ScriptEvaluationError"]);
+const KNOWN_CODES = new Set([
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "ETIMEDOUT",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ECONNABORTED",
+  "ERR_NETWORK",
+  "ERR_BAD_RESPONSE",
+  "ERR_BAD_REQUEST",
+  "EVALUATION_FAILED",
+  "SUBMIT_FAILED",
+  "MISSING_SIGNATURES",
+  "INSUFFICIENT_FUNDS",
+]);
+
 /**
  * What the service journal gets for an error: the stage and only the parts
  * of the error that cannot carry a provider's text, so its response bodies
@@ -244,8 +263,51 @@ export function journalLine(stage: string, err: unknown): string {
     }
   } else if (err && typeof err === "object") fields = err as typeof fields;
   const parts = [stage];
-  if (err instanceof Error && /^[A-Za-z]{1,40}$/.test(err.name)) parts.push(err.name);
-  if (typeof fields.code === "string" && /^[A-Z][A-Z0-9_]{1,40}$/.test(fields.code)) parts.push(`code ${fields.code}`);
-  if (Number.isSafeInteger(fields.status)) parts.push(`status ${fields.status}`);
+  if (err instanceof Error && KNOWN_NAMES.has(err.name)) parts.push(err.name);
+  if (typeof fields.code === "string" && KNOWN_CODES.has(fields.code)) parts.push(`code ${fields.code}`);
+  if (Number.isSafeInteger(fields.status) && (fields.status as number) >= 100 && (fields.status as number) <= 599) parts.push(`status ${fields.status}`);
   return parts.join(", ");
+}
+
+/** One slot on preprod, in ms: a request's validity ends within the slot holding its `validUntil`. */
+const SLOT_MS = 1000;
+
+/**
+ * What the co-sign queue means for vault `name` this round, from the chain
+ * tip's time `tipMs` (validated: a tip that cannot be read retires nothing).
+ * A request still valid waits for the owner. An expired one is retired only
+ * when its own lookup, made after the tip passed its validity end, shows it
+ * landed (a co-sign sent just in time) or plainly absent; otherwise it still
+ * holds the inputs it spends and counts as waiting. A queue file that cannot
+ * be read counts as waiting, since whose inputs it holds is unknown.
+ */
+export async function reconcileQueue(
+  rows: { id: string; request?: { id: string; vault: string; validUntil: number }; problem?: string }[],
+  name: string,
+  tipMs: number,
+  seen: (txHash: string) => Promise<boolean | null>,
+): Promise<{ waiting?: string; retire: { id: string; landed: boolean }[]; unresolved: { id: string; why: "unreadable" | "unchecked" }[] }> {
+  if (!Number.isSafeInteger(tipMs) || tipMs <= 0) throw new Error("the chain tip's time could not be read");
+  let waiting: string | undefined;
+  const retire: { id: string; landed: boolean }[] = [];
+  const unresolved: { id: string; why: "unreadable" | "unchecked" }[] = [];
+  for (const row of rows) {
+    const p = row.request;
+    if (!p) {
+      unresolved.push({ id: row.id, why: "unreadable" });
+      waiting ??= row.id;
+      continue;
+    }
+    if (p.vault !== name) continue;
+    if (!Number.isSafeInteger(p.validUntil) || tipMs <= p.validUntil + SLOT_MS) {
+      waiting ??= p.id;
+      continue;
+    }
+    const shown = await seen(p.id);
+    if (shown === null) {
+      unresolved.push({ id: p.id, why: "unchecked" });
+      waiting ??= p.id;
+    } else retire.push({ id: p.id, landed: shown });
+  }
+  return { waiting, retire, unresolved };
 }

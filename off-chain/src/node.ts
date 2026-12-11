@@ -373,11 +373,7 @@ export async function waitForTx(
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
-      if (
-        (await provider.fetchUTxOs(txHash)).length > 0 &&
-        (address === undefined ||
-          (await provider.fetchAddressUTxOs(address)).some((u) => u.input.txHash === txHash))
-      )
+      if ((await provider.fetchUTxOs(txHash)).length > 0 && (address === undefined || (await addressSeesTx(provider, address, txHash))))
         return;
     } catch {
       // not indexed yet
@@ -385,6 +381,25 @@ export async function waitForTx(
     await wait(3000);
   }
   throw new Error(`tx ${txHash} was not confirmed in time`);
+}
+
+/**
+ * Whether `address`'s index has taken in transaction `txHash`: its outputs
+ * there are listed, or, once a later transaction spent them (an owner's
+ * limits change spending the vault's continuation), its recent history
+ * names it. A history read that fails counts as not yet.
+ */
+export async function addressSeesTx(provider: ChainProvider, address: string, txHash: string): Promise<boolean> {
+  if ((await provider.fetchAddressUTxOs(address)).some((u) => u.input.txHash === txHash)) return true;
+  try {
+    const history =
+      provider instanceof KoiosProvider
+        ? ((await provider.post("address_txs", { _addresses: [address] })) as { tx_hash?: unknown }[])
+        : ((await provider.get(`addresses/${address}/transactions?order=desc&count=100`)) as { tx_hash?: unknown }[]);
+    return Array.isArray(history) && history.some((t) => t?.tx_hash === txHash);
+  } catch {
+    return false;
+  }
 }
 
 /**

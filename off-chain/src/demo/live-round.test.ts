@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { absentOrUnknown, journalLine, keepsReserve, RefillHold, reserveRefill, roundStep, signCallKeepingReserve } from "./live-round.js";
+import { absentOrUnknown, journalLine, keepsReserve, reconcileQueue, RefillHold, reserveRefill, roundStep, signCallKeepingReserve } from "./live-round.js";
 
 // The live demo's float drained while the owner left 9 ADA refill requests
 // unanswered: each expired, the agent kept paying 1 ADA calls, and at
@@ -276,15 +276,57 @@ describe("a refill sent but not seen landing", () => {
 });
 
 describe("what the service journal gets for an error", () => {
-  // Review finding keep-dispatch-read-errors-out-of-journal: a provider's
-  // response body and headers never reach the journal.
-  const marker = "DIAGMARKER-5b1c";
-  it("keeps the stage, code and status and drops the provider's text", () => {
+  // Review findings keep-dispatch-read-errors-out-of-journal and
+  // allowlist-journal-categories: a provider's words never reach the journal.
+  const marker = "DIAGMARKER";
+  it("keeps the stage, known code and status and drops everything else", () => {
     const meshError = JSON.stringify({ data: { message: marker }, headers: { "x-trace": marker }, status: 503 });
-    const line = journalLine("refill follow-up", meshError);
-    expect(line).toBe("refill follow-up, status 503");
+    expect(journalLine("refill follow-up", meshError)).toBe("refill follow-up, status 503");
     const thrown = Object.assign(new Error(`upstream said ${marker}`), { code: "ECONNRESET" });
     expect(journalLine("round failed", thrown)).toBe("round failed, Error, code ECONNRESET");
-    expect(journalLine("round failed", { code: `x ${marker}`, status: marker })).toBe("round failed");
+    // Values shaped like a name or a code but not known ones are dropped.
+    class DiagMarker extends Error {}
+    const shaped = Object.assign(new DiagMarker("x"), { name: "DiagMarker", code: "DIAGMARKER_LEAK", status: 7 });
+    expect(journalLine("round failed", shaped)).toBe("round failed");
+  });
+});
+
+describe("the co-sign queue each round", () => {
+  // Review findings wait-for-owner-refill-indexes and
+  // require-valid-tip-before-queue-expiry: an expired request still holds its
+  // inputs until the chain settles it.
+  const mine = "72f95fe34336b7bcecb53daad2515266aa44c6c258abec795e84008f2621a0ab";
+  const theirs = "9c1f0c3b5e6a7d8e9f00112233445566778899aabbccddeeff00112233445566";
+  const validUntil = Date.parse("2026-12-11T10:24:00Z");
+  const row = (id: string, vault: string) => ({ id, request: { id, vault, validUntil } });
+  const never = async () => {
+    throw new Error("looked up a request that is still valid");
+  };
+
+  it("keeps a request waiting until the tip is a slot past its validity end", async () => {
+    expect(await reconcileQueue([row(mine, "agent-3")], "agent-3", validUntil + 1000, never)).toEqual({ waiting: mine, retire: [], unresolved: [] });
+  });
+
+  it("retires an expired request only when the chain settles it", async () => {
+    const after = validUntil + 1001;
+    expect(await reconcileQueue([row(mine, "agent-3")], "agent-3", after, async () => false)).toEqual({ waiting: undefined, retire: [{ id: mine, landed: false }], unresolved: [] });
+    expect(await reconcileQueue([row(mine, "agent-3")], "agent-3", after, async () => true)).toEqual({ waiting: undefined, retire: [{ id: mine, landed: true }], unresolved: [] });
+    expect(await reconcileQueue([row(mine, "agent-3")], "agent-3", after, async () => null)).toEqual({
+      waiting: mine,
+      retire: [],
+      unresolved: [{ id: mine, why: "unchecked" }],
+    });
+  });
+
+  it("retires nothing when the tip's time cannot be read", async () => {
+    await expect(reconcileQueue([row(mine, "agent-3")], "agent-3", Number.NaN, async () => false)).rejects.toThrow(/tip/);
+  });
+
+  it("counts an unreadable queue file as waiting and leaves another vault's request alone", async () => {
+    expect(await reconcileQueue([{ id: mine, problem: "unreadable (Unexpected end of JSON input)" }, row(theirs, "agent-1")], "agent-3", validUntil + 5000, never)).toEqual({
+      waiting: mine,
+      retire: [],
+      unresolved: [{ id: mine, why: "unreadable" }],
+    });
   });
 });

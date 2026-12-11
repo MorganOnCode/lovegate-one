@@ -12,6 +12,7 @@
 import { existsSync } from "node:fs";
 
 import { config as loadDotenv } from "dotenv";
+import { deserializeTx } from "@meshsdk/core-cst";
 import { type NetworkInput, YaciProvider } from "@meshsdk/core";
 import { describe, expect, it } from "vitest";
 
@@ -145,7 +146,7 @@ const lovelaceAt = async (provider: YaciProvider, address: string) =>
       // The next call, through the live agent's own payment step: built from
       // one read of the float and signed by the agent's wallet once the reserve holds.
       const sellerBefore = await lovelaceAt(provider, seller.address);
-      const call = await checkedCallPayment({ network, provider }, agent.wallet, seller.address, LIVE_ADA);
+      const call = await checkedCallPayment({ network, provider }, agent.wallet, seller.address, LIVE_ADA, await chainSlot(provider));
       if (!("signed" in call)) throw new Error(`the call was refused at ${call.refused.held} lovelace`);
       await call.signed.submit();
       await waitForHash(provider, call.signed.txHash);
@@ -176,11 +177,13 @@ const lovelaceAt = async (provider: YaciProvider, address: string) =>
       // the refill, then the connection drops before the answer arrives.
       const { provider, input, ctx, agent, deployment, vault } = await liveVault("10");
       let submits = 0;
+      let sentBytes = "";
       const lossy = new Proxy(provider, {
         get(target, prop) {
           if (prop === "submitTx") {
             return async (tx: string) => {
               submits++;
+              sentBytes = tx;
               await target.submitTx(tx);
               throw JSON.stringify({ code: "ECONNRESET", message: "socket hang up" });
             };
@@ -202,8 +205,9 @@ const lovelaceAt = async (provider: YaciProvider, address: string) =>
       if (first.state !== "spent" || first.value.status !== "unknown") throw new Error(`expected an unknown outcome, got ${JSON.stringify(first)}`);
       const sent = first.value as { status: "unknown"; txHash: string };
       expect(hold.open?.txHash).toBe(sent.txHash);
-      // Held until the signed validity end, a slot after the chain's tip.
-      expect(hold.open!.until).toBeGreaterThan(await chainSlot(provider));
+      // Held until the validity end signed into the bytes that were sent,
+      // read here with Mesh's own decoder.
+      expect(hold.open!.until).toBe(Number(deserializeTx(sentBytes).body().ttl()));
       // Round 2: the lookup cannot be read, which proves nothing; the gate
       // keeps the would-be refill from being built or sent.
       const unreadable = async () => absentOrUnknown(JSON.stringify({ code: "ECONNRESET", message: "socket hang up" }));

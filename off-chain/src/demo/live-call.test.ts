@@ -1,6 +1,7 @@
+import { KoiosProvider } from "@meshsdk/core";
 import { describe, expect, it } from "vitest";
 
-import { refillSeen } from "./live-call.js";
+import { refillSeen, txLookup } from "./live-call.js";
 
 // Review finding reconcile-refill-before-reading-spend-state: a held refill is
 // released as landed only once the next decision's reads can see it.
@@ -17,13 +18,17 @@ describe("whether a held refill is seen", () => {
   // A Blockfrost-compatible provider: `tx` answers the transaction's own path
   // (txs/<hash>), `listed` the address views. fetchTxInfo reads the outputs
   // path too; on preprod that second read can 404 after the first found it.
+  // `history` answers an address's recent transactions (addresses/<a>/transactions).
   const chain = (
     tx: () => Promise<{ hash?: unknown }>,
     listed: Record<string, string[] | "404">,
+    history: Record<string, string[]> = {},
   ) => ({
     get: async (url: string) => {
-      if (url !== `txs/${H}`) throw new Error(`unexpected read ${url}`);
-      return tx();
+      if (url === `txs/${H}`) return tx();
+      const a = /^addresses\/(addr_test1[0-9a-z]+)\/transactions\?order=desc&count=100$/.exec(url)?.[1];
+      if (a) return (history[a] ?? []).map((tx_hash) => ({ tx_hash }));
+      throw new Error(`unexpected read ${url}`);
     },
     fetchTxInfo: () => Promise.reject(notFound),
     fetchAddressUTxOs: async (address: string) => {
@@ -49,6 +54,16 @@ describe("whether a held refill is seen", () => {
     expect(await seen(chain(async () => ({ hash: "00".repeat(32) }), both))).toBe(null);
   });
 
+  it("is seen when an output it made was already spent but the address history names it", async () => {
+    // Review finding recognize-indexed-then-spent-refill: an owner's limits
+    // change can spend the vault's continuation before the agent looks.
+    const later = "9c1f0c3b5e6a7d8e9f00112233445566778899aabbccddeeff00112233445566";
+    expect(
+      await seen(chain(async () => ({ hash: H }), { [vault.deployment.float]: [H], [vault.address]: [later] }, { [vault.address]: [later, H] })),
+    ).toBe(true);
+    expect(await seen(chain(async () => ({ hash: H }), { [vault.deployment.float]: [H], [vault.address]: [later] }, { [vault.address]: [later] }))).toBe(null);
+  });
+
   it("is unknown when the transaction is found but a later read answers 404", async () => {
     expect(await seen(chain(async () => ({ hash: H }), { [vault.address]: "404", [vault.deployment.float]: [H] }))).toBe(null);
   });
@@ -56,5 +71,24 @@ describe("whether a held refill is seen", () => {
   it("is absent only for the provider's 404 for the transaction", async () => {
     expect(await seen(chain(() => Promise.reject(notFound), {}))).toBe(false);
     expect(await seen(chain(() => Promise.reject(JSON.stringify({ code: "ETIMEDOUT", message: "timeout" })), {}))).toBe(null);
+  });
+});
+
+describe("one transaction's own lookup on Koios", () => {
+  // Review finding retire-unanswered-koios-requests: Koios answers tx_info
+  // for an unknown hash with an empty list, which is a plain "none".
+  const H = "72f95fe34336b7bcecb53daad2515266aa44c6c258abec795e84008f2621a0ab";
+  const koios = (answer: () => Promise<unknown>) =>
+    Object.assign(Object.create(KoiosProvider.prototype) as KoiosProvider, {
+      post: async (url: string, body: unknown) => {
+        if (url !== "tx_info" || JSON.stringify(body) !== JSON.stringify({ _tx_hashes: [H] })) throw new Error(`unexpected read ${url}`);
+        return answer();
+      },
+    });
+  it("is absent for an empty answer, seen for its own row, and unknown for anything else", async () => {
+    expect(await txLookup(koios(async () => []), H)).toBe(false);
+    expect(await txLookup(koios(async () => [{ tx_hash: H }]), H)).toBe(true);
+    expect(await txLookup(koios(async () => ({ error: "x" })), H)).toBe(null);
+    expect(await txLookup(koios(() => Promise.reject(JSON.stringify({ code: "ETIMEDOUT" }))), H)).toBe(null);
   });
 });
