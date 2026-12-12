@@ -78,6 +78,11 @@ type Block = { height: number; hash: string };
  */
 type Search = {
   followed: Set<string>;
+  /**
+   * Every input `txHash` and the followed transactions after it spent: an
+   * outputs view that still lists one is from before that spend.
+   */
+  consumed: Set<string>;
   /** Transactions of the frontier block that spent nothing followed yet: Koios gives no order within a block. */
   unplaced: Moves[];
   frontier: Block;
@@ -405,7 +410,6 @@ export async function addressReflects(provider: ChainProvider, address: string, 
       return false;
     }
   }
-  if (listed.size === 0) return false;
   // A read that fails keeps the last verified search; only a block shown
   // replaced or gone starts it over.
   try {
@@ -535,7 +539,7 @@ export async function addressReflects(provider: ChainProvider, address: string, 
       if (!full) break;
     }
     if (found) {
-      // A listed output is on chain, and its transaction descends from
+      // The listed outputs are on chain, and their transactions descend from
       // `txHash`'s by the inputs read: no history needs to hold still for that.
       searches.delete(key);
       return true;

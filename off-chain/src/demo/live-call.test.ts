@@ -17,7 +17,8 @@ describe("whether a held refill is seen", () => {
   };
   // What Mesh throws (parseHttpError's JSON text) for a lookup the provider answered 404.
   const notFound = JSON.stringify({ data: { status_code: 404, error: "Not Found" }, headers: {}, status: 404 });
-  const utxoOf = (txHash: string) => ({ input: { txHash, outputIndex: 0 } });
+  // A listed output as `txHash`, or `txHash#index` where the index matters.
+  const utxoOf = (ref: string) => ({ input: { txHash: ref.slice(0, 64), outputIndex: Number(ref.split("#")[1] ?? 0) } });
   // A Blockfrost-compatible provider: `tx` answers the transaction's own path
   // (txs/<hash>), `listed` the address views. fetchTxInfo reads the outputs
   // path too; on preprod that second read can 404 after the first found it.

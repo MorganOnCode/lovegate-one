@@ -2,7 +2,8 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 
-import { failureOf, receiptOf, stoppedBeforeSigning } from "./owner-receipt.js";
+import { journalLine } from "./live-round.js";
+import { confirmedThrough, failureOf, receiptOf, stoppedBeforeSigning } from "./owner-receipt.js";
 
 // The live demo's owner signer: it lets the hosted console run the owner's
 // five commands (co-sign a queued refill, freeze, unfreeze, change a vault's
@@ -25,11 +26,19 @@ import { failureOf, receiptOf, stoppedBeforeSigning } from "./owner-receipt.js";
 
 export { failureOf, receiptOf };
 
-export type VaultInfo = { name: string; ada: boolean };
+/** A vault in the record: `id` is its identity as a press names it (vaultIdentity). */
+export type VaultInfo = { name: string; ada: boolean; id: string };
+
+/** What a press was made for: the fleet the page showed and, for a vault's own action, that vault. */
+export type Target = { fleet: string; vault: string | null };
 
 export type OwnerSignerOptions = {
-  /** Runs `cli.ts <argv>` for the deployment of `fleet` only and reports each output line, then the exit code. */
-  run: (argv: string[], line: (text: string) => void, fleet: string) => Promise<number>;
+  /**
+   * Runs `cli.ts <argv>` and reports each output line, then the exit code.
+   * `target` is the fleet, and for a vault's own action the vault, the press
+   * was made for: the command checks every record it reads against them.
+   */
+  run: (argv: string[], line: (text: string) => void, target: Target) => Promise<number>;
   /** The vaults in the deployment record, read when a limits change asks. */
   vaults: () => VaultInfo[];
   /** The deployment this signer acts on, for the page to compare with its own. */
@@ -39,11 +48,13 @@ export type OwnerSignerOptions = {
   /** Shown by GET /owner/info. */
   connection: string;
   /**
-   * Removes a queued refill's file; false when no such request waits. `how`
-   * says why, for the service log: declined by the owner, or cleared after
-   * its co-sign was already on chain.
+   * Removes a queued refill's file from the record of fleet `fleet` only;
+   * false when no such request waits, "other-fleet" when the record now
+   * holds another fleet (nothing is removed). `how` says why, for the
+   * service log: declined by the owner, or cleared after its co-sign was
+   * already on chain.
    */
-  decline: (id: string, how: "declined" | "cleared") => boolean;
+  decline: (id: string, how: "declined" | "cleared", fleet: string) => boolean | "other-fleet";
   /** The one vault "Add 50 test ADA" funds: the live agent's. Null: no deposits. */
   depositVault: string | null;
   /** Whether an unexpired refill request for this vault waits for the owner. */
@@ -103,6 +114,8 @@ export type Job = {
   action: string;
   /** The fleet the press was checked for and the command ran on. */
   fleet: string;
+  /** For a vault's own action, the vault it was made for (vaultIdentity); otherwise null. */
+  vault: string | null;
   state: "running" | "done" | "failed";
   /** Receipt lines: stages and transaction hashes, never raw output. */
   log: string[];
@@ -222,7 +235,7 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
     try {
       opts.unreconciled.set(u);
     } catch (err) {
-      console.error(`keeping the owner step: ${quietFailure(err)}`);
+      console.error(journalLine(`keeping the owner step`, err));
     }
   };
 
@@ -243,7 +256,7 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
     try {
       u = memo ?? opts.unreconciled.get();
     } catch (err) {
-      console.error(`reading the kept owner step: ${quietFailure(err)}`);
+      console.error(journalLine(`reading the kept owner step`, err));
       return UNREADABLE;
     }
     if (!u || u.kind === "unreadable" || running) return u;
@@ -271,7 +284,6 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
             keep(u);
           }
         }
-        if (u.confirmed && !(u.kind === "limits" ? opts.recorded(u.hash!) : !opts.queued(u.hash!))) return u;
       }
       // A confirmed step's bookkeeping is owed to the record of its own
       // fleet: it stays while another fleet is shown, and settles only once
@@ -285,7 +297,7 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
         if (opts.fleet() !== now) return u;
       }
     } catch (err) {
-      console.error(`settling the kept owner step ${u.hash ?? ""}: ${quietFailure(err)}`);
+      console.error(journalLine(`settling the kept owner step ${u.hash ?? ""}`, err));
       return u;
     }
     keep(null);
@@ -336,11 +348,13 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
         return json(200, {
           connection: opts.connection,
           fleet,
-          actions: ["cosign", "freeze", "unfreeze", "limits"],
+          actions: ["cosign", "freeze", "unfreeze", "limits", "deposit", "decline"],
+          depositVault: opts.depositVault,
           running: running?.id ?? null,
           latest: latest?.id ?? null,
           unresolved: unresolved?.id ?? null,
           unresolvedFleet: unresolved?.fleet ?? null,
+          unreconciled: kept,
         });
       }
       const jobRead = /^\/owner\/jobs\/([0-9a-f]{16})$/.exec(path);
@@ -371,19 +385,35 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
       } catch {
         return json(400, { error: "the body must be a small JSON object" });
       }
+      // A press delivered again (a retried POST, a replayed request) gets the
+      // job it already started, never a second signature. It is matched on
+      // the exact operation (path, with a co-sign's full request hash, and
+      // body) and the target it named (fleet, and vault for a vault's own
+      // action), before any admission check, whose answers may have changed
+      // since the first delivery: only an exact match returns without one.
+      // The match lasts as long as the job is retained: the latest KEEP_JOBS
+      // jobs, until the signer restarts; after that the id is unknown, as GET
+      // /owner/requests says.
+      const requestId = String(req.headers["x-owner-request"] ?? "");
+      const op = `${operationOf(path, body)} for ${String(req.headers["x-owner-fleet"] ?? "")} ${String(req.headers["x-owner-vault"] ?? "")}`;
+      const earlier = requestId ? [...jobs.values()].find((j) => j.request === requestId) : undefined;
+      if (earlier) {
+        return ops.get(earlier.id) === op ? json(200, earlier) : json(409, { error: "this request id already started another action", job: earlier.id });
+      }
       // Every write names the fleet the page showed when the press was made;
       // the server acts only for that fleet, so a record replaced in between
       // never receives a press, or a queue removal, meant for the one before.
       const shown = req.headers["x-owner-fleet"];
       if (req.method === "POST") {
-        if (typeof shown !== "string" || shown === "") return json(400, { error: "an owner press names the fleet it was made for" });
         let fleet: string | null = null;
         try {
           fleet = opts.fleet();
         } catch {
           fleet = null;
         }
-        if (fleet === null || fleet !== shown) return json(409, { error: "the fleet this page shows is not the one this server signs for; refresh before acting" });
+        if (typeof shown !== "string" || shown === "" || fleet === null || fleet !== shown) {
+          return json(409, { error: "the page shows another fleet than the one this signer acts on; refresh the page before acting" });
+        }
       }
       const decline = /^\/owner\/decline\/([^/]+)$/.exec(path);
       if (decline) {
@@ -407,25 +437,14 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
         }
         const cleared = open?.confirmed === true && open.hash === decline[1];
         try {
-          if (!opts.decline(decline[1]!, cleared ? "cleared" : "declined")) return json(404, { error: "no such request is waiting" });
+          const removed = opts.decline(decline[1]!, cleared ? "cleared" : "declined", shown as string);
+          if (removed === "other-fleet") return json(409, { error: "the page shows another fleet than the one this signer acts on; refresh the page before acting" });
+          if (!removed) return json(404, { error: "no such request is waiting" });
         } catch (err) {
-          console.error(`removing request ${decline[1]}: ${quietFailure(err)}`);
+          console.error(journalLine(`removing request ${decline[1]}`, err));
           return json(500, { error: "the request's file could not be removed" });
         }
         return cleared ? json(200, { cleared: decline[1], note: "it was already co-signed on chain; only its queue file was removed" }) : json(200, { declined: decline[1] });
-      }
-      // A press delivered again (a retried POST, a replayed request) gets the
-      // job it already started, never a second signature. It is matched on
-      // the exact operation (path, with a co-sign's full request hash, and
-      // body) before the checks of the queue and vaults, whose answers may
-      // have changed since the first delivery. The match lasts as long as
-      // the job is retained: the latest KEEP_JOBS jobs, until the signer
-      // restarts; after that the id is unknown, as GET /owner/requests says.
-      const requestId = String(req.headers["x-owner-request"] ?? "");
-      const op = operationOf(path, body);
-      const earlier = requestId ? [...jobs.values()].find((j) => j.request === requestId) : undefined;
-      if (earlier) {
-        return ops.get(earlier.id) === op ? json(200, earlier) : json(409, { error: "this request id already started another action", job: earlier.id });
       }
       const open = /^\/owner\/(deposit|cosign\/|limits)/.test(path) ? await unreconciled() : null;
       if (open) {
@@ -464,17 +483,12 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
       // When it cannot be kept, nothing is sent.
       const step = cmd.argv[0] === "cosign" ? "cosign" : cmd.argv[0] === "vault-limits" ? "limits" : null;
       if (step) {
-        let fleet: string | null = null;
-        try {
-          fleet = opts.fleet();
-        } catch {
-          fleet = null;
-        }
-        const u: Unreconciled = { fleet, kind: step, vault: step === "cosign" ? null : cmd.argv[1]!, hash: step === "cosign" ? cmd.argv[1]! : null, confirmed: false, signed: false };
+        // Kept for the fleet the press was made for, never a later reading.
+        const u: Unreconciled = { fleet: shown as string, kind: step, vault: step === "cosign" ? null : cmd.argv[1]!, hash: step === "cosign" ? cmd.argv[1]! : null, confirmed: false, signed: false };
         try {
           opts.unreconciled.set(u);
         } catch (err) {
-          console.error(`keeping the owner step before sending: ${quietFailure(err)}`);
+          console.error(journalLine(`keeping the owner step before sending`, err));
           return json(503, { error: "the server could not keep a record of this step before sending it; nothing was sent" });
         }
         memo = u;
@@ -489,7 +503,8 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
         id: randomBytes(8).toString("hex"),
         ...(/^[0-9a-f]{16}$/.test(requestId) ? { request: requestId } : {}),
         action: cmd.action,
-        fleet,
+        fleet: shown as string,
+        vault: vaultId,
         state: "running",
         log: [],
         startedAt: Date.now(),
@@ -506,6 +521,8 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
       running = job;
       latest = job;
       const raw: string[] = [];
+      // Whether the command said it signed: before that it sends nothing.
+      let signed = false;
       let exit: number | undefined;
       const line = (text: string) => {
         raw.push(text);
@@ -525,7 +542,7 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
         }
       };
       void opts
-        .run(cmd.argv, line, fleet)
+        .run(cmd.argv, line, { fleet: shown as string, vault: vaultId })
         .then((code) => {
           exit = code;
           job.state = code === 0 ? "done" : "failed";
@@ -534,8 +551,27 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
           job.state = "failed";
         })
         .finally(() => {
+          // A command that stopped before it signed sent nothing: this
+          // process read every line it printed. A co-sign that confirmed and
+          // then failed may have left its queue file: remove it once more
+          // here. The kept step stays until the queue no longer lists it.
+          const open = memo;
+          if (job.state === "failed" && owns(open)) {
+            if (!open.confirmed && !signed) keep(null);
+            else if (open.confirmed && open.kind === "cosign" && open.hash === cmd.argv[1]) {
+              try {
+                opts.decline(open.hash, "cleared", shown as string);
+              } catch (err) {
+                console.error(journalLine(`clearing request ${open.hash}`, err));
+              }
+            }
+          }
           if (job.state === "failed") job.log.push(`failed: ${failureOf(cmd.argv[0]!, raw, exit)}`);
-          if (job.state === "failed" && !stoppedBeforeSigning(job.log)) unresolved = job;
+          // A step kept as confirmed, or a receipt showing every transaction
+          // on chain, has a known outcome: only the bookkeeping after it
+          // failed, and a kept step holds what relies on it until the files agree.
+          const known = (owns(memo) && memo.confirmed) || confirmedThrough(cmd.argv[0]!, job.log);
+          if (job.state === "failed" && !stoppedBeforeSigning(job.log) && !known) unresolved = job;
           job.endedAt = Date.now();
           running = undefined;
         });

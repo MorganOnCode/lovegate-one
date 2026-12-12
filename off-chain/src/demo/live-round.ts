@@ -55,9 +55,7 @@ export async function signCallKeepingReserve<T extends { fee: bigint | string }>
   sign: (built: T) => Promise<unknown>,
 ): Promise<{ signed: T } | { refused: { held: bigint; fee: bigint } }> {
   const held = payer.utxos.reduce((sum, u) => sum + u.value.lovelace, 0n);
-  // A payment with an end of validity can be known to have lapsed (settle).
-  const parts = [output({ address: to, value: [{ unit: "lovelace", quantity: price.toString() }] }), validity({ until: Date.now() + PAYMENT_TTL_MS })];
-  const built = await builder.build(parts, { payer });
+  const built = await build();
   const fee = BigInt(built.fee);
   if (!keepsReserve(held, price, fee)) return { refused: { held, fee } };
   await sign(built);

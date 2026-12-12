@@ -13,7 +13,9 @@ const BEFORE_SIGNING = "refused before signing";
  * this process.
  */
 export function receiptOf(line: string): string | null {
-  const step = /^\s*(fleet (?:un)?frozen \((?:propose|apply)\)|owner co-signed refill|vault [A-Za-z0-9_-]+ limits changed)(?: [0-9a-f]{64})?: ([0-9a-f]{64})$/.exec(line);
+  const stage = /^\s*stage: (built|signed|sent|confirmed)(?: ([0-9a-f]{64}))?$/.exec(line);
+  if (stage) return `stage: ${stage[1]}${stage[2] ? ` ${stage[2]}` : ""}`;
+  const step = /^\s*(fleet (?:un)?frozen \((?:propose|apply)\)|owner co-signed refill|vault [A-Za-z0-9_-]+ (?:limits changed|deposit of \d+ ADA))(?: [0-9a-f]{64})?: ([0-9a-f]{64})$/.exec(line);
   if (step) return `${step[1]}: ${step[2]}`;
   const wait = /waiting until (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z) to apply/.exec(line);
   if (wait) return `waiting until ${wait[1]} to apply`;
@@ -21,7 +23,7 @@ export function receiptOf(line: string): string | null {
 }
 
 /** A receipt line of a step that went on chain: its signature was used. */
-const CONFIRMED = /^(fleet (un)?frozen \((propose|apply)\)|owner co-signed refill|vault [A-Za-z0-9_-]+ limits changed): [0-9a-f]{64}$/;
+const CONFIRMED = /^(fleet (un)?frozen \((propose|apply)\)|owner co-signed refill|vault [A-Za-z0-9_-]+ (limits changed|deposit of \d+ ADA)): [0-9a-f]{64}$|^stage: confirmed [0-9a-f]{64}$/;
 
 /**
  * A failed command's cause in a few fixed words, from its output `lines` and
@@ -34,14 +36,14 @@ const CONFIRMED = /^(fleet (un)?frozen \((propose|apply)\)|owner co-signed refil
  */
 export function failureOf(action: string, lines: string[], code: number | undefined): string {
   const text = lines.join("\n");
-  const unknown = /^outcome unknown: ([0-9a-f]{64})$/m.exec(text);
+  const unknown = /^outcome unknown: ([0-9a-f]{64})$/m.exec(text) ?? /could not confirm transaction ([0-9a-f]{64}); its outcome is unknown/.exec(text);
   if (unknown) return `it submitted transaction ${unknown[1]}, but the provider was over its limit and the chain does not show it yet: outcome unknown, so check that hash before acting again`;
   const signedNothing = action === "cosign" && !lines.some((l) => CONFIRMED.test(receiptOf(l) ?? ""));
   if (signedNothing && code === PRE_SIGN_EXIT.mismatch) return `${BEFORE_SIGNING}: the request does not match its transaction or has expired`;
   if (signedNothing && code === PRE_SIGN_EXIT.notARequest) return `${BEFORE_SIGNING}: that is not a co-sign request id`;
   // The fleet is checked as each command starts, before it signs anything.
   if (code === FLEET_CHANGED_EXIT && !lines.some((l) => CONFIRMED.test(receiptOf(l) ?? ""))) {
-    return `${BEFORE_SIGNING}: the deployment record now names another fleet than the page showed; refresh the page`;
+    return `${BEFORE_SIGNING}: the deployment record no longer holds the fleet or vault the page showed; refresh the page`;
   }
   return "it stopped, and a transaction may already be submitted: refresh and check the fleet, the queue and the vault on chain before acting again";
 }
@@ -53,4 +55,23 @@ export function failureOf(action: string, lines: string[], code: number | undefi
  */
 export function stoppedBeforeSigning(log: string[]): boolean {
   return (log.at(-1) ?? "").startsWith(`failed: ${BEFORE_SIGNING}:`) && !log.slice(0, -1).some((l) => CONFIRMED.test(l));
+}
+
+/**
+ * Whether a job's receipt shows every transaction its command needed on
+ * chain, so a failure after it was only the bookkeeping and its outcome is
+ * known: a freeze or unfreeze's applied change (its proposal alone is half
+ * of it), or, for any other command, each transaction it named confirmed.
+ */
+export function confirmedThrough(action: string, log: string[]): boolean {
+  if (action === "freeze" || action === "unfreeze") return log.some((l) => /^fleet (un)?frozen \(apply\): [0-9a-f]{64}$/.test(l));
+  const confirmed = new Map<string, boolean>();
+  for (const l of log) {
+    const stage = /^stage: (built|signed|sent|confirmed) ([0-9a-f]{64})$/.exec(l);
+    const step = stage ? null : /^.+: ([0-9a-f]{64})$/.exec(l);
+    const hash = stage?.[2] ?? step?.[1];
+    if (!hash) continue;
+    confirmed.set(hash, (confirmed.get(hash) ?? false) || (step !== null && CONFIRMED.test(l)) || stage?.[1] === "confirmed");
+  }
+  return confirmed.size > 0 && [...confirmed.values()].every(Boolean);
 }

@@ -2,11 +2,12 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 
 import { type BuiltTx, type MeshWallet, type NetworkInput, output, ScriptEvaluationError, type ScriptFailure, TxBuilder } from "@meshsdk/core";
 
-import { AgentClient, cosignAndSubmit, floatHoldings, type PendingCosign, RefusedBeforeSigning, retireCosigned } from "./agent.js";
+import { AgentClient, cosignAndSubmit, FLEET_CHANGED_EXIT, floatHoldings, type PendingCosign, RefusedBeforeSigning, retireCosigned } from "./agent.js";
 import { hasBundledBlueprint } from "./blueprint.js";
 import { Drip, dripSummary, releasable } from "./drip.js";
 import { trailFileName, trailFiles, vaultHistory } from "./history.js";
 import { contextOf, type DeploymentRecord, fleetOf } from "./deployment.js";
+import { dripRegisteredLabel, networkIdOf, settingsPinsOf, vaultPinsOf } from "./verify.js";
 import { recordOffOriginal, recordOffTarget } from "./demo/live-boundary.js";
 import {
   type ChainProvider,
@@ -17,7 +18,6 @@ import {
   FleetChanged,
   loadAgentKeys,
   loadDeployment,
-  failAndExit,
   loadEnv,
   newMnemonic,
   pendingPath,
@@ -31,7 +31,7 @@ import {
   waitForTx,
   walletFromMnemonic,
 } from "./node.js";
-import { unknownSubmitHash } from "./providers.js";
+import { failureText, unknownSubmitHash } from "./providers.js";
 import {
   ADA_BUDGET,
   assertFeeConfigValid,
@@ -93,7 +93,8 @@ function record(c: Ctx): DeploymentRecord {
   const d = loadDeployment(name);
   if (!d) throw new Error(`No deployment for ${name} yet: run protocol-init and fleet-init first`);
   const off = offTarget(d);
-  if (off) throw new Error(`${off}; nothing was signed`);
+  // Read before anything is built: a refusal here signed nothing, and says so by its exit code.
+  if (off) throw new FleetChanged(`${off}; nothing was signed`, FLEET_CHANGED_EXIT);
   return d;
 }
 
@@ -104,7 +105,7 @@ function record(c: Ctx): DeploymentRecord {
  * confirmed transaction is written into it: a record replaced in between is
  * another fleet's, and gets neither the signature nor the bookkeeping.
  */
-function offTarget(d: DeploymentRecord): string | null {
+function offTarget(d: DeploymentRecord | null): string | null {
   return recordOffTarget(d, { fleet: process.env.CARDANO_INIT_EXPECT_FLEET, vault: process.env.CARDANO_INIT_EXPECT_VAULT });
 }
 
@@ -115,9 +116,11 @@ function offTarget(d: DeploymentRecord): string | null {
  */
 function logTx(d: DeploymentRecord, label: string, txHash: string, change: (current: DeploymentRecord) => void = () => {}): void {
   const saved = updateDeployment(d.network, (current) => {
-    const next = current ?? d;
-    const off = offTarget(next);
+    // Checked on the record as it is on disk: a press's command never makes
+    // a missing one again from its own copy.
+    const off = offTarget(current);
     if (off) throw new Error(`${off}; the confirmed transaction ${txHash} is not written into it`);
+    const next = current ?? d;
     change(next);
     next.txs.push({ label, txHash, at: new Date().toISOString() });
     return next;
@@ -683,6 +686,6 @@ main().catch((err) => {
   // the owner signer passes on, naming the hash to check before acting again.
   const unknown = unknownSubmitHash(err);
   if (unknown) console.error(`outcome unknown: ${unknown}`);
-  console.error(err instanceof Error ? err.message : err);
+  console.error(failureText(err));
   process.exit(err instanceof RefusedBeforeSigning || err instanceof FleetChanged ? err.exitCode : 1);
 });

@@ -16,7 +16,7 @@ import {
 import { type DeploymentRecord, parseDeployment, serializeDeployment } from "./deployment.js";
 import { FLEET_CHANGED_EXIT, isPendingId, type PendingCosign, PRE_SIGN_EXIT, queueRow, type QueueRow, RefusedBeforeSigning } from "./agent.js";
 import { fleetIdentity } from "./demo/live-boundary.js";
-import { blockfrostAt, blockfrostUrlServes, demeterUrl, httpsBaseUrl, requestRate } from "./providers.js";
+import { blockfrostAt, blockfrostUrlServes, DEFAULT_PER_SECOND, demeterUrl, failureText, httpsBaseUrl, pacedBlockfrost, requestRate } from "./providers.js";
 import { describeProvider, mergeEnvSources, type ProviderConfig, providerEnvFile, readEnvFile } from "./provider-env.js";
 
 // Node-only helpers: configuration from the environment, the chain provider,
@@ -39,7 +39,6 @@ export type Network = keyof typeof NETWORK_IDS;
 //   • BLOCKFROST_PROJECT_ID  Blockfrost
 //   • otherwise              Koios's public API (KOIOS_API_KEY optional)
 export type ChainProvider = BlockfrostProvider | YaciProvider | KoiosProvider;
-
 
 export type NodeEnv = {
   network: Network;

@@ -57,7 +57,7 @@ describe("the owner signer's command for a fleet the deployment record no longer
     const connection = describeConnection({ network: "preview", provider: { kind: "yaci", url } } as NodeEnv);
     const lines: string[] = [];
     const run = ownerCliRunner(ownerChildEnv(connection, base), join(root, "off-chain"));
-    const code = await run(["freeze"], (l) => lines.push(l), `devnet:${"4d".repeat(32)}#0`);
+    const code = await run(["freeze"], (l) => lines.push(l), { fleet: `devnet:${"4d".repeat(32)}#0`, vault: null });
 
     expect(lines.join("\n")).toContain(`This command was checked for fleet devnet:${"4d".repeat(32)}#0, but the deployment record now names devnet:${committed.fleet.seedUtxo.txHash}#${committed.fleet.seedUtxo.outputIndex};`);
     expect(code).toBe(FLEET_CHANGED_EXIT);

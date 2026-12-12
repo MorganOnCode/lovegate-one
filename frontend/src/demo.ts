@@ -259,7 +259,7 @@ function skeleton(): void {
               <div class="av" aria-hidden="true" id="hero-av"></div>
               <div>
                 <h2 id="hero-name"></h2>
-                <p>Buys data from a paid API, one call at a time. Runs on this server.</p>
+                <p id="hero-role">Buys data from a paid API, one call at a time. Runs on this server.</p>
               </div>
             </div>
             <span class="pill" id="hero-pill"></span>
@@ -596,7 +596,14 @@ async function runOwner(place: OwnerPlace, kind: string, path: string, body?: un
   try {
     res = await fetch(`/api/owner${path}`, {
       method: "POST",
-      headers: { "content-type": "application/json", "x-owner-request": requestId, "x-owner-fleet": fleet, ...(target.vault ? { "x-owner-vault": target.vault } : {}) },
+      headers: {
+        "content-type": "application/json",
+        "x-owner-request": requestId,
+        "x-owner-fleet": fleet,
+        // The signer runs nothing pressed on a reading older than its latest job.
+        "x-owner-after": S.signerLatest ?? "none",
+        ...(target.vault ? { "x-owner-vault": target.vault } : {}),
+      },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     job = await res.json();
@@ -647,14 +654,20 @@ async function followJob(job: PageJob): Promise<void> {
   S.job = done;
   await trackSettled(done);
   S.job = null;
-  // A result changes this page's figures only while it shows what was pressed for.
+  // A result changes this page's figures only while it shows what was
+  // pressed for, and moves money on screen only for the agent featured now.
   const here = onTarget(job.target);
-  const elsewhere = here ? "" : " (for the fleet or vault shown when it was pressed, which this page no longer shows)";
+  const featured = here && (job.target!.vault === null || Boolean(S.hero && vaultIdentity(S.hero) === job.target!.vault));
+  const elsewhere = !here
+    ? " (for the fleet or vault shown when it was pressed, which this page no longer shows)"
+    : !featured && job.target?.name
+      ? ` (for ${job.target.name})`
+      : "";
   if (done.state === "done") {
     endPress(job.requestId);
     if (here) settled(job.kind, job.path);
     S.receipts[job.place] = { ok: true, text: `${DONE_TEXT[job.kind] ?? "Done"}${elsewhere}`, hashes, at: Date.now() };
-    if (here) ownerLanded(done, hashes);
+    if (featured) ownerLanded(done, hashes);
   } else if (chainDone(job.kind, hashes)) {
     // Every transaction the action needed is on chain; only the server's own
     // bookkeeping after it failed. Nothing is left to sign, so owner actions
@@ -667,7 +680,7 @@ async function followJob(job: PageJob): Promise<void> {
       S.limitsStale = { vault: job.target.name, hash: changed.hash };
       S.limitsStaleAt = Date.now();
     }
-    if (here) ownerLanded(done, hashes);
+    if (featured) ownerLanded(done, hashes);
   } else if (failure.startsWith("refused before signing")) {
     endPress(job.requestId);
     S.receipts[job.place] = { ok: false, text: `Not signed: ${failure.replace(/^refused before signing: /, "")}.`, at: Date.now() };
@@ -833,13 +846,7 @@ function lockUnknown(what: string, missing: boolean, retry: () => void, failure 
   if (!failure) parts.push(again);
   if (missing) {
     const ok = h("button", { class: "btn quiet", type: "button" }, "I checked the chain: turn owner actions back on");
-    ok.addEventListener("click", () => {
-      remember(null);
-      S.unresolved = null;
-      box.hidden = true;
-      draw();
-      void refreshAfterOwner();
-    });
+    ok.addEventListener("click", () => void acknowledge(box));
     parts.push(" ", ok);
   }
   box.replaceChildren(...parts);
@@ -1527,7 +1534,9 @@ function heroFigures(d: DeploymentRecord): { vault: number | null; wallet: numbe
   const max = toAda(v.maxSpend);
   const since = counterStart(d, v, Date.now());
   const chain = S.vaults.get(v.name);
-  const f = S.live?.vault === v.name ? S.live.figures : null;
+  // Figures from a log that cannot be read now are not current: only the
+  // chain's own readings are shown then, and the rest is unknown.
+  const f = S.live?.vault === v.name && !S.liveError ? S.live.figures : null;
   // A reading from before the count began says nothing of this count's budget.
   const fNow = f && f.at >= since ? f : null;
   const cNow = chain?.open && chain.at >= since ? chain : null;
@@ -1774,6 +1783,9 @@ function draw(): void {
   // Hero
   $("#hero-av").textContent = initials(name);
   $("#hero-name").replaceChildren(name, " ", h("span", { class: "muted", style: "font-weight:400" }, "· research agent"));
+  $("#hero-role").textContent = S.liveError
+    ? "Buys data from a paid API, one call at a time. Its log cannot be read right now, so whether it runs is unknown."
+    : "Buys data from a paid API, one call at a time. Runs on this server.";
   pill($("#hero-pill"), st);
   const nowText =
     st === "unknown"
@@ -1875,15 +1887,11 @@ function draw(): void {
 
   drawRoster(d, st, live);
   drawStop(
-    !p
-      ? ""
-      : approving
-        ? `A refill request is still outstanding, and your approval of it ${approvalStage(approving)}. A freeze does not recall a transaction already sent.`
-        : S.ownerUnreadable
-          ? "A refill request is still outstanding, and this server cannot read its record of an earlier owner step. After a freeze the request can no longer be signed, and the agent asks again later."
-          : !asksYou
-            ? "A refill request is still outstanding and cannot be answered right now. After a freeze it can no longer be signed, and the agent asks again later."
-            : "A refill request is waiting for you: after a freeze it can no longer be signed, and the agent asks again later.",
+    p && approving
+      ? `A refill request is still outstanding, and your approval of it ${approvalStage(approving)}. A freeze does not recall a transaction already sent.`
+      : p && S.ownerUnreadable
+        ? "A refill request is still outstanding, and this server cannot read its record of an earlier owner step. After a freeze the request can no longer be signed, and the agent asks again later."
+        : freezeWarning(Boolean(p && asksYou)),
   );
   drawFeed(d, live);
   drawMore(d, v, feesText, asksYou);
@@ -1928,6 +1936,7 @@ function drawNoHero(d: DeploymentRecord): void {
   $("#step1 .num").textContent = "1";
   $("#hero-av").textContent = "";
   $("#hero-name").textContent = reading ? "Reading the agent…" : S.liveError || unmatched ? "Agent status unavailable" : "No live agent";
+  $("#hero-role").textContent = "Buys data from a paid API, one call at a time.";
   const pillEl = $("#hero-pill");
   if (reading || S.liveError || unmatched) {
     pillEl.className = "pill";
@@ -1954,15 +1963,7 @@ function drawNoHero(d: DeploymentRecord): void {
   drawRoster(d, "idle", null);
   // Counted from the log itself: a loop running for an unmatched vault still runs.
   $("#roster-count").textContent = `${d.vaults.length} agents · ${S.liveError ? "running unknown" : `${S.live?.running ? 1 : 0} running`}`;
-  // The Freeze warning is the fleet's: any request still in the queue, or that it cannot be checked.
-  const listed = S.queueFiles?.size ?? 0;
-  drawStop(
-    S.pendingError || S.queueFiles === null
-      ? "This page cannot read the refill queue right now, so it cannot check whether a refill request is outstanding. After a freeze such a request can no longer be signed, and its agent asks again later."
-      : listed > 0
-        ? `${listed === 1 ? "A refill request is" : `${listed} refill requests are`} still in the queue. After a freeze ${listed === 1 ? "it" : "they"} can no longer be signed, and the agent asks again later.`
-        : "",
-  );
+  drawStop(freezeWarning(false));
   drawFeed(d, null);
   $("#m-fees").replaceChildren();
   $("#m-limits-h").textContent = "Change the agent's limits";
@@ -2021,7 +2022,7 @@ function lastAction(d: DeploymentRecord, name: string, live: LiveStatus | null):
 
 function roleOf(v: VaultDeployment, isHero: boolean, closed: boolean): string {
   if (closed) return "Retired agent";
-  if (isHero) return "Research agent · runs on this server, shown at left";
+  if (isHero) return S.liveError ? "Research agent · whether it runs is unknown, shown at left" : "Research agent · runs on this server, shown at left";
   return `${v.interval === 86_400_000 ? "Daily" : v.interval === 3_600_000 ? "Hourly" : "Periodic"}-budget agent${S.liveError ? "" : " · no loop running"}`;
 }
 
@@ -2073,6 +2074,22 @@ function drawRoster(d: DeploymentRecord, heroSt: string, live: LiveStatus | null
 }
 
 /** `waiting` is the Freeze dialog's warning about an outstanding refill request, or "" for none. */
+/**
+ * The Freeze dialog's warning from the fleet's whole queue, since a freeze
+ * stops every agent: any request still listed, readable or not and for any
+ * vault, or that the queue cannot be read. `heroAsks`: the one listed request
+ * is the featured agent's, waiting for you.
+ */
+function freezeWarning(heroAsks: boolean): string {
+  if (S.pendingError || S.queueFiles === null) {
+    return "This page cannot read the refill queue right now, so it cannot check whether a refill request is outstanding. After a freeze such a request can no longer be signed, and its agent asks again later.";
+  }
+  const listed = S.queueFiles.size;
+  if (listed === 0) return "";
+  if (listed === 1 && heroAsks) return "A refill request is waiting for you: after a freeze it can no longer be signed, and the agent asks again later.";
+  return `${listed === 1 ? "A refill request is" : `${listed} refill requests are`} still in the queue. After a freeze ${listed === 1 ? "it" : "they"} can no longer be signed, and the agent asks again later.`;
+}
+
 function drawStop(waiting: string): void {
   const j = S.job;
   const dlg = $<HTMLDialogElement>("#dlg-freeze");
@@ -2410,13 +2427,18 @@ async function decline(id: string): Promise<void> {
   const since = tick();
   await readLive(true);
   S.declining = null;
+  // The queue read after it is this fleet's only while the page still shows
+  // the fleet the press was made for.
+  const sameFleet = Boolean(S.d && fleetIdentity(S.d) === fleet);
   // Presence is the queue's own file list from a read that began after the
   // answer: a request can be listed while its row is unreadable, so the rows
   // offered for signing do not say whether it is still there.
-  const fresh = S.queueAt > since && S.queueFiles !== null;
+  const fresh = sameFleet && S.queueAt > since && S.queueFiles !== null;
   const listed = fresh ? S.queueFiles!.has(id) : null;
   const still = !fresh ? "unread" : !listed ? "gone" : S.pending.some((p) => p.file === id) ? "waiting" : "unreadable";
-  if (answered?.ok) {
+  if (answered?.ok && !sameFleet) {
+    S.receipts.s3 = { ok: true, text: `Declined ${vault}'s request for the fleet shown when you pressed, which this page no longer shows`, at: Date.now() };
+  } else if (answered?.ok) {
     // Gone from the queue whatever the read after it said.
     S.consumed.add(id);
     S.pending = S.pending.filter((p) => p.file !== id);
@@ -2434,7 +2456,7 @@ async function decline(id: string): Promise<void> {
     const how = {
       unreadable: "is still in the queue, but its record cannot be read; it may not have been declined",
       gone: "is no longer in the queue; it may have been declined",
-      unread: "could not be read again; it may have been declined",
+      unread: sameFleet ? "could not be read again; it may have been declined" : "is in the queue of a fleet this page no longer shows, so it was not checked; it may have been declined",
     }[still];
     S.receipts.s3 = { ok: false, text: `Unknown: the server did not confirm a decline, and the request ${how}`, at: Date.now() };
   }

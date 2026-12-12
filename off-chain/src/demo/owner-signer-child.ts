@@ -20,16 +20,17 @@ export function ownerChildEnv(connection: string, base: NodeJS.ProcessEnv = proc
 }
 
 /**
- * Runs one owner action as its own CLI process, pinned to the fleet its press
- * was checked for, and resolves with the exit code. `cwd` is the folder the
+ * Runs one owner action as its own CLI process, pinned to the fleet (and vault)
+ * its press was checked for, and resolves with the exit code. `cwd` is the folder the
  * command reads its records from relative to (off-chain/ when hosted).
  */
 export function ownerCliRunner(childEnv: NodeJS.ProcessEnv, cwd?: string) {
-  return (argv: string[], line: (text: string) => void, fleet: string): Promise<number> =>
+  return (argv: string[], line: (text: string) => void, target: { fleet: string; vault: string | null }): Promise<number> =>
     new Promise((resolve, reject) => {
       // The arguments are checked words, passed as a list: no shell reads them.
-      // The command reads only the fleet this press was checked for (loadDeployment).
-      const env = { ...childEnv, CARDANO_INIT_EXPECT_FLEET: fleet };
+      // The command reads only the fleet this press was checked for
+      // (loadDeployment), and for a vault's own action only that vault (cli.ts).
+      const env = { ...childEnv, CARDANO_INIT_EXPECT_FLEET: target.fleet, CARDANO_INIT_EXPECT_VAULT: target.vault ?? "" };
       const child = spawn(process.execPath, ["--import", TSX, CLI, ...argv], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
       createInterface({ input: child.stdout }).on("line", line);
       createInterface({ input: child.stderr }).on("line", line);

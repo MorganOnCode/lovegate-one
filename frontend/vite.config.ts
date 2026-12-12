@@ -50,6 +50,20 @@ export const MESH_PACKAGES = ["@meshsdk/core", "@meshsdk/core-cst", "@meshsdk/co
 
 const KOIOS_REQUEST_HEADERS = new Set(["accept", "accept-encoding", "content-length", "content-type", "host"]);
 
+/** The last `bytes` of a growing log as whole lines: a cut-off first line is dropped. */
+function logTail(path: string, bytes: number): string[] {
+  const size = statSync(path).size;
+  const tail = Buffer.alloc(Math.min(size, bytes));
+  const fd = openSync(path, "r");
+  try {
+    readSync(fd, tail, 0, tail.length, size - tail.length);
+  } finally {
+    closeSync(fd);
+  }
+  const lines = tail.toString("utf-8").trimEnd().split("\n");
+  return size > tail.length ? lines.slice(1) : lines;
+}
+
 /**
  * The /koios relay's handling of each request and answer. A request carries
  * only the allowed headers, with Koios's key when one is set. The hosted demo
@@ -127,8 +141,9 @@ export function localFiles(network: Network, hosted: boolean): Plugin {
         const done = /^\/api\/pending\/([0-9a-f]{64})$/.exec(req.url ?? "");
         if (done && req.method === "DELETE") {
           // A queued request tells the agent its refill still waits. The
-          // hosted demo co-signs on the server, whose CLI removes the entry
-          // once the refill is readable, so this server removes none.
+          // hosted demo removes one only through the owner signer: its decline
+          // checks the page's origin and refuses while a co-sign runs, and its
+          // co-sign's CLI removes the entry once the refill is readable.
           if (hosted) return json(405, { error: "the owner signer removes a co-signed request; this server removes none" });
           rmSync(resolve(pendingDir, `${done[1]}.json`), { force: true });
           return json(200, { removed: done[1] });
@@ -205,7 +220,7 @@ export function consoleConfig({ command, isPreview }: ConfigEnv, env: Record<str
   const { pageKeys: keys, relay: blockfrost } =
     command === "serve" && !isPreview ? consoleProvider(env, network, relay) : { pageKeys: {}, relay: null };
   return {
-    envDir: root,
+    envDir: envRoot,
     resolve: { dedupe: MESH_PACKAGES },
     // No variable reaches the page by prefix; the network and keys go through define.
     envPrefix: ["AGENT_CONSOLE_UNUSED_"],
@@ -271,6 +286,6 @@ export default defineConfig((c) =>
   // The process environment, then the mode files, .env.local and .env, as
   // Vite orders them, then the provider file kept outside the project; each
   // source stays separate so a Blockfrost key keeps its own URL.
-  consoleConfig(c, mergeEnvSources([...viteEnvSources(root, c.mode), readEnvFile(providerEnvFile())])),
+  consoleConfig(c, mergeEnvSources([...viteEnvSources(envRoot, c.mode), readEnvFile(providerEnvFile())])),
 );
 

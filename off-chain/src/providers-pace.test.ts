@@ -6,11 +6,8 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { TxPlanError } from "@meshsdk/transaction";
 
-import { failureOf } from "./demo/owner-signer.js";
-import { blockfrostAt, requestRate, unknownSubmitHash } from "./providers.js";
-
 import { createProvider } from "./node.js";
-import { blockfrostAt, demeterUrl, failureText, pacedBlockfrost, requestRate, unknownSubmitHash } from "./providers.js";
+import { blockfrostAt, blockfrostThrough, demeterUrl, failureText, pacedBlockfrost, requestRate, unknownSubmitHash } from "./providers.js";
 
 // A Demeter key allows 5 requests a second, shared by the console, the agent,
 // the seller, owner commands and other work on the same key: each process
@@ -123,43 +120,62 @@ describe("requests to a shared Blockfrost key", () => {
     expect(posts).toBe(1);
   }, 15_000);
 
-  it("keeps a submit unknown when the lookup answers with another transaction", async () => {
-    const origin = await serve((req, res) => {
-      if (req.method === "POST") return res.writeHead(429, { "retry-after": "1" }).end('{"status_code":429,"error":"Project Over Limit"}');
-      res.end(JSON.stringify({ hash: "f".repeat(64), block_height: 3980001 }));
+  it("waits out a numeric Retry-After on Demeter by key, as through a URL", async () => {
+    const arrivals: number[] = [];
+    const origin = await serve((_req, res) => {
+      arrivals.push(Date.now());
+      if (arrivals.length === 1) return res.writeHead(429, { "retry-after": "2", "content-type": "application/json" }).end(overLimit);
+      res.end(JSON.stringify(latest));
     });
-    const provider = providerAt("https://submit-other.example-port.dmtr.host", origin, 1);
-    const failure = await provider.submitTx(TX).then(() => "resolved", (e: unknown) => e);
-    expect(unknownSubmitHash(failure)).toBe(TX_HASH);
+    // At 5 a second the pacer's gap is 220 ms, so only the Retry-After can explain a 2 s wait.
+    const demeter = pointedAt(pacedBlockfrost(demeterUrl("preprod", KEY), 5), origin);
+    await expect(demeter.get("blocks/latest")).resolves.toEqual(latest);
+    expect(arrivals).toHaveLength(2);
+    expect(arrivals[1] - arrivals[0]).toBeGreaterThanOrEqual(2000);
   }, 15_000);
 
-  // The live demo agent crashed in a loop when a refill could not be built:
-  // the build error carries BigInt amounts, and reading it for a hash threw.
-  it("finds no submit hash in an unrelated error holding BigInt amounts, without throwing", () => {
-    const build = Object.assign(new Error("565580 lovelace are missing: the transaction takes 270871038"), { missing: 565580n, available: 270305458n });
-    const wrapped = new TxPlanError("BUILD_FAILED", "the refill could not be built", { cause: build });
-    expect(unknownSubmitHash(wrapped)).toBeNull();
-  });
-
-  it("keeps the unknown submit's hash through Mesh's submit wrapper to the agent and the owner's receipt", async () => {
-    const origin = await serve((req, res) => {
-      if (req.method === "POST") return res.writeHead(429, { "retry-after": "1" }).end('{"status_code":429,"error":"Project Over Limit"}');
-      res.writeHead(404).end('{"status_code":404,"error":"Not Found"}');
+  it("without a Retry-After, waits longer before each try", async () => {
+    const arrivals: number[] = [];
+    const origin = await serve((_req, res) => {
+      arrivals.push(Date.now());
+      if (arrivals.length <= 2) return res.writeHead(429, { "content-type": "application/json" }).end(overLimit);
+      res.end(JSON.stringify(latest));
     });
-    const provider = providerAt("https://submit-wrapped.example-port.dmtr.host", origin, 1);
-    const raw = await provider.submitTx(TX).then(() => "resolved", (e: unknown) => e);
-    // As BuiltTx.submit throws it: the provider's error kept as cause.
-    const wrapped = new TxPlanError("SUBMIT_FAILED", "the outcome of the delivery is unknown", { cause: raw });
-    expect(String(wrapped)).not.toContain(TX_HASH);
-    expect(unknownSubmitHash(wrapped)).toBe(TX_HASH);
-    // The CLI prints that hash on one line; the owner signer's receipt names it.
-    expect(failureOf("cosign", [`outcome unknown: ${unknownSubmitHash(wrapped)}`, "Error: SUBMIT_FAILED"], 1)).toContain(`it submitted transaction ${TX_HASH}`);
+    // At 5 a second the pacer's 220 ms gap is shorter than either wait.
+    const provider = providerAt("https://growing-wait.example-port.dmtr.host", origin, 5);
+    await expect(provider.get("blocks/latest")).resolves.toEqual(latest);
+    expect(arrivals).toHaveLength(3);
+    // 1 s after the first 429, then 2 s after the second.
+    expect(arrivals[1] - arrivals[0]).toBeGreaterThanOrEqual(1000);
+    expect(arrivals[1] - arrivals[0]).toBeLessThan(2000);
+    expect(arrivals[2] - arrivals[1]).toBeGreaterThanOrEqual(2000);
   }, 15_000);
 
-  it("refuses a rate that is not above 0 and at most 1 a second", () => {
-    for (const bad of ["-1", "0", "Infinity", "1.5", "fast"]) expect(() => requestRate(bad, 1)).toThrow("BLOCKFROST_MAX_RPS");
-    expect(requestRate("", 1)).toBe(1);
-    expect(requestRate("0.5", 1)).toBe(0.5);
+  it("fails the read with the 429 once six more tries are refused", async () => {
+    let seen = 0;
+    const origin = await serve((_req, res) => {
+      seen += 1;
+      res.writeHead(429, { "retry-after": "1", "content-type": "application/json" }).end(overLimit);
+    });
+    const provider = providerAt("https://always-over.example-port.dmtr.host", origin, 1);
+    await expect(provider.get("blocks/latest")).rejects.toThrow(/429/);
+    expect(seen).toBe(7);
+  }, 20_000);
+
+  it("fails at once on a Retry-After over a minute, and holds no other read for it", async () => {
+    let seen = 0;
+    const origin = await serve((_req, res) => {
+      seen += 1;
+      if (seen === 1) return res.writeHead(429, { "retry-after": "3600", "content-type": "application/json" }).end(overLimit);
+      res.end(JSON.stringify(latest));
+    });
+    const provider = providerAt("https://quota-spent.example-port.dmtr.host", origin, 1);
+    const started = Date.now();
+    await expect(provider.get("blocks/latest")).rejects.toThrow(/429/);
+    await expect(provider.get("blocks/latest")).resolves.toEqual(latest);
+    expect(seen).toBe(2);
+    // The second read waits only the pacer's 1.1 s gap.
+    expect(Date.now() - started).toBeLessThan(3000);
   });
 
   it("asks once for an answer other than 429", async () => {
@@ -382,3 +398,4 @@ describe("clients sharing one key at one request a second or less each", () => {
     expect(arrivals).toBe(1);
   });
 });
+

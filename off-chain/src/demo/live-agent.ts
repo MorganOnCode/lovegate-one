@@ -82,29 +82,6 @@ const roundMs = Number(process.env.LIVE_ROUND_S ?? "30") * 1000;
 const cosignEvery = Number(process.env.LIVE_COSIGN_EVERY ?? "6");
 
 const provider = createProvider(env.provider);
-// Every transaction this agent submits, payment or refill, is recorded with
-// what it was for just before it goes to the provider (live-round.ts): a
-// submit can fail after the provider took it, and only the record keeps the
-// next round, or a restart, from spending the same outputs again before its
-// outcome is settled.
-const JOURNAL = ".live-unsettled.json";
-/** What the submit now under way is for; the refill's protocol fee is read from its treasury output. */
-let meaning: { kind: "payment" | "refill"; amount: bigint; treasury?: string } | null = null;
-/** The protocol's treasury, from this round's deployment record. */
-let treasury = "";
-/** The transaction this round handed to the provider, from the moment it was journaled. */
-let dispatched: string | null = null;
-journalSubmits(
-  provider,
-  JOURNAL,
-  (outputs) =>
-    meaning && {
-      kind: meaning.kind,
-      amount: meaning.amount,
-      fee: outputs.filter((o) => o.address === meaning!.treasury).reduce((sum, o) => sum + BigInt(o.lovelace), 0n),
-    },
-  (txHash) => (dispatched = txHash),
-);
 const network = await resolveNetwork(env, provider);
 const record = deploymentName(env);
 const wallet = await walletFromMnemonic(provider, env.networkId, mnemonic);
@@ -126,17 +103,12 @@ function scriptFailures(err: unknown): ScriptFailure[] {
 function failure(err: unknown): string {
   console.error(journalLine("round failed", err));
   const e = err as Error & { code?: string };
-  if (scriptFailures(err).length > 0) return "refused by the vault's on-chain rules when checked before sending; nothing was sent";
+  if (scriptFailures(err).length > 0) return "refused by the vault's on-chain rules";
   // A submit the provider answered 429 and the chain does not show yet (see
   // providers.ts): sent once, outcome unknown, never sent again.
   const unknown = unknownSubmitHash(err);
-  if (unknown) return `the provider answered 429 to a submit and could not confirm transaction ${unknown}: outcome unknown`;
-  // AgentClient.pay stops before sending when a refill with its fee would
-  // exceed the budget left or what the vault holds: no rule ran on chain.
-  const limits = /exceeds the budget left this period \((-?\d+)\) or what the vault can pay \((-?\d+)\)/.exec(e.message ?? "");
-  // The smaller of the two is the one the refill and its fee did not fit.
-  if (limits && BigInt(limits[1]!) > BigInt(limits[2]!)) return "not sent: the vault holds too little for a refill with its fee";
-  if (/budget left/.test(e.message ?? "")) return "not sent: a refill with its fee would exceed the budget left this period";
+  if (unknown) return `a transaction was submitted but the provider was over its limit: ${unknown} is not on chain yet, outcome unknown`;
+  if (/budget left/.test(e.message ?? "")) return "refused: over the budget left this period";
   if (/closed or not created/.test(e.message ?? "")) return "the vault is closed";
   return "failed before any rule was checked; the details are in the service journal";
 }
@@ -295,13 +267,8 @@ for (let round = 1; ; round++) {
       identity: `${name}, a round every ${roundMs / 1000} s`,
     });
   } catch (err) {
-    // A transaction already handed to the provider has an outcome the chain
-    // decides; only one that never reached it gets the before-sending words.
     // The rules refusing a spend is part of the demo, not the end of it.
-    if (dispatched) {
-      console.error(`after sending ${dispatched}: ${quietFailure(err)}`);
-      log(`transaction ${dispatched} was sent, but its answer was lost; it will be checked on chain before anything else is spent`);
-    } else log(failure(err));
+    log(failure(err));
   }
   await new Promise((r) => setTimeout(r, roundMs));
 }

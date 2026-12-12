@@ -1,6 +1,7 @@
 import type { DeploymentRecord } from "../deployment.js";
 import type { VaultDeployment } from "../vault.js";
 import type { NodeEnv } from "../node.js";
+import { blockfrostAt, requestRate } from "../providers.js";
 
 // The live demo signs with test keys on public preprod only. The network name
 // alone does not say which chain a process reaches: a devnet endpoint in
@@ -14,13 +15,29 @@ export const PREPROD_GENESIS = { network_magic: 1, system_start: 1654041600 } as
 
 export type GenesisReader = (url: string, key: string) => Promise<unknown>;
 
-// The key goes in Demeter's header, as blockfrostAt sends it, and a redirect
-// is refused so the key is never carried to another host.
+// Read through the same paced provider as every other request of the process:
+// it sends the key in Demeter's header, refuses redirects, waits out a 429.
 const readGenesis: GenesisReader = async (url, key) => {
-  const res = await fetch(`${url}/genesis`, { headers: { "dmtr-api-key": key }, redirect: "error" });
-  if (!res.ok) throw new Error(`its /genesis answered HTTP ${res.status}`);
-  return res.json();
+  try {
+    return await blockfrostAt(url, key, requestRate(process.env.BLOCKFROST_MAX_RPS, 1)).get("genesis");
+  } catch (err) {
+    throw genesisFailure(err);
+  }
 };
+
+/**
+ * A failed genesis read as the HTTP status alone, or a fixed category: Mesh's
+ * error carries the provider's body and headers, which must not reach a journal.
+ */
+export function genesisFailure(err: unknown): Error {
+  let status = Number.NaN;
+  try {
+    status = Number(JSON.parse(String(err))?.status);
+  } catch {
+    // not Mesh's JSON error text: the fixed category below
+  }
+  return new Error(Number.isInteger(status) && status > 0 ? `its /genesis answered HTTP ${status}` : "its /genesis read failed");
+}
 
 /**
  * Throws unless `env` reaches public preprod: through Koios's preprod API, or
@@ -57,14 +74,18 @@ export function vaultIdentity(v: VaultDeployment): string {
 
 /**
  * Why a record is not the one an owner press was made for, or null when it
- * is: a named fleet must be this record's, and a named vault one of its
- * vaults. Blank names check nothing (a command run without a press).
+ * is: a named fleet must be this record's (a missing record is none), and
+ * a named vault one of its vaults. Blank names check nothing (a command run
+ * without a press).
  */
-export function recordOffTarget(d: DeploymentRecord, expect: { fleet?: string; vault?: string }): string | null {
+export function recordOffTarget(d: DeploymentRecord | null, expect: { fleet?: string; vault?: string }): string | null {
   const fleet = (expect.fleet ?? "").trim();
+  // A record gone since the press is not its fleet's: nothing is written
+  // into a new one made from a command's own copy.
+  if (fleet && d === null) return "The deployment record this press was made for is gone";
   if (fleet && fleetIdentity(d) !== fleet) return "The deployment record is no longer the fleet this press was made for";
   const vault = (expect.vault ?? "").trim();
-  if (vault && !d.vaults.some((v) => vaultIdentity(v) === vault)) return "The deployment record no longer holds the vault this press was made for";
+  if (vault && !d?.vaults.some((v) => vaultIdentity(v) === vault)) return "The deployment record no longer holds the vault this press was made for";
   return null;
 }
 

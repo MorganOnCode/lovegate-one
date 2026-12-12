@@ -23,7 +23,6 @@ await requirePublicPreprod(env, "The owner signer");
 const provider = createProvider(env.provider);
 await resolveNetwork(env, provider);
 const connection = describeConnection(env);
-const reads = chainReads(provider);
 const record = deploymentName(env);
 const port = Number(process.env.OWNER_SIGNER_PORT ?? "4403");
 const origins = (process.env.OWNER_SIGNER_ORIGINS ?? "").split(",").map((o) => o.trim()).filter(Boolean);
@@ -35,9 +34,39 @@ const server = createOwnerSigner({
   connection,
   origins,
   fleet: () => fleetIdentity(loadDeployment(record)),
-  vaults: () => (loadDeployment(record)?.vaults ?? []).map((v) => ({ name: v.name, ada: v.budget.policyId === "" })),
-  run: async (argv, line, fleet) => {
-    const code = await runCli(argv, line, fleet);
+  vaults: () => (loadDeployment(record)?.vaults ?? []).map((v) => ({ name: v.name, ada: v.budget.policyId === "", id: vaultIdentity(v) })),
+  depositVault: (process.env.OWNER_DEPOSIT_VAULT ?? "").trim() || null,
+  waiting: (vault) => {
+    const d = loadDeployment(record);
+    return d ? readPendingQueue(d).some((row) => row.request?.vault === vault && row.request.validUntil > Date.now()) : false;
+  },
+  queued: (id) => {
+    const d = loadDeployment(record);
+    return d ? existsSync(pendingPath(d, id)) : false;
+  },
+  recorded: (txHash) => (loadDeployment(record)?.txs ?? []).some((t) => t.txHash === txHash),
+  unreconciled: {
+    get: () => readUnreconciled(UNRECONCILED_FILE),
+    set: (u) => {
+      if (!u) return rmSync(UNRECONCILED_FILE, { force: true });
+      writeFileSync(`${UNRECONCILED_FILE}.tmp`, JSON.stringify(u));
+      renameSync(`${UNRECONCILED_FILE}.tmp`, UNRECONCILED_FILE);
+    },
+  },
+  decline: (id, how, fleet) => {
+    // Read once: the queue it removes from is the record it checked.
+    const d = loadDeployment(record);
+    if (!d) return false;
+    if (fleetIdentity(d) !== fleet) return "other-fleet";
+    const path = pendingPath(d, id);
+    if (!existsSync(path)) return false;
+    rmSync(path);
+    console.log(how === "cleared" ? `cleared ${id}: its co-sign was already on chain` : `declined ${id}`);
+    return true;
+  },
+  onChain: (txHash) => txOutcome(provider, txHash),
+  run: async (argv, line, target) => {
+    const code = await runCli(argv, line, target);
     console.log(`${argv[0]} exited ${code}`);
     return code;
   },

@@ -1,7 +1,7 @@
 import { YaciProvider } from "@meshsdk/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { type ChainProvider, waitForRefill, waitForTx } from "./node.js";
+import { addressReflects, type ChainProvider, waitForRefill, waitForTx } from "./node.js";
 
 // On preprod, an MCP payment sent right after a refill spent the same float
 // input and the ledger refused it: the refill was served by its transaction
@@ -83,11 +83,12 @@ describe("waiting for a refill whose vault output an owner's limits change spent
       outputs: [{ address: VAULT, output_index: 0, collateral: false }],
     },
   };
-  function indexer(vaultLists: { current: [string, number] }): ChainProvider {
+  function indexer(vaultLists: { current: [string, number] | [string, number][] }): ChainProvider {
     const utxo = (address: string, [txHash, outputIndex]: [string, number]) => ({ input: { txHash, outputIndex }, output: { address, amount: [] } });
+    const vaultOutputs = () => (typeof vaultLists.current[0] === "string" ? [vaultLists.current as [string, number]] : (vaultLists.current as [string, number][]));
     return {
       fetchUTxOs: async (hash: string) => (hash === REFILL ? [utxo(FLOAT, [REFILL, 1])] : []),
-      fetchAddressUTxOs: async (address: string) => (address === FLOAT ? [utxo(FLOAT, [REFILL, 1])] : [utxo(VAULT, vaultLists.current)]),
+      fetchAddressUTxOs: async (address: string) => (address === FLOAT ? [utxo(FLOAT, [REFILL, 1])] : vaultOutputs().map((o) => utxo(VAULT, o))),
       get: async (url: string) => {
         // Blockfrost's first page of the vault's transactions from a block (and an index in it) on, oldest first.
         const from = new RegExp(`^addresses/${VAULT}/transactions\\?order=asc&count=100&page=1&from=(\\d+)(?::(\\d+))?$`).exec(url);

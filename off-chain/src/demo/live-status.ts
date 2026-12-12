@@ -268,13 +268,21 @@ export function liveStatus(lines: string[], now: number): LiveStatus {
       if (x[2]) receipt(hash, x[2], x[3]);
     } else if ((x = new RegExp(`^seller receipt for payment (${HASH}): (served|already redeemed|pending|unavailable|refused \\((\\d+)\\))$`).exec(text))) {
       receipt(x[1]!, x[2]!, x[3]);
+    } else if ((x = new RegExp(`^payment (${HASH}) submitted; its confirmation could not be read yet; nothing more is spent until the chain shows it or its validity ends$`).exec(text))) {
+      // Held until a later round finds it on chain or its validity ends.
+      s.state = "confirming";
+      s.payment = null;
+      s.doing = `Checking the chain for its payment ${short(x[1]!)}`;
+      did(at, "sent a payment it has not seen confirmed yet", x[1]);
+      event({ at, kind: "info", text: `It sent payment ${short(x[1]!)} but could not read its confirmation yet; it spends nothing until the chain shows it or its validity ends.`, hash: x[1] });
     } else if ((x = new RegExp(`^payment (${HASH}) submitted; its confirmation (?:or seller receipt )?could not be checked$`).exec(text))) {
       s.payment = null;
       s.state = "between";
       s.doing = "Resting until its next round";
       did(at, "sent a payment it could not see confirmed", x[1]);
       event({ at, kind: "info", text: "It sent a payment but could not check that it landed.", hash: x[1] });
-    } else if ((x = new RegExp(`^(?:the float's refill needs the owner: queued|asked the owner to co-sign a refill of ${NUM} ADA:) (${HASH})$`).exec(text))) {
+    } else if ((x = new RegExp(`^(?:the float's refill needs the owner: queued|asked the owner to co-sign a refill of ${NUM} ADA(?: \\(the float, ${NUM} ADA, is near its fee reserve\\))?:) (${HASH})$`).exec(text))) {
+      x[2] = x[3]!;
       s.state = "waiting";
       s.waitingFor = x[2]!;
       s.payment = null;
@@ -382,14 +390,14 @@ export function liveStatus(lines: string[], now: number): LiveStatus {
       s.doing = "Holding: its budget for this period is used up";
       did(at, "held back a refill its budget could not cover");
       event({ at, kind: "held", text: "It did not send a refill: with its fee it would exceed this period's budget, which the vault's rules enforce. Nothing was sent." });
-    } else if (new RegExp(`^not sent: the float \\(${NUM} ADA\\) is near its fee reserve, and no refill of at least a call, its fee and the reserve fits the budget left this period \\(${NUM} ADA\\)$`).test(text)) {
+    } else if (new RegExp(`^(?:not sent: )?the float \\(${NUM} ADA\\) is near its fee reserve, and no refill of at least a call, its fee and the reserve fits the budget left this period \\(${NUM} ADA\\)$`).test(text)) {
       // The agent's own check before sending: nothing reached the chain.
       s.state = "held";
       s.payment = null;
       s.doing = "Holding: its budget left cannot pay a big enough refill";
       did(at, "held back a refill its budget could not cover");
       event({ at, kind: "held", text: "Its wallet is near the reserve it keeps for fees, but no refill big enough fits what is left of this period's budget, which the vault's rules enforce. Nothing was sent." });
-    } else if ((x = new RegExp(`^not paying: this call \\(fee ${NUM} ADA\\) would take the float \\(${NUM} ADA\\) under its ${NUM} ADA reserve$`).exec(text))) {
+    } else if ((x = new RegExp(`^(?:not paying: )?this call \\(fee ${NUM} ADA\\) would take the float \\(${NUM} ADA\\) under its ${NUM} ADA reserve(?:; not paying)?$`).exec(text))) {
       // The built payment, checked against the outputs it spends before signing.
       s.state = "between";
       s.payment = null;
@@ -413,7 +421,10 @@ export function liveStatus(lines: string[], now: number): LiveStatus {
       s.payment = null;
       s.doing = "Nothing: its vault is closed";
       did(at, "found its vault closed");
-    } else if ((x = new RegExp(`^a transaction was submitted but the provider was over its limit: (${HASH}) is not on chain yet, outcome unknown$`).exec(text))) {
+    } else if (
+      (x = new RegExp(`^the provider answered 429 to a submit and could not confirm transaction (${HASH}): outcome unknown$`).exec(text)) ??
+      (x = new RegExp(`^a transaction was submitted but the provider was over its limit: (${HASH}) is not on chain yet, outcome unknown$`).exec(text))
+    ) {
       s.state = "error";
       s.payment = null;
       s.doing = "Its last transaction's outcome is unknown";

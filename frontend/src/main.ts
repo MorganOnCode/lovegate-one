@@ -11,7 +11,8 @@ import {
   blockfrostAt,
   blockfrostThrough,
   blockfrostUrlServes,
-  fleetIdentity,
+  DEFAULT_PER_SECOND,
+  pacedBlockfrost,
   demeterUrl,
   type DeploymentRecord,
   failureText,
@@ -40,7 +41,6 @@ import {
   waitForRefill,
 } from "agentic-defi-off-chain";
 
-import { ownerActions } from "./owner-actions";
 import { connectWallet, type ConnectedWallet, installedWallets, settleWalletCosign, signAndSubmitPartial } from "./wallet";
 
 // The treasury console: what each agent may still spend and what it could lose,
@@ -80,10 +80,10 @@ function koiosThroughDevServer(koios: KoiosProvider): KoiosProvider {
 
 // The same order as the CLI: Demeter, then a Blockfrost URL, then Blockfrost, then Koios.
 const provider = demeterKey
-  ? new BlockfrostProvider(demeterUrl(network, demeterKey))
+  ? // Four requests a second, as a CLI process: under the key's limit of five.
+    pacedBlockfrost(demeterUrl(network, demeterKey), DEFAULT_PER_SECOND)
   : __BLOCKFROST_RELAY__
-  ? // The relay paces every page together; this page's own pacing only keeps
-    // it from queueing more than the relay sends.
+  ? // The relay paces every page together and owns waiting out a 429.
     blockfrostThrough(`${location.origin}/blockfrost`, 1)
   : useBlockfrostUrl
   ? blockfrostAt(blockfrostUrl, blockfrostKey, DEFAULT_PER_SECOND)
@@ -136,131 +136,6 @@ const status = h("p", { class: "status", role: "status" });
 const say = (text: string) => (status.textContent = text);
 
 /**
- * The live demo's owner signer, when the dev server relays one (vite.config.ts,
- * OWNER_SIGNER_PORT). A page served with the relay is in hosted mode for
- * good: the four owner actions (co-sign, freeze, unfreeze, limits) go
- * only to the server, and are off, never handed to a browser wallet, while
- * the signer is unreachable or acts on another fleet than this page shows. A
- * connected wallet only moves drips.
- */
-// Set by vite.config.ts: whether this dev server relays an owner signer.
-declare const __OWNER_RELAY__: boolean;
-const hosted = __OWNER_RELAY__;
-let ownerSigner: { connection: string; fleet: string; latest: string | null } | null = null;
-let signerMismatch = "";
-/**
- * The fleet whose readings and controls this page shows: set only when they
- * are drawn, never at the read before, so an acknowledgment never names a
- * fleet the operator cannot see yet.
- */
-let shownFleet: string | null = null;
-
-async function readOwnerSigner(d: DeploymentRecord): Promise<void> {
-  if (!hosted) return;
-  let info: { connection?: string; fleet?: string | null; latest?: string | null; unresolved?: string | null; unresolvedFleet?: string | null } | null = null;
-  const publish = owner.signerReading();
-  try {
-    const res = await fetch("/api/owner/info");
-    info = res.ok && (res.headers.get("content-type") ?? "").includes("json") ? await res.json() : null;
-  } catch {
-    info = null;
-  }
-  // Published together, after the read, so no click sees a half-updated
-  // state, and not at all when a newer reading's answer landed first.
-  publish(() => {
-    if (info?.fleet && info.fleet === fleetIdentity(d) && info.connection?.startsWith(`${network} via `)) {
-      ownerSigner = { connection: info.connection, fleet: info.fleet, latest: typeof info.latest === "string" ? info.latest : null };
-      signerMismatch = "";
-    } else {
-      ownerSigner = null;
-      signerMismatch = info
-        ? "This server's owner signer acts on another deployment or network than this page shows, so owner actions are off."
-        : "This server's owner signer is not answering, so owner actions are off until it does.";
-    }
-    // A job the signer holds as of unknown outcome keeps owner actions off
-    // before any control is drawn, though this page never pressed it.
-    if (typeof info?.unresolved === "string") owner.held(info.unresolved, info.unresolvedFleet ?? undefined);
-  });
-}
-
-/**
- * The recovery line for an action of unknown outcome, kept apart from the
- * status line: a refresh error or a drip message there must not remove the
- * only controls that can end the lock.
- */
-const recovery = h("p", { class: "status recovery", role: "alert" });
-
-/**
- * Show what is known of the unresolved action, a read-only check, and, when
- * the outcome cannot be learned from the signer (`ack`), the operator's
- * confirmation that the chain was checked; only that confirmation ends the
- * lock without a known outcome.
- */
-function showRecovery(text: string, retry: () => void, ack: boolean): void {
-  const again = h("button", { type: "button" }, "Check again");
-  // One recovery choice at a time: while a check runs, neither button is
-  // shown, so an acknowledgment cannot be overtaken by that check's answer
-  // and a second check cannot overlap the first.
-  again.addEventListener("click", () => {
-    recovery.replaceChildren("Checking its status…");
-    retry();
-  });
-  const parts: (Node | string)[] = [`${text} `, again];
-  if (ack) {
-    const checked = h("button", { type: "button" }, "I checked the chain: turn owner actions back on");
-    checked.addEventListener("click", () => {
-      recovery.replaceChildren("Telling the server's signer…");
-      void owner.acknowledge().then((on) => {
-        if (!on) return;
-        say("Owner actions are back on.");
-        void render().catch((err) => say(`Refresh failed: ${(err as Error).message}`));
-      });
-    });
-    parts.push(" ", checked);
-  }
-  recovery.replaceChildren(...parts);
-  // The status line may still say the action is being signed; it is not known to be.
-  say("");
-}
-
-const owner = ownerActions({
-  fetch: (input, init) => fetch(input, init),
-  storage: () => localStorage,
-  signerReady: (fleet) => ownerSigner !== null && (fleet === undefined || ownerSigner.fleet === fleet),
-  signerLatest: () => ownerSigner?.latest ?? null,
-  offReason: () => ownerOffReason(),
-  ackFleet: () => (ownerSigner !== null && ownerSigner.fleet === shownFleet ? shownFleet : null),
-  ui: {
-    say,
-    recovery: showRecovery,
-    resolved: () => recovery.replaceChildren(),
-    lock: () => {
-      for (const control of document.querySelectorAll("[data-owner-action]")) control.setAttribute("disabled", "");
-    },
-    refresh: () => render().catch((err) => void say(`Refresh failed: ${(err as Error).message}`)),
-  },
-});
-
-/** Where an owner action goes: the server, nowhere (hosted but not ready), or the browser wallet. */
-function ownerRoute(): "server" | "off" | "wallet" {
-  return hosted ? (owner.ready() ? "server" : "off") : "wallet";
-}
-
-/** Why owner actions are off, for a control pressed or drawn while they are. */
-function ownerOffReason(): string {
-  return owner.unresolved
-    ? `Owner actions stay off: the outcome of ${owner.unresolved} is not known yet. Check its status in the line above.`
-    : signerMismatch;
-}
-
-/** Owner controls are drawn disabled while owner actions are off. */
-function ownerControl<T extends HTMLElement>(control: T): T {
-  control.setAttribute("data-owner-action", "");
-  if (ownerRoute() === "off") control.setAttribute("disabled", "");
-  return control;
-}
-
-/**
  * The disbursement trail download, as the CLI's `just trail` writes it: every
  * confirmed disbursement from the vault (a refill names the float), with a
  * note when the reading could not be checked as complete.
@@ -282,58 +157,20 @@ function trailDownload(name: string, history: VaultHistory): HTMLElement {
   );
 }
 
-/**
- * An element shown as "Reading …" until `content` resolves, then replaced by
- * it (or by its error): the history waits behind the current state, so the
- * owner's controls come first.
- */
-function filledLater(placeholder: HTMLElement, content: Promise<HTMLElement>, onError: (err: unknown) => HTMLElement): HTMLElement {
-  content.then(
-    (el) => placeholder.replaceWith(el),
-    (err) => placeholder.replaceWith(onError(err)),
-  );
-  return placeholder;
-}
-const reading = (what: string) => h("p", { class: "muted" }, `Reading ${what}…`);
-
-/** A vault's recent spends and its trail download, from its history. */
-function spendsSection(v: VaultDeployment, history: VaultHistory): HTMLElement {
-  const show = (q: bigint) => amountOf(unitOf(v.budget), q);
-  const list = h("ul", { class: "txs" });
-  for (const sp of [...history.spends].reverse().slice(0, 6)) {
-    const to =
-      sp.recipients.length === 0
-        ? "a recipient not determined"
-        : sp.recipients.map((a) => (a === v.float ? "float" : v.sellers.includes(a) ? `seller ${short(a)}` : short(a))).join(", ");
-    list.append(
-      h(
-        "li",
-        {},
-        h("a", { href: explorer(sp.txHash), target: "_blank", rel: "noreferrer" }, short(sp.txHash)),
-        ` ${sp.payout === undefined ? "an amount not read" : show(sp.payout)} to ${to}, fee ${show(sp.fee)}${sp.time ? `, ${when(sp.time)}` : ""}`,
-      ),
-    );
-  }
-  if (history.spends.length === 0) list.append(h("li", { class: "muted" }, "No spends yet."));
-  return h("div", {}, list, trailDownload(v.name, history));
-}
-
 async function agentCard(
   d: DeploymentRecord,
   v: VaultDeployment,
   now: number,
-  history: Promise<VaultHistory>,
+  history: VaultHistory,
   vesting: Promise<UTxO[]>,
 ): Promise<HTMLElement> {
+  const spends = history.spends;
   const vault = new Vault(input, v, contextOf(d));
   const state = await vault.read();
   const card = h("section", { class: "card agent" }, h("h3", {}, v.name));
   if (!state) {
     // A closed vault keeps its trail: the treasury's record outlives it.
-    card.append(
-      h("p", { class: "muted" }, "Closed by the owner."),
-      filledLater(reading("the trail"), history.then((x) => trailDownload(v.name, x)), (err) => failedPanel("Trail", err)),
-    );
+    card.append(h("p", { class: "muted" }, "Closed by the owner."), trailDownload(v.name, history));
     return card;
   }
   const unit = unitOf(v.budget);
@@ -365,49 +202,25 @@ async function agentCard(
       h("dd", {}, show(v.cosignAbove)),
     ),
   );
-  card.append(
-    h("h4", {}, "Recent spends"),
-    filledLater(reading("the history"), history.then((x) => spendsSection(v, x)), (err) => failedPanel("Recent spends", err)),
-  );
-  if (hosted && unit === "lovelace") card.append(limitsForm(d, v));
+  const list = h("ul", { class: "txs" });
+  for (const sp of [...spends].reverse().slice(0, 6)) {
+    const to =
+      sp.recipients.length === 0
+        ? "a recipient not determined"
+        : sp.recipients.map((a) => (a === v.float ? "float" : v.sellers.includes(a) ? `seller ${short(a)}` : short(a))).join(", ");
+    list.append(
+      h(
+        "li",
+        {},
+        h("a", { href: explorer(sp.txHash), target: "_blank", rel: "noreferrer" }, short(sp.txHash)),
+        ` ${sp.payout === undefined ? "an amount not read" : show(sp.payout)} to ${to}, fee ${show(sp.fee)}${sp.time ? `, ${when(sp.time)}` : ""}`,
+      ),
+    );
+  }
+  if (spends.length === 0) list.append(h("li", { class: "muted" }, "No spends yet."));
+  card.append(h("h4", {}, "Recent spends"), list, trailDownload(v.name, history));
   if (unit === "lovelace") card.append(dripSection(vault, now, vesting));
   return card;
-}
-
-/** Change an ADA vault's budget per period and co-sign amount through the owner signer. */
-function limitsForm(d: DeploymentRecord, v: VaultDeployment): HTMLElement {
-  const field = (label: string, name: string, value: bigint) =>
-    h("label", {}, `${label} `, h("input", { name, type: "number", min: "0", step: "any", value: String(Number(value) / 1e6), required: "" }), " ADA");
-  const form = h(
-    "form",
-    { class: "limits" },
-    h("h4", {}, "Change limits"),
-    field("Budget per period", "budget", v.maxSpend),
-    field("Co-sign above", "cosign", v.cosignAbove),
-    ownerControl(h("button", { type: "submit" }, "Sign the change on the server")),
-  ) as HTMLFormElement;
-  form.addEventListener("submit", (e) => {
-    e.preventDefault();
-    if (ownerRoute() !== "server") return void say(ownerOffReason());
-    const data = new FormData(form);
-    const button = form.querySelector("button")!;
-    button.setAttribute("disabled", "");
-    void owner.run("/limits", { name: v.name, budget: String(data.get("budget")), cosign: String(data.get("cosign")) }, () => button.removeAttribute("disabled"), fleetIdentity(d));
-  });
-  return form;
-}
-
-/** The live demo agent's latest log lines, when this server runs one. */
-async function livePanel(): Promise<HTMLElement | ""> {
-  const res = await fetch("/api/live-agent").catch(() => null);
-  if (!res?.ok) return "";
-  const lines = (await res.json()) as string[];
-  return h(
-    "section",
-    { class: "card live" },
-    h("h2", {}, "Live agent"),
-    h("pre", { class: "log" }, lines.slice(-12).join("\n") || "No rounds yet."),
-  );
 }
 
 /**
@@ -524,14 +337,8 @@ async function feesPanel(d: DeploymentRecord, historyByVault: Map<string, VaultH
 async function fleetPanel(d: DeploymentRecord): Promise<HTMLElement> {
   const fleet = new Fleet({ ...input, wallet: wallet?.api }, fleetOf(d));
   const f = await fleet.read();
-  const button = ownerControl(h("button", { type: "button", class: f.frozen ? "" : "danger" }, f.frozen ? "Unfreeze the fleet" : "Freeze every agent"));
+  const button = h("button", { type: "button", class: f.frozen ? "" : "danger" }, f.frozen ? "Unfreeze the fleet" : "Freeze every agent");
   button.addEventListener("click", async () => {
-    const route = ownerRoute();
-    if (route === "off") return say(ownerOffReason());
-    if (route === "server") {
-      button.setAttribute("disabled", "");
-      return owner.run(f.frozen ? "/unfreeze" : "/freeze", undefined, () => button.removeAttribute("disabled"), fleetIdentity(d));
-    }
     if (!wallet) return say("Connect the owner's wallet first.");
     button.setAttribute("disabled", "");
     try {
@@ -556,7 +363,7 @@ async function fleetPanel(d: DeploymentRecord): Promise<HTMLElement> {
     "section",
     { class: `card fleet ${f.frozen ? "frozen" : ""}` },
     h("h2", {}, "Fleet"),
-    h("p", { class: "big" }, f.frozen ? "Frozen: no agent can withdraw from its vault" : `Running: ${f.members.length} agent key(s)`),
+    h("p", { class: "big" }, f.frozen ? "Frozen: no agent can spend" : `Running: ${f.members.length} agent key(s)`),
     f.pending ? h("p", {}, `Change pending from ${when(f.pending.applyAfter)}.`) : "",
     button,
   );
@@ -597,18 +404,11 @@ function pendingRow(d: DeploymentRecord, file: string, p: PendingCosign, now: nu
   const expired = now >= p.validUntil;
   const button = h("button", { type: "button" }, expired ? "Expired" : "Check, co-sign and submit");
   if (expired || !v) button.setAttribute("disabled", "");
-  ownerControl(button);
   button.addEventListener("click", async () => {
-    const route = ownerRoute();
-    if (route === "off") return say(ownerOffReason());
-    if (route === "wallet" && !wallet) return say("Connect the owner's wallet first.");
+    if (!wallet) return say("Connect the owner's wallet first.");
     if (!v) return;
-    // Reserved from the press: one check of the request, then at most one
-    // dispatch, which reads the lock again (owner.run).
+    // One check of the request, then at most one dispatch from this press.
     button.setAttribute("disabled", "");
-    const release = () => {
-      if (ownerRoute() !== "off") button.removeAttribute("disabled");
-    };
     let sent = false;
     try {
       // Sign only what the request says: the transaction itself is checked.
@@ -617,14 +417,8 @@ function pendingRow(d: DeploymentRecord, file: string, p: PendingCosign, now: nu
       // The request picked is the queue file; it must name the transaction signed.
       if (file !== p.id || p.id !== p.txHash) problems.push("the request's file does not name its transaction");
       if (problems.length > 0) {
-        release();
+        button.removeAttribute("disabled");
         return say(`Not signed: ${problems.join("; ")}`);
-      }
-      // The server's CLI checks the request again before it signs (cosignAndSubmit).
-      if (route === "server") return await owner.run(`/cosign/${file}`, undefined, release, fleetIdentity(d));
-      if (!wallet) {
-        release();
-        return say("Connect the owner's wallet first.");
       }
       let answered: string | undefined;
       try {
@@ -636,8 +430,8 @@ function pendingRow(d: DeploymentRecord, file: string, p: PendingCosign, now: nu
       }
       await settleWalletCosign(p.txHash, answered, () => waitForRefill(provider, p.txHash, vault), () => fetch(`/api/pending/${file}`, { method: "DELETE" }), say);
     } catch (err) {
-      say(`Failed: ${(err as Error).message}`);
-      if (!sent) release();
+      say(`Failed: ${failureText(err)}`);
+      if (!sent) button.removeAttribute("disabled");
     }
   });
   return h(
@@ -655,21 +449,13 @@ function pendingRow(d: DeploymentRecord, file: string, p: PendingCosign, now: nu
 
 function walletBar(): HTMLElement {
   const bar = h("div", { class: "wallet" });
-  if (ownerSigner) {
-    bar.append(
-      h("strong", {}, "Demo: "),
-      "owner actions (co-sign, freeze, unfreeze, limits) are signed on this server with its preprod test owner key. A connected wallet is used only to move a drip.",
-    );
-  } else if (signerMismatch) {
-    bar.append(h("span", { class: "bad" }, signerMismatch));
-  }
   if (wallet) {
-    bar.append(`Wallet: ${wallet.name}`);
+    bar.append(`Owner wallet: ${wallet.name}`);
     return bar;
   }
   const names = installedWallets();
   if (names.length === 0) {
-    if (!hosted) bar.append("No browser wallet found: owner actions (freeze, co-sign) need a CIP-30 wallet; the CLI does the same.");
+    bar.append("No browser wallet found: owner actions (freeze, co-sign) need a CIP-30 wallet; the CLI does the same.");
     return bar;
   }
   for (const name of names) {
@@ -683,59 +469,36 @@ function walletBar(): HTMLElement {
   return bar;
 }
 
-/** A panel that could not be read, in place of the panel, so the others still show. */
-function failedPanel(title: string, err: unknown): HTMLElement {
-  return h("section", { class: "card" }, h("h2", {}, title), h("p", { class: "bad" }, `Could not be read: ${(err as Error).message}`));
-}
-
-let renders = 0;
-
 async function render(): Promise<void> {
-  const generation = ++renders;
   const app = document.getElementById("app")!;
   const res = await fetch("/api/deployment");
   if (!res.ok) {
     app.replaceChildren(h("p", {}, `No deployment for ${network}: run the deploy steps in the README.`));
-    shownFleet = null;
-    owner.redraw();
     return;
   }
   const d = parseDeployment(await res.text());
-  await readOwnerSigner(d);
   const now = await chainTime(provider);
-  // Requests leave one at a time (providers.ts), so the vault histories and
-  // the drip's vesting read, the most requests by far, start only once the
-  // current state is shown: the owner's controls never wait behind them.
-  let showHistory!: () => void;
-  const shown = new Promise<void>((r) => (showHistory = r));
   const historyByVault = new Map(
-    d.vaults.map((v) => [
-      v.name,
-      shown.then(() =>
-        vaultHistory(new Vault(input, v, contextOf(d)), d.protocol.treasury).catch(
-          (err): VaultHistory => ({ spends: [], complete: false, gaps: [`its history could not be read (${(err as Error).message})`] }),
-        ),
-      ),
-    ]),
+    await Promise.all(
+      d.vaults.map(async (v) => [v.name, await vaultHistory(new Vault(input, v, contextOf(d)), d.protocol.treasury)] as const),
+    ),
   );
-  // One read of the public vesting address per refresh, shared by every card's drip panel.
-  const vesting = shown.then(() => vestingUtxos(input, network === "mainnet" ? 1 : 0));
+  // One read of the public vesting address per refresh, shared by every
+  // card's drip panel and awaited by none of the panels above.
+  const vesting = vestingUtxos(input, network === "mainnet" ? 1 : 0);
   vesting.catch(() => {});
-  const allHistory = Promise.all([...historyByVault].map(async ([name, x]) => [name, await x] as const)).then((xs) => new Map(xs));
-  // Each panel is read on its own: one that fails shows its error, and the
-  // fleet's freeze control stays usable whatever else cannot be read.
-  const [live, fleet, pending, ...agents] = await Promise.all([
-    livePanel().catch((err) => failedPanel("Live agent", err)),
-    fleetPanel(d).catch((err) => failedPanel("Fleet", err)),
-    pendingPanel(d, now).catch((err) => failedPanel("Waiting for your co-sign", err)),
-    ...d.vaults.map((v) => agentCard(d, v, now, historyByVault.get(v.name)!, vesting).catch((err) => failedPanel(v.name, err))),
+  // A panel whose chain read fails shows that on its own card: no other
+  // panel's failure may take the freeze control off the page.
+  const orError = (title: string, panel: Promise<HTMLElement>) =>
+    panel.catch((err: unknown) =>
+      h("section", { class: "card" }, h("h2", {}, title), h("p", { class: "bad" }, `Could not be read: ${err instanceof Error ? err.message : String(err)}`)),
+    );
+  const [fleet, fees, pending, ...agents] = await Promise.all([
+    orError("Fleet", fleetPanel(d)),
+    orError("Protocol fees earned", feesPanel(d, historyByVault)),
+    orError("Waiting for your co-sign", pendingPanel(d, now)),
+    ...d.vaults.map((v) => orError(v.name, agentCard(d, v, now, historyByVault.get(v.name)!, vesting))),
   ]);
-  const fees = filledLater(h("section", { class: "card" }, h("h2", {}, "Protocol fees earned"), reading("every vault's history")), allHistory.then((x) => feesPanel(d, x)), (err) => failedPanel("Protocol fees earned", err));
-  // A newer render, a running owner action or a field being edited wins over
-  // this reading: it is dropped, history unread, rather than replacing what
-  // the operator uses.
-  if (generation !== renders) return;
-  if (refreshing && (owner.running || editing())) return;
   app.replaceChildren(
     h(
       "header",
@@ -745,41 +508,13 @@ async function render(): Promise<void> {
       h("p", { class: "muted" }, `${network} via ${providerName}; chain time ${when(now)}`),
       walletBar(),
       status,
-      recovery,
     ),
     h("div", { class: "grid top" }, fleet, fees, pending),
-    live,
     h("h2", {}, "Agents"),
     h("div", { class: "grid" }, ...agents),
   );
-  shownFleet = fleetIdentity(d);
-  owner.redraw();
-  showHistory();
-  // Settled before the next refresh may start, so two readings never queue together.
-  await Promise.allSettled([allHistory, vesting]);
 }
 
-const editing = () => document.activeElement instanceof HTMLInputElement;
-let refreshing = false;
-
-// A request an earlier load of this page sent and never learned the outcome
-// of: owner actions are off from the first drawing, and it is looked up once
-// that drawing is done, so its outcome's redraw cannot race the first one.
-const resumed = hosted ? owner.resume() : null;
-
-render()
-  .catch((err) => {
-    document.getElementById("app")!.textContent = `Could not load: ${(err as Error).message}`;
-  })
-  .finally(() => void resumed?.());
-
-// The live demo changes on its own: read it again every 90 seconds, unless an
-// owner action is running or the operator is typing in a form, and never
-// while the last reading's history is still being read.
-setInterval(() => {
-  if (!hosted || owner.running || editing() || refreshing) return;
-  refreshing = true;
-  render()
-    .catch((err) => say(`Refresh failed: ${(err as Error).message}`))
-    .finally(() => (refreshing = false));
-}, 60_000);
+render().catch((err) => {
+  document.getElementById("app")!.textContent = `Could not load: ${(err as Error).message}`;
+});
