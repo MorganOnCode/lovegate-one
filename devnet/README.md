@@ -23,10 +23,12 @@ wait until the chain is advancing and the faucet can fund an address → run
 `integration.test.mjs` → always tear down); the waiting and the tests run in
 `scripts/devnet-clients.sh`. Yaci Store can occasionally stall at start-up and
 never index the new chain (the devkit then prints `Yaci Store syncing to chain
-tip: 0% (height -1 / …)`). When the node forges blocks but the indexer has not
-caught up by the end of the wait, `just test` tears that devnet down and starts
-one fresh devnet, which gets the whole wait again; any other start failure, or a
-second stall, fails the run. `just dev` is only for interactive
+tip: 0% (height -1 / …)`). When the wait ends with the node forging blocks
+while the indexer has stalled, answering the same height short of the node's
+first tip for at least 15 seconds, `just test` tears that devnet down and
+starts one fresh devnet, which gets the whole wait again. An indexer that is
+slow but still moving, any other start failure, or a second stall fails the
+run. `just dev` is only for interactive
 work where you want a devnet to stay up.
 
 The project's CI workflow (`.github/workflows/ci.yml`) runs the root `just test`

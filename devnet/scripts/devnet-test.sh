@@ -16,10 +16,12 @@
 # ready (default 150). The project's CI workflow (.github/workflows/ci.yml)
 # sets both variables.
 #
-# If the devnet's node forges blocks but its Yaci Store indexer never catches
-# up within that wait, the test tears the devnet down and starts one fresh
-# devnet, which gets the whole wait again (see devnet-clients.sh for the
-# stall). Any other start failure, or a second stall, fails the test.
+# If the devnet's node forges blocks while its Yaci Store indexer stalls (it
+# keeps answering the same height, short of the node's first tip, until the
+# wait ends), the test tears the devnet down and starts one fresh devnet,
+# which gets the whole wait again (see devnet-clients.sh for the stall). An
+# indexer that is slow but still moving, any other start failure, or a second
+# stall fails the test.
 #
 # Invoked via `sh scripts/devnet-test.sh` (no exec bit; see the interface
 # contract). Yaci DevKit supports Linux x64 and macOS arm64 (not Windows).
@@ -249,14 +251,14 @@ run_devnet() {
   CLIENTS_STARTED=""
 }
 
-# A devnet whose indexer never caught up with its node (devnet-clients.sh
+# A devnet whose indexer stalled while its node forged (devnet-clients.sh
 # leaves the marker below) is torn down and replaced by one fresh devnet, which
 # gets the whole wait again; any other failure, or a second stall, fails the
 # test.
 run_devnet
 if [ "$RUN_STATUS" -ne 0 ] && [ -e ".devnet-home/$LAUNCH_ID/devnet-indexer-stalled" ]; then
   show_log
-  echo "Yaci Store did not index this devnet's blocks. Tearing it down and starting a fresh devnet ..."
+  echo "Yaci Store stalled on this devnet. Tearing it down and starting a fresh devnet ..."
   stop_devnet || exit 1
   LAUNCH_ID=""
   REGISTERED=""

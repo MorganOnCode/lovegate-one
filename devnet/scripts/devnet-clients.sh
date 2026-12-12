@@ -78,11 +78,13 @@ echo "Waiting for the devnet node, indexer and faucet (up to ${READY_TIMEOUT}s) 
 # Nothing is sent until scripts/devnet-owner.mjs finds this launch serving
 # both ports; it is asked again before every request round. The URLs, the
 # wait in seconds and owner_check's arguments are passed as data, not code.
-# Exit 75 means the node forged blocks but the indexer never caught up: Yaci
-# Store can wedge at start-up, its first local query unanswered until the
-# node's 97 s keep-alive timeout, and its block sync then stays at height -1
-# or barely past it. devnet-test.sh then starts a fresh devnet (see STALLED
-# below).
+# Exit 75 means the node forged blocks while the indexer stalled: it kept
+# answering the same height, short of the node's first tip, for 15 s (see
+# STALL_MS). Yaci Store can wedge at start-up, its first local query
+# unanswered until the node's 97 s keep-alive timeout, and its block sync then
+# stays at height -1 or barely past it. devnet-test.sh then starts a fresh
+# devnet (see STALLED below). An indexer that is slow but still moving fails
+# as before.
 ready=0
 node -e "
 const { spawnSync } = require('node:child_process');
@@ -120,28 +122,32 @@ let firstHeight;
 let chainReady = false;
 let lastFaucet = 'no response';
 // The node's tip, read even while the indexer does not answer, so a timeout
-// can tell a node that never forged from an indexer that never caught up.
+// can tell a node that never forged from an indexer that stalled.
 let nodeFirst;
 let nodeLast;
 // The indexer's block height from the latest read, undefined unless that read
-// answered with one (a stalled Yaci Store answers -1), and when it last
-// changed.
+// answered with one (a stalled Yaci Store answers -1); the read that first
+// saw that height, and the latest read that saw it again. Only time between
+// actual readings counts as unchanged: a check that runs into the deadline
+// shows nothing about the indexer.
 let indexerHeight;
 let indexerSince;
+let indexerSeen;
 // A healthy indexer's height moves on nearly every read while the node forges
 // (about a block a second); one unchanged this long has stopped. Shorter than
 // the 27 s a wedged Yaci Store sat at block 1 before the wait ended in the
 // failure this classifies.
 const STALL_MS = 15000;
 // At the deadline, whichever check it cut short: a node that forged while the
-// indexer, still answering, stayed short of the node's first tip and did not
-// move for STALL_MS is a stall (exit 75); anything else, a slow but moving
-// indexer or one that does not answer included, fails with the given reason.
+// indexer, still answering, stayed short of the node's first tip and read the
+// same height over STALL_MS is a stall (exit 75); anything else, a slow but
+// moving indexer or one that does not answer included, fails with the given
+// reason.
 function timedOut(reason) {
   if (!chainReady && nodeLast > nodeFirst && indexerHeight < nodeFirst &&
-      Date.now() - indexerSince >= STALL_MS) {
+      indexerSeen - indexerSince >= STALL_MS) {
     console.error('timed out waiting for the devnet indexer: the node forged blocks ' + nodeFirst +
-      ' to ' + nodeLast + ', but the indexer did not catch up (its last block height: ' + indexerHeight + ')');
+      ' to ' + nodeLast + ', but the indexer stalled at block height ' + indexerHeight);
     process.exit(75);
   }
   console.error(reason);
@@ -165,7 +171,8 @@ const probe = async () => {
         nodeLast = nodeHeight;
       }
       const height = Number.isInteger(block?.height) ? block.height : undefined;
-      if (height !== indexerHeight) indexerSince = Date.now();
+      indexerSeen = Date.now();
+      if (height !== indexerHeight) indexerSince = indexerSeen;
       indexerHeight = height;
       if (nodeHeight !== undefined && Number.isInteger(block?.height) && block.height >= 0) {
         firstHeight ??= nodeHeight;
@@ -206,7 +213,7 @@ probe();
 STALLED=".devnet-home/$LAUNCH_ID/devnet-indexer-stalled"
 if [ "$ready" -eq 75 ]; then
   : > "$STALLED" || true
-  echo "✗ The devnet's indexer did not catch up with its node."
+  echo "✗ The devnet's indexer stalled while its node forged blocks."
   exit 1
 fi
 [ "$ready" -eq 0 ] || { echo "✗ Devnet did not become ready."; exit 1; }
