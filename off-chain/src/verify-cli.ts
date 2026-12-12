@@ -46,7 +46,6 @@ for (const c of result.checks) {
     console.log(`          derived  ${c.derived}`);
   }
 }
-for (const n of result.notes) console.log(`\nnot checked: ${n}`);
 const failed = result.checks.filter((c) => !c.ok).length;
 console.log(`\n${result.checks.length - failed} of ${result.checks.length} values match the blueprint.`);
 if (failed > 0) {

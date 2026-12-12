@@ -67,9 +67,13 @@ frontend: build-on-chain build-off-chain
 # Rebuild the blueprint, then check offline that every address and script hash
 # the deployment record pins (default: deployments/preprod.json) derives from
 # it. No provider, no key; exits non-zero on any mismatch.
-verify-deployment record="deployments/preprod.json": build-on-chain
-    @echo '{{BOLD + CYAN}}▶ off-chain · verifying {{record}} · MeshJS{{NORMAL}}'
-    @just -f off-chain/Justfile verify-deployment "$(realpath {{quote(record)}})"
+# It installs and downloads nothing, so it needs the Aiken packages and the
+# off-chain dependencies a first `just build` fetched.
+verify-deployment record="deployments/preprod.json":
+    @[ -d on-chain/build/packages ] && [ -x off-chain/node_modules/.bin/tsx ] || { echo 'verify-deployment runs offline and installs nothing: run `just build` once first' >&2; exit 2; }
+    @just build-on-chain
+    @echo '{{BOLD + CYAN}}▶ off-chain · verifying the deployment record · MeshJS{{NORMAL}}'
+    @just -f off-chain/Justfile verify-deployment "$(realpath -- {{quote(record)}})"
 
 # --- Devnet (Yaci DevKit) ---
 test-integration:

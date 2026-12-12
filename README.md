@@ -191,11 +191,14 @@ just verify-deployment path/to/record.json   # another record, its path from the
 It rebuilds the on-chain blueprint, then derives again, offline, every address
 and script hash the record pins: both Settings policies and addresses, and for
 each vault its address, wallet, `agent_rule`, recipient allow-list and fee-cap
-scripts and its drip forwarder. It also checks that every reference script the
-record lists, keyed by the hash of the script its transaction carried, is one
-of that vault's scripts. It prints one line per value and exits non-zero on any
-mismatch. It reads only the record and the blueprint: no provider, no network,
-no key.
+scripts, its drip forwarder and every `agent_rule` it used before a limits
+change. It also checks that every reference script the record lists, keyed by
+the hash of the script its transaction carried, is one of that vault's scripts,
+and that every vault creation and drip registration in the transaction log
+names a vault the record lists. It prints one line per value and exits non-zero
+on any mismatch. It reads only the record and the blueprint: no provider, no
+network, no key. It installs and downloads nothing either, so run `just build`
+once first to fetch the Aiken packages and the off-chain dependencies.
 
 A changed validator, a different library version or an edited address in the
 record makes it fail and name the value, for example:
@@ -208,9 +211,8 @@ vault agent-1
 ```
 
 The command line writes these pinned values when it launches a Settings
-instance, creates a vault, changes its limits or registers its drip forwarder.
-The `agent_rule` agent-1 used before its limits change is not derived again:
-the record keeps no limits from before a change.
+instance, creates a vault, changes its limits or registers its drip forwarder,
+and a limits change keeps the limits the earlier rule had.
 
 | What | On preprod |
 |------|------------|
@@ -405,7 +407,9 @@ protocol's.
   loss-limit arithmetic.
 - `off-chain/src/verify.test.ts` and `off-chain/src/verify-blueprint.test.ts`:
   `just verify-deployment` passes on the preprod record and fails on a tampered
-  vault, seller or Settings address, a missing pin and a changed `agent_rule`.
+  vault, seller or Settings address, a tampered earlier rule or its limits, an
+  altered drip registration, a removed vault, a missing pin and a changed
+  `agent_rule`.
 - `off-chain/test/vault.integration.test.ts`: the devnet suite. It creates
   vaults, refills, pays sellers, co-signs, freezes and closes, and sends each
   attack in the spec to the node: over budget, backdated period, expired key,

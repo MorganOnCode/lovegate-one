@@ -8,7 +8,8 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("./blueprint.js", async (importOriginal) => {
   const real = await importOriginal<typeof import("./blueprint.js")>();
-  const bp = real.bundledBlueprint!;
+  const bp = real.bundledBlueprint;
+  if (bp === null) return real;
   const other = bp.validators.find((v) => v.title.endsWith(".drip_forwarder.withdraw"))!.compiledCode;
   const changed = {
     ...bp,
@@ -17,15 +18,18 @@ vi.mock("./blueprint.js", async (importOriginal) => {
   return { ...real, bundledBlueprint: changed };
 });
 
+const { hasBundledBlueprint } = await import("./blueprint.js");
 const { parseDeployment } = await import("./deployment.js");
 const { verifyDeployment } = await import("./verify.js");
 
-describe("verifyDeployment against a changed agent_rule", () => {
-  it("fails each vault's agent_rule and the rule's published reference, nothing else", () => {
+// Before the on-chain build there is no blueprint to change: skipped.
+describe.runIf(hasBundledBlueprint())("verifyDeployment against a changed agent_rule", () => {
+  it("fails every agent_rule, earlier ones included, and the rule's published reference, nothing else", () => {
     const d = parseDeployment(readFileSync(new URL("../../deployments/preprod.json", import.meta.url), "utf8"));
     const failed = verifyDeployment(d).checks.filter((c) => !c.ok).map((c) => `${c.subject}: ${c.field}`);
     expect(failed).toEqual([
       "vault agent-1: agent_rule script",
+      "vault agent-1: earlier agent_rule script",
       "vault agent-2: agent_rule script",
       "vault agent-2: reference script (none of this vault's scripts)",
     ]);

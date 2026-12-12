@@ -32,10 +32,13 @@ test: _install
     @npm run --silent test
 
 # Check a deployment record (default: preprod) against the bundled blueprint,
-# offline: no provider, no key. The top level's verify-deployment rebuilds the
+# offline: no provider, no key, and no install, so it needs the dependencies a
+# first `just build` fetched. The top level's verify-deployment rebuilds the
 # blueprint first.
-verify-deployment record="../deployments/preprod.json": _ready
-    @npx tsx src/verify-cli.ts {{quote(record)}}
+verify-deployment record="../deployments/preprod.json":
+    @[ -x node_modules/.bin/tsx ] || { echo 'verify-deployment runs offline and installs nothing: run `just build` once first' >&2; exit 2; }
+    @node scripts/bundle-blueprint.mjs
+    @node_modules/.bin/tsx src/verify-cli.ts {{quote(record)}}
 
 # Status: provider, fee config, fleet and every vault's budget, float and loss limit.
 dev: _install

@@ -54,7 +54,10 @@
         {
           "rule": "0f4257575cc4223aee2271c7993d17899a11731f56c48c364191e30d",
           "agent": "0c60a8a95dc6e944c9354ab209bc30dcd1c47175093e91102d6acfe5",
-          "float": "addr_test1qqxxp29fthrwj3xfx49tyzduxrwdr3r3w5ynaygs944vlef4supk404deq32gdyun7m9vxhgcd6q27pjv62q08y0heyqw9mzvv"
+          "float": "addr_test1qqxxp29fthrwj3xfx49tyzduxrwdr3r3w5ynaygs944vlef4supk404deq32gdyun7m9vxhgcd6q27pjv62q08y0heyqw9mzvv",
+          "expiresAt": 1797560549000,
+          "maxSpend": "50000000",
+          "cosignAbove": "20000000"
         }
       ],
       "pinned": {

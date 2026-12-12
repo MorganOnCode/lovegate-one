@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
+import { hasBundledBlueprint } from "./blueprint.js";
 import { type DeploymentRecord, parseDeployment } from "./deployment.js";
 import { verifyDeployment } from "./verify.js";
 
@@ -13,6 +14,8 @@ const RECORD = new URL("../../deployments/preprod.json", import.meta.url);
 const AGENT_1_VAULT = "addr_test1wr4pwc9qesdek4nqk5d7tyntwqsy6w5f4kvc5hw5xcl2kjg304uph";
 const AGENT_1_RULE = "72020c2790037c38be2bad57591b60589d31cb903d733009aeee4f1f";
 const AGENT_2_VAULT = "addr_test1wq7mqjg79fm0p9xg8wv7lhq29023mu99l4qtysm33jy2nggj8dd5w";
+// The rule agent-1 used before its limits change, as its spends on the chain name it.
+const AGENT_1_EARLIER_RULE = "0f4257575cc4223aee2271c7993d17899a11731f56c48c364191e30d";
 
 function record(): DeploymentRecord {
   return parseDeployment(readFileSync(RECORD, "utf8"));
@@ -28,7 +31,8 @@ function failures(d: DeploymentRecord) {
   return verifyDeployment(d).checks.filter((c) => !c.ok);
 }
 
-describe("verifyDeployment on the preprod record", () => {
+// Deriving needs the blueprint: before the on-chain build these are skipped.
+describe.runIf(hasBundledBlueprint())("verifyDeployment on the preprod record", () => {
   it("matches every pinned address and script, the explorer's values among them", () => {
     const v = verifyDeployment(record());
     expect(v.checks.filter((c) => !c.ok)).toEqual([]);
@@ -37,6 +41,7 @@ describe("verifyDeployment on the preprod record", () => {
     expect(value("vault agent-1", "address")).toBe(AGENT_1_VAULT);
     expect(value("vault agent-1", "agent_rule script")).toBe(AGENT_1_RULE);
     expect(value("vault agent-2", "address")).toBe(AGENT_2_VAULT);
+    expect(value("vault agent-1", "earlier agent_rule script")).toBe(AGENT_1_EARLIER_RULE);
     for (const name of ["agent-1", "agent-2"]) {
       for (const field of ["address", "wallet script", "agent_rule script", "allow-list script", "fee-cap script"]) {
         expect(value(`vault ${name}`, field), `${name} ${field}`).toMatch(/^[0-9a-f]{56}$|^addr_test1/);
@@ -82,6 +87,46 @@ describe("verifyDeployment on the preprod record", () => {
     const d = record();
     d.protocol.pinned!.address = tamper(d.protocol.pinned!.address);
     expect(failures(d).map((c) => `${c.subject}: ${c.field}`)).toEqual(["protocol Settings: address"]);
+  });
+
+  it("fails on a tampered earlier agent_rule hash or earlier limits", () => {
+    const d = record();
+    d.vaults[0]!.earlier![0]!.rule = d.vaults[1]!.pinned!.rule;
+    expect(failures(d).map((c) => `${c.subject}: ${c.field}`)).toEqual(["vault agent-1: earlier agent_rule script"]);
+    const e = record();
+    e.vaults[0]!.earlier![0]!.maxSpend = 60_000_000n;
+    expect(failures(e).map((c) => `${c.subject}: ${c.field}`)).toEqual(["vault agent-1: earlier agent_rule script"]);
+  });
+
+  it("fails on an earlier agent_rule whose limits the record lacks", () => {
+    const d = record();
+    delete d.vaults[0]!.earlier![0]!.maxSpend;
+    const failed = failures(d);
+    expect(failed.map((c) => `${c.subject}: ${c.field}`)).toEqual(["vault agent-1: earlier agent_rule script"]);
+    expect(failed[0]!.derived).toMatch(/^cannot derive/);
+  });
+
+  it("fails on a drip registration whose hash or vault name was altered", () => {
+    const at = (d: DeploymentRecord) => d.txs.findIndex((t) => t.label.startsWith("drip forwarder for agent-1"));
+    const d = record();
+    d.txs[at(d)]!.label = "drip forwarder for agent-1 registered (c2405082)";
+    expect(failures(d).map((c) => `${c.subject}: ${c.field}`)).toEqual(["vault agent-1: drip forwarder in its registration"]);
+    const e = record();
+    e.txs[at(e)]!.label = e.txs[at(e)]!.label.replace("agent-1", "agent-9");
+    expect(failures(e).map((c) => `${c.subject}: ${c.field}`)).toEqual(["drip registration: label"]);
+  });
+
+  it("fails when a created vault's entry is removed, or all of them", () => {
+    const d = record();
+    d.vaults = d.vaults.filter((v) => v.name !== "agent-2");
+    expect(failures(d).map((c) => `${c.subject}: ${c.field}`)).toEqual(["vault agent-2: entry for its creation"]);
+    const e = record();
+    e.vaults = [];
+    expect(failures(e).map((c) => `${c.subject}: ${c.field}`)).toEqual([
+      "vault agent-1: entry for its creation",
+      "vault agent-2: entry for its creation",
+      "drip registration: label",
+    ]);
   });
 
   it("fails on a vault whose values are not pinned", () => {

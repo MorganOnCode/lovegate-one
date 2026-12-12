@@ -186,9 +186,19 @@ export type VaultDeployment = {
   /**
    * The agent key and float of each rule instance the vault used before a
    * limits change, by the rule's script hash, so its history names who
-   * signed each earlier spend by the terms then in force.
+   * signed each earlier spend by the terms then in force. The limits it had
+   * let `verify-deployment` derive its hash again; entries made before they
+   * were recorded lack them.
    */
-  earlier?: { rule: string; agent: string; float: string }[];
+  earlier?: {
+    rule: string;
+    agent: string;
+    float: string;
+    expiresAt?: number;
+    maxSpend?: bigint;
+    cosignAbove?: bigint;
+    maxTokenFloor?: bigint;
+  }[];
   /** What the vault's deployment produced, which `verify-deployment` derives again. */
   pinned?: VaultPins;
 };
@@ -1314,7 +1324,15 @@ export class Vault {
     const built = await this.builder().build(withReferenceScripts(parts, refs), { payer: ownerWallet });
     const kept = Object.fromEntries(Object.entries(refs).filter(([h]) => newHashes.has(h) || h === this.walletHash));
     const d = this.deployment;
-    const earlier = hashOf(ns.rule) === this.ruleHash ? d.earlier : [...(d.earlier ?? []), { rule: this.ruleHash, agent: d.agent, float: d.float }];
+    const earlier = hashOf(ns.rule) === this.ruleHash ? d.earlier : [...(d.earlier ?? []), {
+      rule: this.ruleHash,
+      agent: d.agent,
+      float: d.float,
+      expiresAt: d.expiresAt,
+      maxSpend: d.maxSpend,
+      cosignAbove: d.cosignAbove,
+      ...(d.maxTokenFloor !== undefined ? { maxTokenFloor: d.maxTokenFloor } : {}),
+    }];
     return { built, deployment: { ...next, refs: kept, ...(earlier ? { earlier } : {}) } };
   }
 

@@ -3,6 +3,7 @@ import { resolveScriptHash, type PlutusScript } from "@meshsdk/core";
 import { contextOf, type DeploymentRecord } from "./deployment.js";
 import { dripForwarderScriptOf } from "./drip.js";
 import {
+  agentRuleScriptOf,
   type SettingsDeployment,
   type SettingsPins,
   settingsAddressOf,
@@ -31,8 +32,6 @@ export type Check = {
 
 export type Verification = {
   checks: Check[];
-  /** What the record holds that cannot be derived again, and why. */
-  notes: string[];
   ok: boolean;
 };
 
@@ -67,14 +66,16 @@ export function dripRegisteredLabel(vault: string, forwarder: string): string {
   return `drip forwarder for ${vault} registered (${forwarder})`;
 }
 
-const DRIP_LABEL = /^drip forwarder for (.+) registered \(([0-9a-f]{56})\)$/;
+const DRIP_LABEL = /^drip forwarder for (.+) registered \((.*)\)$/;
+const CREATED_LABEL = /^vault (.+) created$/;
 
 export function verifyDeployment(d: DeploymentRecord): Verification {
   const net = networkIdOf(d.network);
   const checks: Check[] = [];
-  const notes: string[] = [];
   const pin = (subject: string, field: string, recorded: string | undefined, derived: string) =>
     checks.push({ subject, field, recorded, derived, ok: recorded === derived });
+  const cannot = (subject: string, field: string, recorded: string | undefined, reason: string) =>
+    checks.push({ subject, field, recorded, derived: `cannot derive: ${reason}`, ok: false });
 
   const settings: [string, SettingsDeployment & { pinned?: SettingsPins }][] = [["protocol Settings", d.protocol]];
   if (d.fleet) settings.push(["fleet Settings", d.fleet]);
@@ -83,24 +84,37 @@ export function verifyDeployment(d: DeploymentRecord): Verification {
     pin(subject, "policy", s.pinned?.policy, derived.policy);
     pin(subject, "address", s.pinned?.address, derived.address);
   }
-  if (d.vaults.length === 0) return { checks, notes, ok: checks.every((c) => c.ok) };
+
+  // The transaction log names each vault created and each drip forwarder
+  // registered; an entry the vault list lacks would otherwise go unchecked.
+  const names = new Set(d.vaults.map((v) => v.name));
+  for (const t of d.txs) {
+    const created = CREATED_LABEL.exec(t.label)?.[1];
+    if (created !== undefined && !names.has(created)) cannot(`vault ${created}`, "entry for its creation", t.txHash, "the record lists no such vault");
+  }
+  const registrations = new Map<string, string[]>();
+  for (const t of d.txs) {
+    if (!t.label.startsWith("drip forwarder for ")) continue;
+    const m = DRIP_LABEL.exec(t.label);
+    if (!m || !names.has(m[1]!)) {
+      cannot("drip registration", "label", t.label, "names no recorded vault and forwarder hash");
+      continue;
+    }
+    registrations.set(m[1]!, [...(registrations.get(m[1]!) ?? []), m[2]!]);
+  }
+  if (d.vaults.length === 0) return { checks, ok: checks.every((c) => c.ok) };
 
   const ctx = contextOf(d);
-  const dripLabels = d.txs.flatMap((t) => {
-    const m = DRIP_LABEL.exec(t.label);
-    return m ? [{ vault: m[1]!, hash: m[2]! }] : [];
-  });
   for (const v of d.vaults) {
     const subject = `vault ${v.name}`;
-    const labels = dripLabels.filter((l) => l.vault === v.name);
+    const registered = registrations.get(v.name) ?? [];
     let derived: VaultPins;
     try {
-      derived = vaultPinsOf(v, ctx, net, labels.length > 0 || v.pinned?.dripForwarder !== undefined);
+      derived = vaultPinsOf(v, ctx, net, registered.length > 0 || v.pinned?.dripForwarder !== undefined);
     } catch (e) {
       // A recorded address that is not valid bech32 (a typo or a tamper)
       // stops the derivation; it is a mismatch, not a reason to stop checking.
-      const reason = e instanceof Error ? e.message : String(e);
-      checks.push({ subject, field: "derivation", recorded: undefined, derived: `cannot derive: ${reason}`, ok: false });
+      cannot(subject, "derivation", undefined, e instanceof Error ? e.message : String(e));
       continue;
     }
     pin(subject, "address", v.pinned?.address, derived.address);
@@ -110,7 +124,7 @@ export function verifyDeployment(d: DeploymentRecord): Verification {
     pin(subject, "fee-cap script", v.pinned?.feeCap, derived.feeCap);
     if (derived.dripForwarder) {
       pin(subject, "drip forwarder", v.pinned?.dripForwarder, derived.dripForwarder);
-      for (const l of labels) pin(subject, "drip forwarder in its registration", l.hash, derived.dripForwarder);
+      for (const hash of registered) pin(subject, "drip forwarder in its registration", hash, derived.dripForwarder);
     }
 
     // Reference scripts were published by a transaction, keyed by the hash of
@@ -132,9 +146,26 @@ export function verifyDeployment(d: DeploymentRecord): Verification {
         ok: name !== undefined,
       });
     }
+
+    // Each rule instance used before a limits change, from its own agent key
+    // and limits; every other parameter stays across a change.
     for (const e of v.earlier ?? []) {
-      notes.push(`${subject}: earlier agent_rule ${e.rule} is not derived again; the record keeps no limits from before the change`);
+      const field = "earlier agent_rule script";
+      if (e.expiresAt === undefined || e.maxSpend === undefined || e.cosignAbove === undefined) {
+        cannot(subject, field, e.rule, "the record keeps no limits from before the change");
+        continue;
+      }
+      const before: VaultDeployment = {
+        ...v,
+        agent: e.agent,
+        float: e.float,
+        expiresAt: e.expiresAt,
+        maxSpend: e.maxSpend,
+        cosignAbove: e.cosignAbove,
+        maxTokenFloor: e.maxTokenFloor ?? v.maxTokenFloor,
+      };
+      pin(subject, field, e.rule, hashOf(agentRuleScriptOf(before, ctx)));
     }
   }
-  return { checks, notes, ok: checks.every((c) => c.ok) };
+  return { checks, ok: checks.every((c) => c.ok) };
 }

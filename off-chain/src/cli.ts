@@ -327,9 +327,13 @@ const commands: Record<string, (c: Ctx, args: string[]) => Promise<void>> = {
     const { built, deployment } = await vault.changeLimits(await ownerWallet(c), next);
     const hash = await send(c, built, vault.address);
     logTx(d, `vault ${name} limits changed`, hash, (current) => {
-      const drip = deployment.pinned?.dripForwarder !== undefined;
-      const pinned = vaultPinsOf(deployment, contextOf(current), networkIdOf(current.network), drip);
-      current.vaults = current.vaults.map((v) => (v.name === name ? { ...deployment, pinned } : v));
+      // The change registers no drip forwarder: keep the one the record holds.
+      const pinned = vaultPinsOf(deployment, contextOf(current), networkIdOf(current.network), false);
+      current.vaults = current.vaults.map((v) => {
+        if (v.name !== name) return v;
+        const dripForwarder = v.pinned?.dripForwarder;
+        return { ...deployment, pinned: { ...pinned, ...(dripForwarder ? { dripForwarder } : {}) } };
+      });
     });
     console.log(`Vault ${name}: ${showBudget(next, next.maxSpend)} a period, co-sign above ${showBudget(next, next.cosignAbove)}, key until ${new Date(next.expiresAt).toISOString()}`);
   },
