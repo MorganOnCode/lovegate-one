@@ -439,6 +439,9 @@ describe("the live agent's status, read from its log", () => {
     expect(s.state).toBe("confirming");
     expect(s.events.filter((e) => e.kind === "refill" || e.kind === "held")).toEqual([]);
     expect(s.events.map((e) => e.text)).toEqual(["It sent a refill from the vault but did not see it land in time; its outcome is not known yet."]);
+    // Still held with what it moves, so no second refill goes while it may land.
+    expect(hold.open).toMatchObject({ txHash: REFILL, amount: "6000000", fee: "1140000" });
+    expect(() => hold.dispatching("9c".repeat(32), 600)).toThrow(`transaction ${REFILL} is not settled yet; nothing was sent`);
     // Still held with what it moves, for the round that finds it.
     expect(hold.open).toEqual({ txHash: REFILL, until: 600, amount: "6000000", fee: "1140000" });
   });
