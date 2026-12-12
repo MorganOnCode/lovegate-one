@@ -379,14 +379,16 @@ describe("hosted origin must be https", () => {
 });
 
 describe("sign-in admission", () => {
-  // Intent: review finding sign-in-admission. One visitor who opens many sign-in
-  // challenges is refused, and a different visitor can still sign in.
-  it("limits challenges per visitor without blocking another visitor", async () => {
+  // Intent: review findings sign-in-admission and nonce-live-quota. One visitor who
+  // opens many sign-in challenges is refused, another visitor can still sign in, and
+  // finishing a sign-in frees the first visitor's place at once.
+  it("limits open challenges per visitor and frees one when a sign-in completes", async () => {
     const started = await start({
       port: 0,
       dbPath: join(mkdtempSync(join(tmpdir(), "lg1-admit-")), "app.sqlite"),
       serveClient: false,
       publicOrigin: "https://lovegate.one",
+      trustedProxyHeader: "CF-Connecting-IP",
       config: {
         env: { network: "preprod", networkId: 0, provider: { kind: "koios", network: "preprod" } },
         provider: null,
@@ -405,9 +407,22 @@ describe("sign-in admission", () => {
         body: JSON.stringify({ address }),
       });
       // The per-visitor limit is 20 open challenges.
-      for (let i = 0; i < 20; i++) assert.equal((await ask("203.0.113.7")).status, 200);
+      let last;
+      for (let i = 0; i < 20; i++) {
+        const res = await ask("203.0.113.7");
+        assert.equal(res.status, 200);
+        last = await res.json();
+      }
       assert.equal((await ask("203.0.113.7")).status, 429);
       assert.equal((await ask("198.51.100.9")).status, 200);
+      const signed = await wallet.signData(Buffer.from(last.message, "utf8").toString("hex"), address);
+      const session = await fetch(`${started.url}/api/session`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "cf-connecting-ip": "203.0.113.7" },
+        body: JSON.stringify({ address, nonce: last.nonce, signature: signed.signature, key: signed.key }),
+      });
+      assert.equal(session.status, 200);
+      assert.equal((await ask("203.0.113.7")).status, 200);
     } finally {
       await started.close();
     }
@@ -420,10 +435,23 @@ describe("sign-in challenges", () => {
   it("drops expired challenges and keeps open ones", async () => {
     const { openDb, putNonce, sweepNonces, takeNonce } = await import("../dist/db.js");
     const db = openDb(join(mkdtempSync(join(tmpdir(), "lg1-nonce-")), "app.sqlite"));
-    putNonce(db, "old", "addr_test1old", 1_000);
-    putNonce(db, "open", "addr_test1open", 5_000);
-    assert.equal(sweepNonces(db, 2_000), 1);
+    putNonce(db, "old", "addr_test1old", 1_000, "203.0.113.7");
+    putNonce(db, "open", "addr_test1open", 5_000, "203.0.113.7");
+    assert.deepEqual(sweepNonces(db, 2_000, "203.0.113.7"), { open: 1, fromSource: 1 });
     assert.equal(takeNonce(db, "old"), null);
     assert.equal(takeNonce(db, "open")?.address, "addr_test1open");
+  });
+
+  it("gives a database made before per-visitor counting its requester column", async () => {
+    const { DatabaseSync } = await import("node:sqlite");
+    const { openDb, putNonce, sweepNonces } = await import("../dist/db.js");
+    const path = join(mkdtempSync(join(tmpdir(), "lg1-nonce-old-")), "app.sqlite");
+    const old = new DatabaseSync(path);
+    old.exec("CREATE TABLE nonces (id TEXT PRIMARY KEY, address TEXT NOT NULL, expires_at INTEGER NOT NULL)");
+    old.prepare("INSERT INTO nonces VALUES (?, ?, ?)").run("before", "addr_test1before", 5_000);
+    old.close();
+    const db = openDb(path);
+    putNonce(db, "after", "addr_test1after", 5_000, "203.0.113.7");
+    assert.deepEqual(sweepNonces(db, 2_000, "203.0.113.7"), { open: 2, fromSource: 1 });
   });
 });

@@ -52,7 +52,7 @@ const SESSION_MS = 12 * 60 * 60 * 1000;
 const NONCE_MS = 10 * 60 * 1000;
 // At most this many unfinished sign-in challenges are stored at once (each lives NONCE_MS).
 const MAX_OPEN_NONCES = 10_000;
-// One requester may hold at most this many of them, so it cannot use up the rest for everyone else.
+// One requester may hold at most this many open at once, so it cannot use up the rest for everyone else.
 const MAX_NONCES_PER_SOURCE = 20;
 const HEX64 = /^[0-9a-f]{64}$/;
 const KEY_HASH = /^[0-9a-f]{56}$/;
@@ -61,13 +61,14 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 // publicOrigin is the https address people reach this server at, behind a proxy that ends TLS.
 // Without it the request's own address is used, which suits loopback development only.
-// challenges holds, per requester, when each of its open sign-in challenges was issued.
-type Ctx = { config: AppConfig; db: ReturnType<typeof openDb>; publicOrigin: string | null; challenges: Map<string, number[]> };
+// trustedProxyHeader names the header a proxy in front sets to the visitor's address; only
+// trust one that overwrites any value the visitor sent (Cloudflare's CF-Connecting-IP does).
+type Ctx = { config: AppConfig; db: ReturnType<typeof openDb>; publicOrigin: string | null; trustedProxyHeader: string | null };
 
-export function start(opts: { port: number; dbPath: string; config?: AppConfig; serveClient?: boolean; publicOrigin?: string }): Promise<{ url: string; close: () => Promise<void> }> {
+export function start(opts: { port: number; dbPath: string; config?: AppConfig; serveClient?: boolean; publicOrigin?: string; trustedProxyHeader?: string }): Promise<{ url: string; close: () => Promise<void> }> {
   const publicOrigin = opts.publicOrigin ? new URL(opts.publicOrigin) : null;
   if (publicOrigin && publicOrigin.protocol !== "https:") throw new Error("APP_PUBLIC_ORIGIN must be an https address");
-  const ctx: Ctx = { config: opts.config ?? loadConfig(), db: openDb(opts.dbPath), publicOrigin: publicOrigin?.origin ?? null, challenges: new Map() };
+  const ctx: Ctx = { config: opts.config ?? loadConfig(), db: openDb(opts.dbPath), publicOrigin: publicOrigin?.origin ?? null, trustedProxyHeader: opts.trustedProxyHeader?.toLowerCase() || null };
   const server = createServer((req, res) => {
     handle(ctx, req, res, opts.serveClient !== false).catch((err) => {
       const message = err instanceof Error ? err.message : "Request failed";
@@ -212,11 +213,13 @@ async function nonce(ctx: Ctx, req: IncomingMessage, res: ServerResponse): Promi
     return send(res, 400, { error: "That is not a payment address" });
   }
   const now = Date.now();
-  if (!admitChallenge(ctx, sourceOf(ctx, req), now) || sweepNonces(ctx.db, now) >= MAX_OPEN_NONCES) {
+  const source = sourceOf(ctx, req);
+  const open = sweepNonces(ctx.db, now, source);
+  if (open.open >= MAX_OPEN_NONCES || open.fromSource >= MAX_NONCES_PER_SOURCE) {
     return send(res, 429, { error: "Too many sign-ins are in progress. Try again in a few minutes." });
   }
   const id = randomBytes(16).toString("hex");
-  putNonce(ctx.db, id, address, now + NONCE_MS);
+  putNonce(ctx.db, id, address, now + NONCE_MS, source);
   send(res, 200, { nonce: id, message: signMessage(id) });
 }
 
@@ -588,23 +591,11 @@ function originOf(ctx: Ctx, url: URL): string {
   return ctx.publicOrigin ?? `${url.protocol}//${url.host}`;
 }
 
-// Hosted, every request arrives from the Cloudflare tunnel on loopback, which names the visitor
-// in CF-Connecting-IP; without a public origin nothing sets that header, so the socket's peer is used.
+// Without a trusted proxy header every request is named by the socket's peer, which behind a
+// proxy is the proxy itself, so all visitors then share one allowance.
 function sourceOf(ctx: Ctx, req: IncomingMessage): string {
-  const forwarded = ctx.publicOrigin ? req.headers["cf-connecting-ip"] : undefined;
+  const forwarded = ctx.trustedProxyHeader ? req.headers[ctx.trustedProxyHeader] : undefined;
   return (typeof forwarded === "string" && forwarded) || req.socket.remoteAddress || "unknown";
-}
-
-function admitChallenge(ctx: Ctx, source: string, now: number): boolean {
-  for (const [key, times] of ctx.challenges) {
-    const open = times.filter((t) => t > now - NONCE_MS);
-    if (open.length) ctx.challenges.set(key, open);
-    else ctx.challenges.delete(key);
-  }
-  const times = ctx.challenges.get(source) ?? [];
-  if (times.length >= MAX_NONCES_PER_SOURCE) return false;
-  ctx.challenges.set(source, [...times, now]);
-  return true;
 }
 
 function cookieFlags(ctx: Ctx): string {
@@ -647,8 +638,9 @@ function send(res: ServerResponse, status: number, body: unknown): void {
 const port = Number(process.env.APP_PORT ?? 4174);
 const dbPath = process.env.APP_DB ?? join(here, "..", "data", "app.sqlite");
 const publicOrigin = process.env.APP_PUBLIC_ORIGIN || undefined;
+const trustedProxyHeader = process.env.APP_TRUSTED_PROXY_HEADER || undefined;
 const invoked = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (invoked) {
-  const started = await start({ port, dbPath, publicOrigin });
+  const started = await start({ port, dbPath, publicOrigin, trustedProxyHeader });
   process.stdout.write(`${PRODUCT} app listening on ${started.url}\n`);
 }

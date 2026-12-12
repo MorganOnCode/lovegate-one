@@ -67,7 +67,8 @@ export function openDb(path: string): DatabaseSync {
     CREATE TABLE IF NOT EXISTS nonces (
       id TEXT PRIMARY KEY,
       address TEXT NOT NULL,
-      expires_at INTEGER NOT NULL
+      expires_at INTEGER NOT NULL,
+      source TEXT NOT NULL DEFAULT ''
     );
     CREATE TABLE IF NOT EXISTS chain_records (
       account_id TEXT PRIMARY KEY REFERENCES accounts(id),
@@ -104,6 +105,9 @@ export function openDb(path: string): DatabaseSync {
       at TEXT NOT NULL
     );
   `);
+  // Databases made before challenges recorded their requester gain the column here.
+  const nonceColumns = db.prepare("PRAGMA table_info(nonces)").all() as { name: string }[];
+  if (!nonceColumns.some((c) => c.name === "source")) db.exec("ALTER TABLE nonces ADD COLUMN source TEXT NOT NULL DEFAULT ''");
   return db;
 }
 
@@ -134,14 +138,16 @@ export function setEmail(db: DatabaseSync, id: string, email: string | null): vo
   db.prepare("UPDATE accounts SET email = ? WHERE id = ?").run(email, id);
 }
 
-export function putNonce(db: DatabaseSync, id: string, address: string, expiresAt: number): void {
-  db.prepare("INSERT INTO nonces (id, address, expires_at) VALUES (?, ?, ?)").run(id, address, expiresAt);
+export function putNonce(db: DatabaseSync, id: string, address: string, expiresAt: number, source: string): void {
+  db.prepare("INSERT INTO nonces (id, address, expires_at, source) VALUES (?, ?, ?, ?)").run(id, address, expiresAt, source);
 }
 
-// Drops expired challenges and returns how many are still open, so sign-ins that are never finished do not pile up.
-export function sweepNonces(db: DatabaseSync, now: number): number {
+// Drops expired challenges and counts the open ones, overall and for one requester, so sign-ins
+// that are never finished do not pile up and a finished one frees its place at once.
+export function sweepNonces(db: DatabaseSync, now: number, source: string): { open: number; fromSource: number } {
   db.prepare("DELETE FROM nonces WHERE expires_at <= ?").run(now);
-  return (db.prepare("SELECT COUNT(*) AS n FROM nonces").get() as { n: number }).n;
+  const row = db.prepare("SELECT COUNT(*) AS open, COALESCE(SUM(source = ?), 0) AS fromSource FROM nonces").get(source) as { open: number; fromSource: number };
+  return { open: Number(row.open), fromSource: Number(row.fromSource) };
 }
 
 export function takeNonce(db: DatabaseSync, id: string): { address: string; expiresAt: number } | null {
