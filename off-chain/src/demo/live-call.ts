@@ -9,7 +9,7 @@ export const CALL_VALIDITY_SLOTS = 600;
 
 /**
  * The live agent's payment for one call: built from one read of the float's
- * outputs, valid until `CALL_VALIDITY_SLOTS` after the chain tip `tipSlot`,
+ * outputs at the provider, valid until `CALL_VALIDITY_SLOTS` after the chain tip `tipSlot`,
  * checked to keep the reserve, then signed by the agent's wallet. A build
  * from that read is a data-only snapshot with nothing to sign with, so the
  * wallet is named as the signer; without it Mesh refuses to sign. The
@@ -17,13 +17,18 @@ export const CALL_VALIDITY_SLOTS = 600;
  */
 export async function checkedCallPayment(
   chain: { network: NetworkInput; provider: ChainProvider },
-  wallet: Signer & Parameters<TxBuilder["readPayer"]>[0],
+  wallet: Signer & { getChangeAddress(): Promise<string> },
   seller: string,
   price: bigint,
   tipSlot: number,
 ) {
   const builder = new TxBuilder({ network: chain.network, provider: chain.provider });
-  const payer = await builder.readPayer(wallet);
+  // The float's outputs as the provider lists them now, not as the wallet
+  // read them: Mesh's MeshWallet can answer getUtxos from an earlier read,
+  // which still names an output the last payment spent, and the node then
+  // refuses the payment as spending spent inputs.
+  const changeAddress = await wallet.getChangeAddress();
+  const payer = await builder.readPayer({ changeAddress, utxos: await chain.provider.fetchAddressUTxOs(changeAddress) });
   return signCallKeepingReserve(
     payer,
     price,
@@ -48,7 +53,7 @@ export async function checkedCallPayment(
 export async function sendCallPayment(
   hold: RefillHold,
   chain: { network: NetworkInput; provider: ChainProvider },
-  wallet: Signer & Parameters<TxBuilder["readPayer"]>[0],
+  wallet: Signer & { getChangeAddress(): Promise<string> },
   seller: string,
   price: bigint,
   tipSlot: number,

@@ -412,6 +412,14 @@ describe("whether a held refill is seen", () => {
     expect(await seen(chain(async () => ({ hash: H, valid_contract: true }), { [vault.address]: "404", [vault.deployment.float]: [H] }))).toBe(null);
   });
 
+  // Yaci's store answers txs/<hash> with `invalid` in place of
+  // valid_contract (read from a devnet's own answer for a landed transfer).
+  it("reads the scripts' outcome from a store that names it invalid instead", async () => {
+    expect(await txLookup(chain(async () => ({ hash: H, invalid: false }), {}) as never, H)).toBe(true);
+    expect(await txLookup(chain(async () => ({ hash: H, invalid: true }), {}) as never, H)).toBe("failed");
+    expect(await txLookup(chain(async () => ({ hash: H }), {}) as never, H)).toBe(null);
+  });
+
   it("is absent only for the provider's 404 for the transaction", async () => {
     expect(await seen(chain(() => Promise.reject(notFound), {}))).toBe(false);
     expect(await seen(chain(() => Promise.reject(JSON.stringify({ code: "ETIMEDOUT", message: "timeout" })), {}))).toBe(null);

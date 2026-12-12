@@ -146,15 +146,25 @@ export async function txOutcome(p: ChainProvider, txHash: string): Promise<"land
     if (!row) throw new Error("the transaction lookup answered for another transaction");
     return (await koiosValid(p, txHash, row.valid_contract)) ? "landed" : "failed";
   }
-  let tx: { hash?: unknown; valid_contract?: unknown };
+  let tx: { hash?: unknown; valid_contract?: unknown; invalid?: unknown };
   try {
     tx = (await p.get(`txs/${txHash}`)) as typeof tx;
   } catch (err) {
     if (absentOrUnknown(err) === false) return "absent";
     throw err;
   }
-  if (tx?.hash !== txHash || typeof tx.valid_contract !== "boolean") throw new Error("the transaction lookup did not say whether its scripts passed");
-  return tx.valid_contract ? "landed" : "failed";
+  const valid = tx?.hash === txHash ? blockfrostValid(tx) : undefined;
+  if (valid === undefined) throw new Error("the transaction lookup did not say whether its scripts passed");
+  return valid ? "landed" : "failed";
+}
+
+/**
+ * Whether a Blockfrost-shaped txs/<hash> answer says the scripts passed:
+ * Blockfrost's valid_contract, or Yaci's store's `invalid`, which it gives
+ * instead. Undefined when it says neither.
+ */
+function blockfrostValid(tx: { valid_contract?: unknown; invalid?: unknown }): boolean | undefined {
+  return typeof tx.valid_contract === "boolean" ? tx.valid_contract : typeof tx.invalid === "boolean" ? !tx.invalid : undefined;
 }
 
 /**
@@ -164,7 +174,7 @@ export async function txOutcome(p: ChainProvider, txHash: string): Promise<"land
  */
 async function blockOf(provider: ChainProvider, txHash: string): Promise<(Block & { valid: boolean }) | "absent"> {
   const koios = provider instanceof KoiosProvider;
-  let tx: { hash?: unknown; tx_hash?: unknown; block?: unknown; block_hash?: unknown; block_height?: unknown; valid_contract?: unknown } | undefined;
+  let tx: { hash?: unknown; tx_hash?: unknown; block?: unknown; block_hash?: unknown; block_height?: unknown; valid_contract?: unknown; invalid?: unknown } | undefined;
   try {
     if (koios) {
       const rows = (await provider.post("tx_info", { _tx_hashes: [txHash] })) as unknown[];
@@ -177,11 +187,17 @@ async function blockOf(provider: ChainProvider, txHash: string): Promise<(Block 
     if (!koios && absentOrUnknown(err) === false) return "absent";
     throw err;
   }
-  const hash = koios ? tx?.block_hash : tx?.block;
+  let hash = koios ? tx?.block_hash : tx?.block;
+  // Yaci's store answers a transaction with its block height but not its
+  // block's hash: the block at that height gives it.
+  if (!koios && hash === undefined && tx?.hash === txHash && Number.isSafeInteger(tx?.block_height)) {
+    const block = (await provider.get(`blocks/${tx.block_height}`)) as { hash?: unknown; height?: unknown } | undefined;
+    if (block?.height === tx.block_height) hash = block?.hash;
+  }
   if ((koios ? tx?.tx_hash : tx?.hash) !== txHash || typeof hash !== "string" || !/^[0-9a-f]{64}$/.test(hash) || !Number.isSafeInteger(tx?.block_height)) {
     throw new Error(`no block read for ${txHash}`);
   }
-  return { height: tx!.block_height as number, hash, valid: koios ? await koiosValid(provider as KoiosProvider, txHash, tx!.valid_contract) : tx!.valid_contract === true };
+  return { height: tx!.block_height as number, hash, valid: koios ? await koiosValid(provider as KoiosProvider, txHash, tx!.valid_contract) : blockfrostValid(tx!) === true };
 }
 
 /** A transaction's spent inputs and its outputs, as `txHash#index`, each output with its address. */
