@@ -200,7 +200,8 @@ async function main(): Promise<void> {
   throw new Stop("usage: lg1-guardian watch|replay|record (see guardian/README.md)");
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+/** Runs the command line; cli.ts, the package's executable, calls it. */
+export function run(): void {
   main().catch((e) => {
     // Only the guardian's own words reach the screen; anything else could echo a provider key.
     console.error(e instanceof Plain ? e.message : describeFailure("lg1-guardian", e));

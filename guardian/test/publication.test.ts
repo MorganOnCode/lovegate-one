@@ -3,8 +3,8 @@ import { writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { fromRecording, readingAt } from "../src/chain.js";
-import { Guardian, type LogLine } from "../src/guardian.js";
-import { JUDGE_MODEL, type Judge } from "../src/judge.js";
+import { Guardian, JUDGE_QUEUE_MAX, type LogLine } from "../src/guardian.js";
+import { JUDGE_MODEL, type Judge, type JudgeAnswer } from "../src/judge.js";
 import { VerdictLog } from "../src/log.js";
 import { judgeBeside } from "../src/main.js";
 import { drainStart, freshLog, freshMeter, recorded, replayedDrain } from "./recorded.js";
@@ -76,6 +76,43 @@ describe("publication before memory", () => {
     await expect(g.judgeWaiting(reading)).rejects.toThrow(/no space left/);
     await g.judgeWaiting(reading);
     expect(log.read().flatMap((l) => (l.type === "meter" ? [l.state] : []))).toEqual(["ledger"]);
+  });
+});
+
+describe("retrying what could not be written", () => {
+  it("publishes the judge's freeze it already has, without paying for another call", async () => {
+    const reading = fromRecording(recorded());
+    const log = failingLog();
+    const answers: JudgeAnswer[] = [{ risk: 92, reason: "drain pattern", freeze: true }, { risk: 5, reason: "routine", freeze: false }];
+    let calls = 0;
+    const judge: Judge = { model: JUDGE_MODEL, judge: async () => answers[calls++] };
+    const g = new Guardian({ log, network: "preprod", fleet: "f", judge, meter: freshMeter(), now: () => reading.at });
+    g.pass(reading);
+    log.failNext = "judgement";
+    await expect(g.judgeWaiting(reading)).rejects.toThrow(/no space left/);
+    const retried = await g.judgeWaiting(reading);
+    expect([calls, retried?.action, retried?.judge.status === "ok" && retried.judge.risk]).toEqual([1, "freeze", 92]);
+    expect(log.read().filter((l) => l.type === "judgement").map((l) => l.action)).toEqual(["freeze"]);
+  });
+
+  it("leaves the oldest spends past the queue's cap to the rules before judging, after a restart", async () => {
+    // agent-3's last recorded spend, repeated each second past the queue's cap.
+    const rec = recorded();
+    const v = rec.vaults.find((x) => x.terms.name === "agent-3")!;
+    const last = v.spends[v.spends.length - 1];
+    v.spends.push(...Array.from({ length: JUDGE_QUEUE_MAX + 5 }, (_, i) => ({ ...last, txHash: `burst-${i}`, time: last.time + (i + 1) * 1_000 })));
+    const reading = readingAt(fromRecording(rec), last.time + (JUDGE_QUEUE_MAX + 6) * 1_000);
+    const log = failingLog();
+    const opts = { log, network: "preprod", fleet: "f", judge: quiet, now: () => reading.at };
+    log.failNext = "judgement";
+    expect(() => new Guardian({ ...opts, meter: freshMeter() }).pass(reading)).toThrow(/no space left/);
+    const restarted = new Guardian({ ...opts, meter: freshMeter() });
+    await restarted.judgeWaiting(reading);
+    const judged = log.read().flatMap((l) => (l.type === "judgement" ? [l] : []));
+    expect(judged.map((l) => l.judge.status)).toEqual(["skipped", "ok"]);
+    const skipped = new Set(judged[0].spends.map((s) => s.txHash));
+    expect(skipped.has("burst-0")).toBe(true);
+    expect(judged[1].spends.some((s) => skipped.has(s.txHash))).toBe(false);
   });
 });
 

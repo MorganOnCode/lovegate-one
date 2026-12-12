@@ -121,6 +121,8 @@ export class Guardian {
   /** The meter's last logged state, so a lasting refusal is written once. */
   private meterState: MeterLine["state"] = "ok";
   private judging = false;
+  /** A judge's answer whose line could not be written: published before any other call is paid for. */
+  private unpublished?: { line: Judgement; batch: [string, Waiting][] };
   private readonly now: () => number;
   /** The judge's start time: the one given, else the one this log was started with. */
   private judgeFrom?: number;
@@ -271,7 +273,12 @@ export class Guardian {
    */
   async judgeWaiting(reading: FleetReading): Promise<Judgement | undefined> {
     const judge = this.opts.judge;
-    if (!judge || this.judging || this.waiting.size === 0) return undefined;
+    if (!judge || this.judging) return undefined;
+    if (this.unpublished) return this.publish(this.unpublished.line, this.unpublished.batch);
+    // A trim whose skip line could not be written, here or before a restart, is done
+    // first, so the oldest spends past the cap never reach the judge.
+    this.trimQueue();
+    if (this.waiting.size === 0) return undefined;
     const byKey = new Map(reading.vaults.flatMap((v) => v.spends.map((s) => [spendKey(s), s] as const)));
     // The batch is chosen once: the newest waiting spends the reading holds,
     // up to what one call takes. Exactly these are sent and settled.
@@ -309,7 +316,13 @@ export class Guardian {
       spends: batch.map(([k, w]) => ({ ...identity(k), rev: w.rev })),
       judge: record,
     };
+    this.unpublished = { line, batch };
+    return this.publish(line, batch);
+  }
+
+  private publish(line: Judgement, batch: [string, Waiting][]): Judgement {
     this.opts.log.append(line);
+    this.unpublished = undefined;
     // A spend queued again while the call ran (its amount read since) keeps waiting.
     for (const [k, w] of batch) this.settle(k, w.rev);
     return line;
@@ -317,6 +330,11 @@ export class Guardian {
 
   private queue(queued: QueuedSpend[], spends: Spend[], hits: RuleHit[]): void {
     for (const [i, s] of spends.entries()) this.waiting.set(spendKey(s), { rev: queued[i].rev, time: s.time, hits: hitsFor(hits, s) });
+    this.trimQueue();
+  }
+
+  /** Leaves the oldest spends past the queue's cap to the rules, once their skip line is written. */
+  private trimQueue(): void {
     const over = this.waiting.size - JUDGE_QUEUE_MAX;
     if (over <= 0) return;
     const dropped = [...this.waiting.entries()].sort((a, b) => a[1].time - b[1].time).slice(0, over);

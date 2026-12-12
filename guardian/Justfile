@@ -26,17 +26,17 @@ test: _offchain _install
 # every 20 seconds. Pass --once to read once, --deployment <file> or --log
 # <file> to choose them.
 watch *args: build
-    @node dist/main.js watch {{args}}
+    @node dist/cli.js watch {{args}}
 
 # Replay a recorded fleet reading through the guardian, as its polls would
 # have seen it, e.g. just -f guardian/Justfile replay test/fixtures/preprod-live.json;
 # --judge-from <ISO time> sends only later spends to the judge.
 replay file *args: build
-    @node dist/main.js replay {{quote(file)}} {{args}}
+    @node dist/cli.js replay {{quote(file)}} {{args}}
 
 # Record the fleet's histories from the chain into a file a replay or a test reads.
 record out *args: build
-    @node dist/main.js record --out {{quote(out)}} {{args}}
+    @node dist/cli.js record --out {{quote(out)}} {{args}}
 
 clean:
     @rm -rf node_modules dist
