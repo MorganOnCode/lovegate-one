@@ -74,8 +74,9 @@ verify-deployment record="deployments/preprod.json": _offline-ready
     @echo '{{BOLD + CYAN}}▶ off-chain · verifying the deployment record · MeshJS{{NORMAL}}'
     @just -f off-chain/Justfile verify-deployment "$(realpath -- {{quote(record)}})"
 
-# Aiken fetches any package of aiken.lock that build/packages does not hold at
-# its locked version; refuse instead, so verify-deployment stays offline.
+# Aiken resolves again when aiken.toml's dependencies differ from aiken.lock,
+# and fetches any locked package build/packages does not hold at its version;
+# refuse instead, so verify-deployment stays offline.
 [private]
 _offline-ready:
     #!/usr/bin/env bash
@@ -83,10 +84,12 @@ _offline-ready:
     refuse() { echo "verify-deployment runs offline and installs nothing: $1; run \`just build\` once first" >&2; exit 2; }
     [ -x off-chain/node_modules/.bin/tsx ] || refuse "the off-chain dependencies are missing"
     cd on-chain
-    pairs() { awk '/^\[\[packages\]\]/ { p = 1; next } /^\[/ { p = 0 } p && $1 == "name" { n = $3 } p && $1 == "version" { print n, $3 }' "$1" | sort; }
+    # pairs <file> <section>: the name and version of each [[section]] entry.
+    pairs() { awk -v s="[[$2]]" '$0 == s { p = 1; next } /^\[/ { p = 0 } p && $1 == "name" { n = $3 } p && $1 == "version" { print n, $3 }' "$1" | sort; }
+    [ "$(pairs aiken.toml dependencies)" = "$(pairs aiken.lock requirements)" ] || refuse "aiken.toml's dependencies differ from aiken.lock"
     [ -f build/packages/packages.toml ] || refuse "the Aiken packages are not fetched"
-    [ "$(pairs aiken.lock)" = "$(pairs build/packages/packages.toml)" ] || refuse "the fetched Aiken packages differ from aiken.lock"
-    for name in $(pairs aiken.lock | awk '{ gsub(/"/, "", $1); gsub("/", "-", $1); print $1 }'); do
+    [ "$(pairs aiken.lock packages)" = "$(pairs build/packages/packages.toml packages)" ] || refuse "the fetched Aiken packages differ from aiken.lock"
+    for name in $(pairs aiken.lock packages | awk '{ gsub(/"/, "", $1); gsub("/", "-", $1); print $1 }'); do
       [ -f "build/packages/$name/aiken.toml" ] || refuse "the Aiken package $name is missing"
     done
 
