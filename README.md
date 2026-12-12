@@ -403,9 +403,10 @@ relayed for this network:
   a call's price and its network fee (at most 1 ADA: a plain payment's fee on
   preprod's parameters) it asks for a refill instead of paying, and it signs a
   call only when the float's outputs the payment is built from, less the call
-  and the payment's own fee, keep the 4 ADA. The refill is the co-sign amount,
-  or 6 ADA when that is more, cut to what the budget left pays with its
-  protocol fee; when not even 6 ADA fits, it asks for none and says so. A
+  and the payment's own fee, keep the 4 ADA. The refill is the most it may
+  take without the owner (the co-sign amount less its protocol fee), or 6 ADA
+  when that is more, cut to what the budget left pays with its protocol fee;
+  when not even 6 ADA fits, it asks for none and says so. A
   refill it sends is logged with its hash before it waits for it to land. A
   refill, and each call payment, is held by its hash, its signed validity
   end (a call is valid for 600 slots), one input it spends and what it moves
@@ -462,10 +463,10 @@ relayed for this network:
   the next round with nothing of its own held or waiting for the owner, the
   agent logs that it is paused and spends nothing until the file is removed,
   then reads the float afresh. Errors reach the service journal as their
-  stage, a known error name and code, and HTTP status only. With the
-  protocol fee a co-sign-sized refill is above the co-sign amount, so it
-  waits for the owner too; an unanswered request that expires never leaves
-  the float unable to build its replacement.
+  stage, a known error name and code, and HTTP status only. A low-float
+  refill waits for the owner only when 6 ADA and its fee are above the
+  co-sign amount; an unanswered request that expires never leaves the float
+  unable to build its replacement.
 - In this mode the console shows the demo page (`frontend/src/demo.ts`)
   instead of the operator console: three numbered steps (fund the vault,
   watch the agent spend, approve a bigger refill), the live agent's money

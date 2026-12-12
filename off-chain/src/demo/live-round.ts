@@ -289,18 +289,23 @@ export class RefillHold {
 }
 
 /**
- * The refill to ask for when the float is near its reserve: the co-sign
- * amount, and never less than a call with its fee plus the reserve, so it is
- * positive whatever the co-sign amount (zero included); cut to what the
- * budget left can pay with its protocol fee (`outflowOf`, the vault's quote),
- * as long as it is still that least refill. Null when no such refill fits. Whether it needs the owner is the quote's to say.
+ * The refill to ask for when the float is near its reserve: the most the
+ * agent may take without the owner, the co-sign amount less its protocol fee
+ * (`outflowOf`, the vault's quote), so the agent keeps paying on its own;
+ * when that is less than a call with its fee plus the reserve, that least
+ * refill instead, so it is positive whatever the co-sign amount (zero
+ * included). Cut to what the budget left can pay with its protocol fee, as
+ * long as it is still that least refill. Null when no such refill fits.
+ * Whether it needs the owner is the quote's to say.
  */
 export async function reserveRefill(
   s: { cosignAbove: bigint; price: bigint; budgetLeft: bigint },
   outflowOf: (amount: bigint) => Promise<bigint>,
 ): Promise<bigint | null> {
   const least = s.price + PAYMENT_FEE_BOUND + FLOAT_FEE_RESERVE;
-  const wanted = s.cosignAbove > least ? s.cosignAbove : least;
+  // The fee on the co-sign amount is at least the fee on any smaller amount.
+  const alone = s.cosignAbove - ((await outflowOf(s.cosignAbove)) - s.cosignAbove);
+  const wanted = alone >= least && (await outflowOf(alone)) <= s.cosignAbove ? alone : least;
   if ((await outflowOf(wanted)) <= s.budgetLeft) return wanted;
   // The fee on the whole budget left is at least the fee on any smaller amount.
   const most = s.budgetLeft - ((await outflowOf(s.budgetLeft)) - s.budgetLeft);

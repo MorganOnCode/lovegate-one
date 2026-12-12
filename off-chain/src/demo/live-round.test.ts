@@ -162,8 +162,19 @@ describe("the refill asked for near the reserve", () => {
   const at = (over: Partial<Parameters<typeof reserveRefill>[0]>) =>
     reserveRefill({ cosignAbove: 8n * ADA, price: ADA, budgetLeft: 30n * ADA, ...over }, outflow);
 
-  it("is the co-sign amount when the budget left pays it and its fee", async () => {
-    expect(await at({})).toBe(8n * ADA);
+  // The owner chose that agent-3 refills its low float by itself, under the
+  // 8 ADA co-sign amount, rather than asking the owner for every refill.
+  it("is the most the agent may take without the owner: the co-sign amount less its fee", async () => {
+    // Live preprod quote: the fee is the treasury output's minimum, 1.14 ADA.
+    const live = async (a: bigint) => a + 1_140_000n;
+    const amount = await reserveRefill({ cosignAbove: 8n * ADA, price: ADA, budgetLeft: 30n * ADA }, live);
+    expect(amount).toBe(6_860_000n);
+    expect(await live(amount!)).toBe(8n * ADA);
+  });
+
+  it("is a call with its fee plus the reserve, for the owner, when the co-sign amount less its fee is less", async () => {
+    // 6 ADA less its 1 ADA fee is 5 ADA, under the 6 ADA least refill.
+    expect(await at({ cosignAbove: 6n * ADA })).toBe(6n * ADA);
   });
 
   it("is cut to what the budget left pays with its fee when the co-sign amount equals the budget", async () => {

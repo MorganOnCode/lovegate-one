@@ -242,12 +242,11 @@ async function askForCosign(agent: AgentClient): Promise<void> {
 }
 
 /**
- * Ask for a refill when the float is near its reserve: the co-sign amount, or
- * what one call needs when that is more, within the budget left. With the ADA
- * vault's protocol fee a co-sign-sized refill is above the co-sign amount, so
- * it waits for the owner like the scheduled request; the float keeps its fee
- * reserve to build it, and a request that expires unanswered is replaced in a
- * later round.
+ * Ask for a refill when the float is near its reserve: the most the agent may
+ * take without the owner (reserveRefill), or what one call needs when that is
+ * more, within the budget left. Only the second can need the owner; the float
+ * keeps its fee reserve to build it, and a request that expires unanswered is
+ * replaced in a later round.
  */
 async function refillReserve(agent: AgentClient, float: bigint, budgetLeft: bigint): Promise<void> {
   const amount = await reserveRefill(
