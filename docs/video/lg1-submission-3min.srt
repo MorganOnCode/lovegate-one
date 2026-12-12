@@ -39,77 +39,81 @@ Agent-1 has a budget of 30 ADA a day, fees included.
 The console shows what is left today, and the agent's float,
 
 11
-00:01:07,800 --> 00:01:11,400
+00:01:07,800 --> 00:01:10,600
 and the loss limit: the most a stolen agent key could ever take before it expires.
 
 12
-00:01:11,400 --> 00:01:14,800
+00:01:10,600 --> 00:01:13,100
 For agent-3: its 6.22 test ADA wallet plus 30 test ADA an hour, until you freeze it.
 
 13
+00:01:13,100 --> 00:01:14,800
+An earlier preprod freeze took 88 seconds.
+
+14
 00:01:15,000 --> 00:01:21,000
 The agent buys data from a paid API, here a local stand-in.
 
-14
+15
 00:01:21,000 --> 00:01:27,000
 The API answers with an HTTP 402 quote, and the agent pays from its small hot float.
 
-15
+16
 00:01:27,000 --> 00:01:33,000
 When the float runs low, the agent refills itself from the vault, inside its budget.
 
-16
+17
 00:01:33,000 --> 00:01:39,800
 These three payments are on preprod now.
 
-17
+18
 00:01:40,000 --> 00:01:45,000
 Now an agent asks for 100 ADA, over its budget: agent-3, the live demo agent, may take 30 test ADA an hour.
 
-18
+19
 00:01:45,000 --> 00:01:52,000
 The rule script fails, so there is no valid transaction to send.
 
-19
+20
 00:01:52,000 --> 00:01:59,000
 The same happened on preprod for an expired key, and for a spend while the fleet was frozen.
 
-20
+21
 00:01:59,000 --> 00:02:04,800
 Five ADA, inside the budget, passes. Neither command submits anything.
 
-21
+22
 00:02:05,000 --> 00:02:11,000
 A refill above the co-sign amount waits for the owner.
 
-22
+23
 00:02:11,000 --> 00:02:16,000
 Here the owner co-signed a 21 ADA refill.
 
-23
+24
 00:02:16,000 --> 00:02:21,800
 Small spends flow on their own; large ones need a person.
 
-24
+25
 00:02:22,000 --> 00:02:29,000
 Every refill pays a protocol fee from the same script as the limits: half a percent, at least 1 ADA on this ADA vault.
 
-25
+26
 00:02:29,000 --> 00:02:36,000
 In the original demo run, four refills earned the treasury 4.55 ADA.
 
-26
+27
 00:02:36,000 --> 00:02:44,800
 The fee can only rise to a ceiling, and only after a public delay.
 
-27
+28
 00:02:45,000 --> 00:02:49,000
 The transfers shown settled on preprod; the refusals were checked, never sent.
 
-28
+29
 00:02:49,000 --> 00:02:52,500
 Devnet tests send every attack in our spec to a node.
 
-29
+30
 00:02:53,000 --> 00:02:59,600
 LG1: give the agent a budget, not the treasury.

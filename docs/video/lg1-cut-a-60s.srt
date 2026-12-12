@@ -15,37 +15,41 @@ Or a service holds it and applies limits off-chain.
 So give the agent a budget, not the treasury.
 
 5
-00:00:16,000 --> 00:00:20,000
-Its 6.22 test ADA wallet plus 30 test ADA an hour, until you freeze it, enforced by the chain.
+00:00:16,000 --> 00:00:18,600
+Its 6.22 test ADA wallet plus 30 test ADA an hour, until you freeze it.
 
 6
+00:00:18,600 --> 00:00:20,000
+An earlier preprod freeze took 88 seconds.
+
+7
 00:00:20,000 --> 00:00:25,500
 Now I'll ask agent-3's vault for a hundred ADA, using the agent's test key.
 
-7
+8
 00:00:25,500 --> 00:00:30,000
 Watch.
 
-8
+9
 00:00:30,000 --> 00:00:36,000
 Refused. The on-chain rule fails, so there's no valid transaction to send.
 
-9
+10
 00:00:36,000 --> 00:00:40,000
 Five ADA passes.
 
-10
+11
 00:00:40,000 --> 00:00:45,000
 These transfers are real, on the preprod test network:
 
-11
+12
 00:00:45,000 --> 00:00:51,000
 purchases from a stand-in paid API, a co-signed refill, and the protocol fee.
 
-12
+13
 00:00:51,000 --> 00:00:57,000
 Test network. Not audited. LG1.
 
-13
+14
 00:00:57,000 --> 00:00:59,900
 A budget, not the treasury. Repo below.
