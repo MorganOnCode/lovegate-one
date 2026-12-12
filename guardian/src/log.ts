@@ -3,6 +3,7 @@ import { dirname } from "node:path";
 
 import type { LogLine } from "./guardian.js";
 import { lockFile } from "./lock.js";
+import { Plain } from "./redact.js";
 
 // The verdict log: one JSON object per line, only ever appended to. It is the
 // guardian's memory across restarts (which spends it already decided, which
@@ -22,10 +23,10 @@ export class VerdictLog {
    * here on the log is read and written only through the locked open file,
    * so a path replaced meanwhile cannot send writes to a file nobody locked.
    */
-  async claim(): Promise<void> {
+  async claim(onWait?: () => void): Promise<void> {
     if (this.fd !== undefined) return;
     mkdirSync(dirname(this.path), { recursive: true });
-    this.fd = await lockFile(this.path);
+    this.fd = await lockFile(this.path, onWait);
   }
 
   release(): void {
@@ -37,7 +38,14 @@ export class VerdictLog {
     const text = `${JSON.stringify(line, bigints)}\n`;
     this.withFile("a+", (fd) => {
       // The descriptor is open with O_APPEND: every write lands at the end and nothing earlier is rewritten.
-      writeSync(fd, `${endsTorn(fd) ? "\n" : ""}${text}`);
+      // One write may take fewer bytes than asked; the line is published only once every byte is,
+      // and an error stops the caller before it counts the line's spends as decided.
+      const bytes = Buffer.from(`${endsTorn(fd) ? "\n" : ""}${text}`, "utf-8");
+      for (let at = 0; at < bytes.length; ) {
+        const n = writeSync(fd, bytes, at, bytes.length - at);
+        if (n <= 0) throw new Plain(`${this.path} took no more of a verdict line`);
+        at += n;
+      }
     });
   }
 

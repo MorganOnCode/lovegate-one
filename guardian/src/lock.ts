@@ -24,8 +24,10 @@ use strict; use Fcntl qw(:flock);
 $| = 1;
 open(my $f, '<&=', 3) or do { print "error\\n"; exit 2 };
 my $until = time() + $ARGV[0] / 1000;
+my $said = 0;
 until (flock($f, LOCK_EX | LOCK_NB)) {
   if (time() >= $until) { print "busy\\n"; exit 1 }
+  print "waiting\\n" unless $said++;
   select(undef, undef, undef, 0.05);
 }
 print "held\\n";
@@ -34,20 +36,29 @@ print "held\\n";
 /**
  * Opens `path` for appending and reading, creating it if needed, and locks
  * it for this process; returns the locked descriptor, or throws, saying who
- * holds it. Closing the descriptor releases the lock.
+ * holds it. Closing the descriptor releases the lock. `onWait` hears, once,
+ * that another guardian holds the lock and this one is waiting for it.
  */
-export async function lockFile(path: string): Promise<number> {
+export async function lockFile(path: string, onWait?: () => void): Promise<number> {
   // "a+": O_APPEND, so every write lands at the end, and readable for the log's own reads.
   const fd = openSync(path, "a+");
   const answer = await new Promise<string>((done) => {
     const taker = spawn("perl", ["-e", TAKE, "--", String(WAIT_MS)], { stdio: ["ignore", "pipe", "ignore", fd] });
     let text = "";
-    taker.stdout!.on("data", (d: Buffer) => (text += d.toString()));
+    let heardWait = false;
+    taker.stdout!.on("data", (d: Buffer) => {
+      text += d.toString();
+      if (!heardWait && text.startsWith("waiting\n")) {
+        heardWait = true;
+        onWait?.();
+      }
+    });
     taker.once("error", (e) => done(`error ${(e as NodeJS.ErrnoException).code ?? ""}`));
     taker.once("close", () => done(text.trim()));
   });
-  if (answer === "held") return fd;
+  const last = answer.split("\n").pop() ?? "";
+  if (last === "held") return fd;
   closeSync(fd);
-  if (answer === "busy") throw new Plain(`${path} is being written by another running guardian`);
+  if (last === "busy") throw new Plain(`${path} is being written by another running guardian`);
   throw new Plain(`${path} could not be locked for writing (perl answered ${JSON.stringify(answer || "nothing")})`);
 }

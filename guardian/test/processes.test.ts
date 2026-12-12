@@ -34,13 +34,14 @@ describe("separate processes", () => {
   }, 20_000);
 
   /**
-   * A separate node process that claims the log, says "held", and holds it
-   * until killed; told "write" it appends a line, told "release" it releases.
+   * A separate node process that claims the log, says "waiting" if it finds
+   * the log held, then "held", and holds it until killed; told "write" it
+   * appends a line, told "release" it releases.
    */
   const holderOf = (path: string, cwd?: string) => {
     const child = spawn(process.execPath, ["--input-type=module", "-e", `import { VerdictLog } from ${JSON.stringify(dist + "log.js")};
       const log = new VerdictLog(${JSON.stringify(path)});
-      try { await log.claim(); process.stdout.write("held\\n"); } catch (e) { process.stdout.write("refused\\n"); process.exit(0); }
+      try { await log.claim(() => process.stdout.write("waiting\\n")); process.stdout.write("held\\n"); } catch (e) { process.stdout.write("refused\\n"); process.exit(0); }
       process.stdin.on("data", (d) => {
         if (String(d).includes("write")) { log.append({ type: "baseline", at: "2026-12-13T00:00:00.000Z", summary: "written by the holder", spends: [] }); process.stdout.write("wrote\\n"); }
         else { log.release(); process.stdout.write("released\\n"); }
@@ -54,7 +55,15 @@ describe("separate processes", () => {
         child.stdout.on("data", (d: Buffer) => (text += d.toString()).includes(word) && done());
         child.once("exit", (code) => fail(new Error(`the holder exited with ${code} before saying ${word}: ${text}`)));
       });
-    const first = new Promise<string>((done) => child.stdout.once("data", (d: Buffer) => done(d.toString().trim())));
+    /** The holder's answer to its claim: held or refused, past any "waiting". */
+    const first = new Promise<string>((done) => {
+      let text = "";
+      child.stdout.on("data", (d: Buffer) => {
+        text += d.toString();
+        const answer = text.split("\n").find((l) => l === "held" || l === "refused");
+        if (answer) done(answer);
+      });
+    });
     return { child, said, first };
   };
 
@@ -105,9 +114,10 @@ describe("separate processes", () => {
     const answers = await Promise.all(four.map((h) => h.first));
     expect(answers.filter((a) => a === "held")).toHaveLength(1);
     expect(answers.filter((a) => a === "refused")).toHaveLength(3);
-    // A contender that starts as the holder releases waits for the lock and gets it.
+    // A contender that finds the log held waits; once the holder releases, it gets the lock.
     const owner = four[answers.indexOf("held")];
     const contender = holderOf(path);
+    await contender.said("waiting");
     owner.child.stdin.write("release\n");
     await owner.said("released");
     expect(await contender.first).toBe("held");

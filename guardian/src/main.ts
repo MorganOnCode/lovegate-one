@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import type { DeploymentRecord } from "agentic-defi-off-chain";
 import { createProvider, deploymentName, loadEnv, providerEnvFile, resolveNetwork } from "agentic-defi-off-chain/node";
 
-import { fleetId, ownerJobs, parseFleetRecord, readFleet, toRecording, type BrokenEntry, type HistoryCache, type Recording } from "./chain.js";
+import { fleetId, ownerJobs, parseFleetRecord, readFleet, recordSummary, toRecording, type BrokenEntry, type HistoryCache, type Recording } from "./chain.js";
 import { Guardian, type Judgement, type Verdict } from "./guardian.js";
 import { ClaudeJudge, type Judge } from "./judge.js";
 import { VerdictLog } from "./log.js";
@@ -173,8 +173,9 @@ async function main(): Promise<void> {
     const { d, broken } = loadRecord(flag("deployment") ?? resolve(`../deployments/${label}.json`), label);
     console.log(`Reading ${sourceOf(env)}`);
     const reading = await readFleet({ provider, network }, d, {}, undefined, undefined, broken);
-    writeFileSync(out, `${JSON.stringify(toRecording(reading, label, "a deployment record"), null, 2)}\n`);
-    console.log(`Recorded ${reading.vaults.map((v) => `${v.terms.name}: ${v.spends.length} spends${v.complete ? "" : " (incomplete)"}`).join(", ")} to ${out}`);
+    const recording = toRecording(reading, label, "a deployment record");
+    writeFileSync(out, `${JSON.stringify(recording, null, 2)}\n`);
+    console.log(recordSummary(recording, reading, out));
     return;
   }
   throw new Stop("usage: lg1-guardian watch|replay|record (see guardian/README.md)");

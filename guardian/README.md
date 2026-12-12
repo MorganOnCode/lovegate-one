@@ -22,7 +22,9 @@ just -f guardian/Justfile test                # replays recorded preprod histori
 It reads the chain connection the same way as the other components: the root
 `.env`, `.env.local` and the provider key file, falling back to the public
 Koios API when no key is set. `--deployment` picks a deployment record other
-than `../deployments/<network>.json`, and `--log` another log file.
+than `../deployments/<network>.json`, and `--log` another log file. `record`
+names the vaults it wrote and, separately, any record entries it could not use
+and left out, which a replay of the file will not watch.
 
 | Variable | Effect |
 |---|---|

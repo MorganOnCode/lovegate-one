@@ -2,8 +2,9 @@ import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
 
-import { fromRecording, parseFleetRecord, readFleet, toRecording, type HistoryCache, type VaultOpener } from "../src/chain.js";
+import { fromRecording, parseFleetRecord, readFleet, recordSummary, toRecording, type HistoryCache, type VaultOpener } from "../src/chain.js";
 import { Guardian } from "../src/guardian.js";
+import { replay } from "../src/replay.js";
 import { freshLog } from "./recorded.js";
 
 // Intent: review of the guardian: a malformed vault entry in the deployment
@@ -58,8 +59,16 @@ describe("a fleet read from its record over several polls", () => {
     const reading = { ...(await readFleet({ provider: {} as never, network: "preprod" }, record, {}, new Map(), opener, broken)), at: t };
     const verdict = new Guardian({ log: freshLog(), network: "preprod", fleet: "f", now: () => t }).pass(reading);
     expect(verdict?.spends.map((s) => [s.vault, s.historyWhole, s.unit])).toEqual([["entry 1 (twin)", true, "lovelace"]]);
-    const back = fromRecording(JSON.parse(JSON.stringify(toRecording(reading, "preprod", "a deployment record"))));
+    const recording = JSON.parse(JSON.stringify(toRecording(reading, "preprod", "a deployment record")));
+    const back = fromRecording(recording);
     expect(back.vaults.map((v) => [v.terms.name, v.terms.maxSpend, v.complete])).toEqual([["entry 1 (twin)", BigInt(v1.maxSpend), true]]);
+    // The replay of that recording decides the healthy vault's spend on its own terms.
+    const replayed = await replay(recording, freshLog());
+    expect(replayed.verdicts.flatMap((x) => x.spends.map((s) => [s.vault, s.historyWhole, s.unit]))).toEqual([["entry 1 (twin)", true, "lovelace"]]);
+    // Intent: review of the guardian: record says which vaults it wrote and which entries it left out.
+    expect(recordSummary(toRecording(reading, "preprod", "a deployment record"), reading, "fleet.json")).toBe(
+      "Recorded 1 vault to fleet.json: entry 1 (twin): 1 spend. Left out 2 unusable entries, which replay will not watch: entry 1 (twin), entry 2 (twin)",
+    );
   });
 
   it("isolates malformed entries, reuses unchanged histories and judges a changed vault", async () => {

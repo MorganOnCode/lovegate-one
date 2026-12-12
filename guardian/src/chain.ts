@@ -240,6 +240,14 @@ export function toRecording(r: FleetReading, network: string, source: string): R
   };
 }
 
+/** What record wrote, from the recording itself, and the record's entries it could not use and so left out. */
+export function recordSummary(recording: Recording, reading: FleetReading, out: string): string {
+  const kept = recording.vaults.map((v) => `${v.terms.name}: ${v.spends.length} spend${v.spends.length === 1 ? "" : "s"}${v.complete ? "" : " (incomplete)"}`);
+  const skipped = reading.vaults.filter((v) => v.unusable).map((v) => v.terms.name);
+  return `Recorded ${kept.length} vault${kept.length === 1 ? "" : "s"} to ${out}${kept.length ? `: ${kept.join(", ")}` : ""}` +
+    (skipped.length ? `. Left out ${skipped.length} unusable entr${skipped.length === 1 ? "y" : "ies"}, which replay will not watch: ${skipped.join(", ")}` : "");
+}
+
 const ROLES = new Set(["agent", "owner", "other"]);
 /** The latest time a Date can hold, in ms. */
 const LAST_TIME = 8.64e15;
