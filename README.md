@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/banner.png" width="100%" alt="LG1 by Lovegate, Cardano DevX Hackathon, live on preprod: Give the agent a budget, not the treasury. Each AI agent gets a vault with a budget, an approval limit and an off switch that the chain enforces.">
+<img src="docs/assets/banner.png" width="100%" alt="LG1 by Lovegate. Smart accounts for AI agents and treasuries on Cardano. Give the agent a budget, not the treasury. Budget per period; owner co-signs big refills; live on preprod; testnet only, not audited.">
 
 <p>
 <a href="https://github.com/MorganOnCode/agentic-defi/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/MorganOnCode/agentic-defi/actions/workflows/ci.yml/badge.svg"></a>
@@ -11,6 +11,7 @@
 </p>
 
 <p>
+  <a href="https://lovegate.one/"><b>Open the site and demo: lovegate.one</b></a> ·
   <a href="pitch/pitch.pdf"><b>Read the pitch (PDF)</b></a> ·
   <a href="#run-it"><b>Run it: <code>just frontend</code></b></a> ·
   <a href="https://preprod.adastat.net/addresses/addr_test1wr4pwc9qesdek4nqk5d7tyntwqsy6w5f4kvc5hw5xcl2kjg304uph"><b>Live vault on preprod</b></a>
@@ -24,10 +25,11 @@
 
 **LG1 gives each AI agent a Cardano vault it can spend from only inside
 limits the chain enforces:** a budget per period, an owner co-sign above a set
-amount, a key that expires and one switch that freezes every agent. The owner
-can always close a vault and take everything back, and every agent refill pays
-a small protocol fee. It runs on preprod today, on the ContractsLibrary smart
-wallet.
+amount, a key that expires and one switch that stops every agent's spends from
+its vault (what an agent already holds in its float stays spendable). The owner
+can always close a vault and take back everything still in it, and every agent
+refill pays a small protocol fee. It runs on preprod today, on the
+ContractsLibrary smart wallet. Testnet only; not audited.
 
 | Judging criterion | Where to check it |
 |---|---|
@@ -38,8 +40,16 @@ wallet.
 | Tools | First commit from cardano-init, ContractsLibrary v0.2.0, Aiken, MeshJS and Yaci DevKit: [Pre-existing and open-source components](#pre-existing-and-open-source-components) |
 
 <p align="center">
-  <img src="docs/assets/flow.gif" width="100%" alt="The homepage's five-step flow playing: fund the vault with 267.59 test ADA, the agent pays 1 test ADA a call, the chain checks every refill within 30 ADA an hour, the owner co-signs refills above 8 ADA, and a freeze stops every agent, 88 seconds on preprod">
+  <img src="docs/assets/flow.gif" width="100%" alt="The lovegate.one homepage stepping through its feature menu: hand over a key with a budget, period, expiry and payees; the agent pays alone inside the policy with the protocol fee; a payment above the owner's limit waits for the owner's co-sign; a cold treasury drips into the account; every vault spend leaves a trail. Labelled testnet only, not audited.">
 </p>
+
+**The flow, step by step:** 1. the owner hands the agent a key with a budget, an
+expiry and a payee list; 2. inside that policy the agent pays alone, and each
+refill pays the protocol fee; 3. above the owner's limit a refill waits for the
+owner's co-sign; 4. a cold treasury drips into the vault on a schedule; 5. every
+vault spend leaves a trail. **The most a stolen agent-3 key can take is its 6.22
+test ADA wallet plus 30 test ADA an hour, until you freeze it: 88 seconds in an
+earlier preprod run.** (agent-3 read on 11 Dec 2026.)
 
 <img align="right" width="380" src="docs/assets/console-agent-1.png" alt="The treasury console's card for the live preprod vault agent-1: budget left today, float, loss limit, key expiry, the owner co-sign amount, its recent refills with their protocol fees, a disbursement trail CSV button and two active vesting drip locks">
 
@@ -56,7 +66,7 @@ wallet with limits the chain enforces:
 - **one switch that stops every agent** of a fleet from spending its vault
   (what is already in a float stays the agent's to spend);
 - an **owner co-sign** for any single vault spend above a set amount;
-- the owner can **always close a vault** and take everything back.
+- the owner can **always close a vault** and take back everything still in it.
 
 Every agent refill pays a small **protocol fee** to the protocol treasury, from
 the same script as the limits. No server sits between the agents and the chain,
