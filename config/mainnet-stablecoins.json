@@ -2,7 +2,8 @@
   "network": "mainnet",
   "status": "not-deployed",
   "tested": false,
-  "notice": "NOT DEPLOYED AND NOT TESTED. No LG1 vault exists on mainnet and none of these assets has been used as a vault budget on any network. Nothing in this repository loads this file. Recheck every ID on chain before relying on it.",
+  "statusOf": "LG1 vaults budgeting in these assets on mainnet, not the assets themselves",
+  "notice": "LG1 IS NOT DEPLOYED OR TESTED ON MAINNET. No LG1 vault exists on mainnet and none of these assets has been used as a vault budget on any network. Nothing in this repository loads this file. Recheck every ID on chain before relying on it.",
   "checked": "2026-12-12",
   "assets": [
     {
@@ -21,7 +22,7 @@
     },
     {
       "ticker": "USDCx",
-      "issuer": "Circle (xReserve, USDC-backed)",
+      "issuer": "Cardano xReserve bridge (built by Input Output); backed 1:1 by USDC that Circle issues and holds in xReserve",
       "kind": "fiat-backed",
       "policyId": "1f3aec8bfe7ea4fe14c5f121e2a92e301afe414147860d557cac7e34",
       "assetName": "5553444378",
