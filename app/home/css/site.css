@@ -32,7 +32,9 @@ a:focus-visible{outline:2px solid #9DB2FF;outline-offset:3px}
    script) while the seven screens' text and product boxes scroll underneath. It sticks
    only inside .features, so it arrives with the first screen and leaves after the last.
    Sections use overflow: clip, not hidden, so they never become a scroll box. */
-:root{--header-h:84px}
+:root{--header-h:84px;--tabs-h:72px}
+/* A tab link or snap lands its screen below both sticky bars, not behind them. */
+.features>section{scroll-margin-top:calc(var(--header-h) + var(--tabs-h))}
 .tabs{position:sticky;top:var(--header-h);z-index:4;box-sizing:border-box;padding:12px 24px;display:flex;flex-wrap:wrap;gap:8px;justify-content:center;background:rgba(18,15,38,.82);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
 .tab{flex:none;display:inline-flex;align-items:center;gap:8px;min-height:48px;box-sizing:border-box;padding:8px 18px;border-radius:999px;font-weight:600;text-decoration:none;color:#F3F1FF;background:#1C1838;border:2px solid #3A3466}
 .tab:hover{color:#F3F1FF;border-color:#9DB2FF}
