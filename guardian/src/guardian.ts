@@ -11,7 +11,10 @@ import { amount, fleetWave, RULES, spendRules, type Flag, type RuleHit } from ".
 // The judge runs apart from the passes, on the spends waiting for it, and
 // appends its own line; it can add a freeze at risk 80 or more and can never
 // cancel one. With no judge, no budget left or a failed call, the rules alone
-// decide. Everything the guardian must remember is in its log.
+// decide. Everything the guardian must remember is in its log, with one
+// exception: a judge's answer whose line could not be written is kept in
+// memory and written on a later turn; a crash loses it, and after a restart
+// its spends, still queued in the log, go to the judge again.
 
 /**
  * A spend first seen more than this long after its block is history, not
@@ -121,8 +124,12 @@ export class Guardian {
   /** The meter's last logged state, so a lasting refusal is written once. */
   private meterState: MeterLine["state"] = "ok";
   private judging = false;
-  /** A judge's answer whose line could not be written: published before any other call is paid for. */
-  private unpublished?: { line: Judgement; batch: [string, Waiting][] };
+  /**
+   * The batch at the judge: sent, then answered with a line not yet written.
+   * Its exact revisions are never trimmed from the queue, and an answered
+   * line is written before any other call is paid for.
+   */
+  private sent?: { batch: [string, Waiting][]; line?: Judgement };
   private readonly now: () => number;
   /** The judge's start time: the one given, else the one this log was started with. */
   private judgeFrom?: number;
@@ -274,7 +281,7 @@ export class Guardian {
   async judgeWaiting(reading: FleetReading): Promise<Judgement | undefined> {
     const judge = this.opts.judge;
     if (!judge || this.judging) return undefined;
-    if (this.unpublished) return this.publish(this.unpublished.line, this.unpublished.batch);
+    if (this.sent?.line) return this.publish();
     // A trim whose skip line could not be written, here or before a restart, is done
     // first, so the oldest spends past the cap never reach the judge.
     this.trimQueue();
@@ -293,6 +300,7 @@ export class Guardian {
     const reservation = this.opts.meter!.reserve(worstCaseUsd(input));
     this.noteMeter(reservation.ok ? "ok" : reservation.kind, reservation.ok ? "" : reservation.note);
     if (!reservation.ok) return undefined;
+    this.sent = { batch };
     this.judging = true;
     let record: JudgeRecord;
     try {
@@ -316,16 +324,26 @@ export class Guardian {
       spends: batch.map(([k, w]) => ({ ...identity(k), rev: w.rev })),
       judge: record,
     };
-    this.unpublished = { line, batch };
-    return this.publish(line, batch);
+    this.sent.line = line;
+    return this.publish();
   }
 
-  private publish(line: Judgement, batch: [string, Waiting][]): Judgement {
-    this.opts.log.append(line);
-    this.unpublished = undefined;
+  /**
+   * Writes a judge's answer whose line could not be written before; needs no
+   * chain reading, so a watch can deliver a known freeze while its provider
+   * is down. Undefined when no answer waits.
+   */
+  republish(): Judgement | undefined {
+    return this.sent?.line ? this.publish() : undefined;
+  }
+
+  private publish(): Judgement {
+    const { batch, line } = this.sent!;
+    this.opts.log.append(line!);
+    this.sent = undefined;
     // A spend queued again while the call ran (its amount read since) keeps waiting.
     for (const [k, w] of batch) this.settle(k, w.rev);
-    return line;
+    return line!;
   }
 
   private queue(queued: QueuedSpend[], spends: Spend[], hits: RuleHit[]): void {
@@ -337,7 +355,14 @@ export class Guardian {
   private trimQueue(): void {
     const over = this.waiting.size - JUDGE_QUEUE_MAX;
     if (over <= 0) return;
-    const dropped = [...this.waiting.entries()].sort((a, b) => a[1].time - b[1].time).slice(0, over);
+    // A revision at the judge is not left to the rules: its own judgement will name it.
+    // A newer correction of the same spend can still be trimmed.
+    const atJudge = new Set(this.sent?.batch.map(([k, w]) => `${k}#${w.rev}`));
+    const dropped = [...this.waiting.entries()]
+      .filter(([k, w]) => !atJudge.has(`${k}#${w.rev}`))
+      .sort((a, b) => a[1].time - b[1].time)
+      .slice(0, over);
+    if (dropped.length === 0) return;
     this.opts.log.append({
       type: "judgement",
       at: this.iso(),

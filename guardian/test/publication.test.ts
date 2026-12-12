@@ -6,7 +6,7 @@ import { fromRecording, readingAt } from "../src/chain.js";
 import { Guardian, JUDGE_QUEUE_MAX, type LogLine } from "../src/guardian.js";
 import { JUDGE_MODEL, type Judge, type JudgeAnswer } from "../src/judge.js";
 import { VerdictLog } from "../src/log.js";
-import { judgeBeside } from "../src/main.js";
+import { judgeBeside, logStep } from "../src/main.js";
 import { drainStart, freshLog, freshMeter, recorded, replayedDrain } from "./recorded.js";
 
 // Intent: review of the guardian: what the guardian remembers matches what it
@@ -17,10 +17,12 @@ import { drainStart, freshLog, freshMeter, recorded, replayedDrain } from "./rec
 /** A full disk, as the file system reports it. */
 const diskFull = () => Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
 
-/** A verdict log whose next line of one type cannot be written. */
+/** A verdict log whose next line of one type cannot be written, or, while broken, no line. */
 class FailingLog extends VerdictLog {
   failNext?: LogLine["type"];
+  broken = false;
   override append(line: LogLine): void {
+    if (this.broken) throw diskFull();
     if (line.type === this.failNext) {
       this.failNext = undefined;
       throw diskFull();
@@ -95,6 +97,56 @@ describe("retrying what could not be written", () => {
     expect(log.read().filter((l) => l.type === "judgement").map((l) => l.action)).toEqual(["freeze"]);
   });
 
+  it("delivers a kept freeze with no chain reading once the disk recovers, and a daemon outlives each failed write", async () => {
+    const reading = fromRecording(recorded());
+    const log = failingLog();
+    let calls = 0;
+    const judge: Judge = { model: JUDGE_MODEL, judge: async () => (calls++, { risk: 92, reason: "drain pattern", freeze: true }) };
+    const g = new Guardian({ log, network: "preprod", fleet: "f", judge, meter: freshMeter(), now: () => reading.at });
+    g.pass(reading);
+    log.broken = true;
+    await expect(judgeBeside(g, reading, false, () => {})).resolves.toBeUndefined();
+    const republish = (once: boolean) => logStep("publishing the judgement", () => void g.republish(), once);
+    const coverage = () => logStep("writing the coverage line", () => g.readFailed("reading the fleet failed (ECONNREFUSED)"), false);
+    // The disk stays full over several polls: the daemon reports each failure and keeps going.
+    for (let poll = 0; poll < 3; poll++) {
+      expect(() => republish(false)).not.toThrow();
+      expect(coverage).not.toThrow();
+    }
+    expect(() => republish(true)).toThrow("publishing the judgement failed (ENOSPC)");
+    log.broken = false;
+    republish(false);
+    coverage();
+    expect(calls).toBe(1);
+    expect(log.read().filter((l) => l.type === "judgement").map((l) => l.action)).toEqual(["freeze"]);
+    expect(log.read().filter((l) => l.type === "coverage").map((l) => l.type === "coverage" && l.error)).toContain("reading the fleet failed (ECONNREFUSED)");
+  });
+
+  it("never leaves a spend at the judge to the rules when the queue overflows during the call", async () => {
+    // agent-3's last recorded spend, repeated each second to fill the queue while the judge thinks.
+    const rec = recorded();
+    const v = rec.vaults.find((x) => x.terms.name === "agent-3")!;
+    const last = v.spends[v.spends.length - 1];
+    v.spends.push(...Array.from({ length: JUDGE_QUEUE_MAX }, (_, i) => ({ ...last, txHash: `burst-${i}`, time: last.time + (i + 1) * 1_000 })));
+    const full = fromRecording(rec);
+    const before = readingAt(full, last.time);
+    const after = readingAt(full, last.time + (JUDGE_QUEUE_MAX + 1) * 1_000);
+    let answer!: () => void;
+    const thinking = new Promise<void>((done) => (answer = done));
+    const judge: Judge = { model: JUDGE_MODEL, judge: async () => (await thinking, { risk: 10, reason: "routine", freeze: false }) };
+    const log = freshLog();
+    const g = new Guardian({ log, network: "preprod", fleet: "f", judge, meter: freshMeter(), now: () => after.at });
+    g.pass(before);
+    const call = g.judgeWaiting(before);
+    g.pass(after);
+    answer();
+    const judged = await call;
+    const skip = log.read().flatMap((l) => (l.type === "judgement" && l.judge.status === "skipped" ? l.spends : []));
+    expect(skip.length).toBeGreaterThan(0);
+    const sent = new Set(judged!.spends.map((s) => `${s.vault}:${s.txHash}`));
+    expect(skip.filter((s) => sent.has(`${s.vault}:${s.txHash}`))).toEqual([]);
+  });
+
   it("leaves the oldest spends past the queue's cap to the rules before judging, after a restart", async () => {
     // agent-3's last recorded spend, repeated each second past the queue's cap.
     const rec = recorded();
@@ -126,7 +178,7 @@ describe("the judge beside a watch", () => {
     await expect(judgeBeside(g, reading, true, () => {})).rejects.toThrow("publishing the judgement failed (ENOSPC)");
     log.failNext = "judgement";
     await expect(judgeBeside(g, reading, false, () => {})).resolves.toBeUndefined();
-    // The spends still waited, so the next call judges and publishes them.
+    // The daemon kept the answer, so the next turn writes that same line; no new call is paid for.
     await judgeBeside(g, reading, true, () => {});
     expect(log.read().filter((l) => l.type === "judgement")).toHaveLength(1);
   });

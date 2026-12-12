@@ -16,7 +16,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const limit = vi.hoisted(() => ({ bytes: Infinity, cut: undefined as string | undefined, failNext: false }));
 vi.mock("node:fs", async (real) => {
   const fs = await real<typeof import("node:fs")>();
-  const writeSync = ((fd: number, buf: Buffer, at = 0, length = buf.length - at) => {
+  const writeSync = ((fd: number, buf: Buffer, at: number = 0, length: number = buf.length - at): number => {
     if (limit.failNext) {
       limit.failNext = false;
       throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
@@ -27,7 +27,7 @@ vi.mock("node:fs", async (real) => {
       return fs.writeSync(fd, buf, at, length - 1);
     }
     return fs.writeSync(fd, buf, at, Math.min(length, limit.bytes));
-  }) as typeof fs.writeSync;
+  }) as unknown as typeof fs.writeSync;
   return { ...fs, writeSync };
 });
 

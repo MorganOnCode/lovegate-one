@@ -92,8 +92,9 @@ class Stop extends Plain {}
  * The judge's turn beside the polls. A failed judge call is already the rules'
  * decision, logged as a judgement; what rejects here is a judgement or meter
  * line that could not be written. A one-shot watch then fails, so automation
- * never reads exit 0 for an unpublished freeze; a daemon reports it, and its
- * spends still wait for a later call.
+ * never reads exit 0 for an unpublished freeze; a daemon reports it and keeps
+ * the answer, writing that same line on a later turn without paying for a
+ * new call.
  */
 export function judgeBeside(guardian: Pick<Guardian, "judgeWaiting">, reading: FleetReading, once: boolean, show = print): Promise<void> {
   return guardian.judgeWaiting(reading).then(
@@ -104,6 +105,22 @@ export function judgeBeside(guardian: Pick<Guardian, "judgeWaiting">, reading: F
       console.error(`${new Date().toISOString()}  ${message}`);
     },
   );
+}
+
+/**
+ * One log-writing step of a watch. A failure stops a one-shot watch; a daemon
+ * reports it and goes on, keeping in memory whatever it could not write, so
+ * the next poll writes it once the disk takes writes again.
+ */
+export function logStep(what: string, write: () => void, once: boolean): void {
+  try {
+    write();
+  } catch (e) {
+    if (e instanceof Stop) throw e;
+    const message = describeFailure(what, e);
+    if (once) throw new Stop(message);
+    console.error(`${new Date().toISOString()}  ${message}`);
+  }
 }
 
 /** The record at `file`, refused when it is for another network or, given one, another fleet. */
@@ -140,6 +157,11 @@ async function watch(): Promise<void> {
   console.log(`Watching fleet ${fleet} on ${sourceOf(env)}; judge ${guardian.judgeOn ? "on" : "off (no ANTHROPIC_API_KEY)"}; log ${log.path}`);
   let judging: Promise<unknown> = Promise.resolve();
   for (;;) {
+    // A judge's answer that could not be written goes out first, with no chain read.
+    logStep("publishing the judgement", () => {
+      const again = guardian.republish();
+      if (again) print(again);
+    }, has("once"));
     try {
       // The record is read again each poll, so added vaults, new limits and
       // limits changes count from the next poll on.
@@ -159,8 +181,8 @@ async function watch(): Promise<void> {
     } catch (e) {
       if (e instanceof Stop) throw e;
       const message = describeFailure("reading the fleet", e);
-      guardian.readFailed(message);
       console.error(`${new Date().toISOString()}  reading failed: ${message}`);
+      logStep("writing the coverage line", () => guardian.readFailed(message), has("once"));
       if (has("once")) throw new Stop(message);
     }
     if (has("once")) {

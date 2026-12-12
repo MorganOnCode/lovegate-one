@@ -2,6 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { describe, expect, it, onTestFinished } from "vitest";
@@ -15,7 +16,11 @@ import { VerdictLog } from "../src/log.js";
 // and modules in dist/ (just test builds first).
 
 const run = promisify(execFile);
-const dist = new URL("../dist/", import.meta.url).pathname;
+/** The built modules: a URL for ESM imports, a file path for running and linking. */
+const distUrl = new URL("../dist/", import.meta.url);
+const moduleHref = (name: string) => JSON.stringify(new URL(name, distUrl).href);
+/** The package's declared executable, as package.json's bin names it. */
+const bin = fileURLToPath(new URL(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf-8")).bin["lg1-guardian"], new URL("../", import.meta.url)));
 const tmp = () => mkdtempSync(join(tmpdir(), "guardian-proc-"));
 /** The guardian's environment with no provider key: nothing private can be chosen. */
 const keyless = { PATH: process.env.PATH ?? "", HOME: tmp(), DEVEX_PROVIDER_ENV: "/dev/null" };
@@ -25,7 +30,7 @@ describe("separate processes", () => {
   it("grant one judge call when four processes reserve within moments of each other", async () => {
     const file = join(tmp(), "meter.jsonl");
     const one = () =>
-      run(process.execPath, ["--input-type=module", "-e", `import { JudgeMeter } from ${JSON.stringify(dist + "meter.js")};
+      run(process.execPath, ["--input-type=module", "-e", `import { JudgeMeter } from ${moduleHref("meter.js")};
         process.stdout.write(JSON.stringify(new JudgeMeter(${JSON.stringify(file)}).reserve(0.01)));`]).then((r) => JSON.parse(r.stdout) as { ok: boolean; kind?: string });
     const answers = await Promise.all([one(), one(), one(), one()]);
     // Within 30 s of each other, the ledger's order lets exactly one through.
@@ -39,7 +44,7 @@ describe("separate processes", () => {
    * appends a line, told "release" it releases.
    */
   const holderOf = (path: string, cwd?: string) => {
-    const child = spawn(process.execPath, ["--input-type=module", "-e", `import { VerdictLog } from ${JSON.stringify(dist + "log.js")};
+    const child = spawn(process.execPath, ["--input-type=module", "-e", `import { VerdictLog } from ${moduleHref("log.js")};
       const log = new VerdictLog(${JSON.stringify(path)});
       try { await log.claim(() => process.stdout.write("waiting\\n")); process.stdout.write("held\\n"); } catch (e) { process.stdout.write("refused\\n"); process.exit(0); }
       process.stdin.on("data", (d) => {
@@ -133,7 +138,7 @@ describe("the CLI's network boundary", { timeout: 30_000 }, () => {
   it("runs the command through a bin link in a folder with spaces", async () => {
     const dir = join(tmp(), "node modules with spaces", ".bin");
     mkdirSync(dir, { recursive: true });
-    symlinkSync(dist + "cli.js", join(dir, "lg1-guardian"));
+    symlinkSync(bin, join(dir, "lg1-guardian"));
     const r = await run(process.execPath, [join(dir, "lg1-guardian"), "watch", "--once"], { cwd: tmp(), env: { ...keyless, CARDANO_NETWORK: "mainnet" } }).catch((e) => e);
     expect(r.code).toBe(1);
     expect(r.stderr).toContain("test networks only");
@@ -141,7 +146,7 @@ describe("the CLI's network boundary", { timeout: 30_000 }, () => {
 
   it("refuses mainnet before making a provider", async () => {
     for (const cmd of [["watch", "--once"], ["record", "--out", join(tmp(), "x.json")]]) {
-      const r = await run(process.execPath, [dist + "cli.js", ...cmd], { cwd: tmp(), env: { ...keyless, CARDANO_NETWORK: "mainnet" } }).catch((e) => e);
+      const r = await run(process.execPath, [bin, ...cmd], { cwd: tmp(), env: { ...keyless, CARDANO_NETWORK: "mainnet" } }).catch((e) => e);
       expect(r.code).toBe(1);
       expect(r.stderr).toContain("test networks only");
     }
@@ -150,7 +155,7 @@ describe("the CLI's network boundary", { timeout: 30_000 }, () => {
   it("refuses a deployment record for another network", async () => {
     const record = join(tmp(), "preprod.json");
     writeFileSync(record, readFileSync(new URL("../../deployments/preprod.json", import.meta.url), "utf-8"));
-    const r = await run(process.execPath, [dist + "cli.js", "watch", "--once", "--deployment", record], { cwd: tmp(), env: { ...keyless, CARDANO_NETWORK: "preview" } }).catch((e) => e);
+    const r = await run(process.execPath, [bin, "watch", "--once", "--deployment", record], { cwd: tmp(), env: { ...keyless, CARDANO_NETWORK: "preview" } }).catch((e) => e);
     expect(r.code).toBe(1);
     expect(r.stderr).toContain("is a preprod record, but the connection is preview");
   });
@@ -164,7 +169,7 @@ describe("the CLI's network boundary", { timeout: 30_000 }, () => {
     writeFileSync(record, JSON.stringify({ ...d, network: "devnet" }));
     const log = join(dir, "v.jsonl");
     // Port 9 on the loopback interface: nothing listens, so the connection is refused.
-    const r = await run(process.execPath, [dist + "cli.js", "watch", "--once", "--deployment", record, "--log", log], { cwd: dir, env: { ...keyless, INDEXER_URL: "http://127.0.0.1:9" } }).catch((e) => e);
+    const r = await run(process.execPath, [bin, "watch", "--once", "--deployment", record, "--log", log], { cwd: dir, env: { ...keyless, INDEXER_URL: "http://127.0.0.1:9" } }).catch((e) => e);
     expect(r.code).toBe(1);
     const lines = readFileSync(log, "utf-8").trim().split("\n").map((l) => JSON.parse(l));
     expect(lines.map((l) => l.type)).toEqual(["start", "coverage"]);
@@ -181,16 +186,16 @@ describe("the CLI's network boundary", { timeout: 30_000 }, () => {
     const d = JSON.parse(readFileSync(new URL("../../deployments/preprod.json", import.meta.url), "utf-8"));
     writeFileSync(record, JSON.stringify({ ...d, network: "devnet", vaults: [null, ...d.vaults] }));
     const log = join(dir, "v.jsonl");
-    const r = await run(process.execPath, [dist + "cli.js", "watch", "--once", "--deployment", record, "--log", log], { cwd: dir, env: { ...keyless, INDEXER_URL: "http://127.0.0.1:9" } }).catch((e) => e);
+    const r = await run(process.execPath, [bin, "watch", "--once", "--deployment", record, "--log", log], { cwd: dir, env: { ...keyless, INDEXER_URL: "http://127.0.0.1:9" } }).catch((e) => e);
     expect(r.code).toBe(1);
     const start = JSON.parse(readFileSync(log, "utf-8").split("\n")[0]);
     expect(start.vaults).toEqual(["agent-1", "agent-2", "entry 1"]);
   });
 
   it("refuses replay with a judge start time that is not a time", async () => {
-    const fixture = new URL("./fixtures/preprod-live.json", import.meta.url).pathname;
+    const fixture = fileURLToPath(new URL("./fixtures/preprod-live.json", import.meta.url));
     for (const bad of [[], ["yesterday"]]) {
-      const r = await run(process.execPath, [dist + "cli.js", "replay", fixture, "--log", join(tmp(), "v.jsonl"), "--judge-from", ...bad], { cwd: tmp(), env: keyless }).catch((e) => e);
+      const r = await run(process.execPath, [bin, "replay", fixture, "--log", join(tmp(), "v.jsonl"), "--judge-from", ...bad], { cwd: tmp(), env: keyless }).catch((e) => e);
       expect(r.code).toBe(1);
       expect(r.stderr).toContain("--judge-from needs a time");
     }
