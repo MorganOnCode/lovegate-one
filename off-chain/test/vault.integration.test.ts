@@ -207,7 +207,8 @@ function lovelaceAt(utxos: { output: { amount: { unit: string; quantity: string 
       const b: { vault: Vault; deployment: VaultDeployment } = await createVault(vaultParams(agentB, "agent-b", now + 7 * DAY), lovelace(300n * ADA));
       // A vault whose key expires two minutes from now, for the expiry attack.
       const e = await createVault(vaultParams(agentE, "agent-e", now + 120_000), lovelace(50n * ADA));
-      // A vault with one-minute periods, for the backdating attack.
+      // A vault with one-minute periods, for the attack labelled "backdated
+      // period" (a range crossing a period boundary) and the budget reset.
       const f = await createVault({ ...vaultParams(agentA, "agent-f", now + 7 * DAY), interval: 60_000 }, lovelace(50n * ADA));
       const vaultA = a.vault;
       const vaultB = b.vault;
