@@ -537,7 +537,7 @@ function lovelaceAt(utxos: { output: { amount: { unit: string; quantity: string 
       await submit(provider, await vaultF.spend(agentA.wallet, 1n * ADA));
       const f1 = (await vaultF.read())!.state;
       expect(f1.accSpend).toBe(1n * ADA + feeF);
-      await poll(() => chainTime(provider), (time) => time >= f1.period + 1_000, 120, 1000);
+      await roomInPeriod(provider, f.deployment.interval, input.spendTtlMs!, f1.period + 1_000);
       await submit(provider, await vaultF.spend(agentA.wallet, 1n * ADA));
       const f2 = (await vaultF.read())!.state;
       expect(f2.period).toBeGreaterThan(f1.period);

@@ -34,19 +34,19 @@ export async function poll<T>(
 }
 
 /**
- * Wait until the chain's time leaves at least `room` ms of its
- * `interval`-long period, waiting for the next period when less is left, and
- * return that time. A spend's validity ends at its period's end at the latest
- * (Vault.spendPlan) and the node refuses it once its slot reaches that end, so
- * a spend built in a period's last seconds can be refused before any block
- * takes it.
+ * Wait until the chain's time is at least `after` and leaves at least `room`
+ * ms of its `interval`-long period, and return that time. A spend's validity
+ * ends at its period's end at the latest (Vault.spendPlan) and the node
+ * refuses it once its slot reaches that end, so a spend built in a period's
+ * last seconds can be refused before any block takes it. Every reading is
+ * checked for room: one taken late, after a stall, can already sit near the
+ * end of the next period.
  */
-export async function roomInPeriod(provider: YaciProvider, interval: number, room: number): Promise<number> {
+export async function roomInPeriod(provider: YaciProvider, interval: number, room: number, after = 0): Promise<number> {
   if (room >= interval) throw new Error(`no period of ${interval} ms leaves ${room} ms of room`);
   const now = await chainTime(provider);
-  const end = periodEnd(now, interval);
-  if (end - now >= room) return now;
-  return poll(() => chainTime(provider), (time) => time >= end, Math.ceil((end - now) / 1000) + 60, 1000);
+  const tries = Math.ceil((Math.max(now, after) - now + interval) / 1000) + 60;
+  return poll(() => chainTime(provider), (time) => time >= after && periodEnd(time, interval) - time >= room, tries, 1000);
 }
 
 export type Account = { wallet: MeshWallet; address: string; keyHash: string };
