@@ -43,15 +43,34 @@ describe("the six rules", () => {
     // The recorded outflows' median is 10.13784 ADA.
     expect(fired(v, next(v, 3600_000, { outflow: 50_689_200n }))).not.toContain("size-jump");
     expect(fired(v, next(v, 3600_000, { outflow: 50_689_201n }))).toContain("size-jump");
+    // With one earlier spend its amount is the median; with two, their mean, exactly.
+    const [a, b] = v.spends;
+    expect(fired(v, next(v, 3600_000, { outflow: 5n * a.outflow! + 1n }), [a])).toContain("size-jump");
+    const m2 = a.outflow! + b.outflow!;
+    expect(fired(v, next(v, 3600_000, { outflow: (5n * m2) / 2n }), [a, b])).not.toContain("size-jump");
+    expect(fired(v, next(v, 3600_000, { outflow: (5n * m2) / 2n + 1n }), [a, b])).toContain("size-jump");
   });
 
-  it("new payee: an address never paid, taking over 7.5 ADA of 30", () => {
+  it("new payee: a first payment over 7.5 ADA of 30, an allow-listed seller included", () => {
     const v = agent3();
-    // agent-1's float: a real preprod address agent-3 never paid and is not set up to pay.
+    // agent-1's float: a real preprod address agent-3 never paid.
     const stranger = fromRecording(recorded()).vaults.find((x) => x.terms.name === "agent-1")!.terms.float;
-    expect(fired(v, next(v, 3600_000, { recipients: [stranger], outflow: 7_500_000n }))).not.toContain("new-payee");
-    expect(fired(v, next(v, 3600_000, { recipients: [stranger], outflow: 7_500_001n }))).toContain("new-payee");
-    expect(fired(v, next(v, 3600_000, { recipients: [v.terms.float], outflow: 8n * ADA }))).not.toContain("new-payee");
+    const seller = v.terms.knownPayees.find((p) => p !== v.terms.float)!;
+    expect(fired(v, next(v, 3600_000, { recipients: [stranger], payout: 7_500_000n }))).not.toContain("new-payee");
+    expect(fired(v, next(v, 3600_000, { recipients: [stranger], payout: 7_500_001n }))).toContain("new-payee");
+    expect(fired(v, next(v, 3600_000, { recipients: [seller], payout: 7_500_001n }))).toContain("new-payee");
+    expect(fired(v, next(v, 3600_000, { recipients: [v.terms.float], payout: 8n * ADA }))).not.toContain("new-payee");
+    // Paid together with a known payee, the new payee's share is unknown.
+    const known = v.spends.flatMap((s) => s.recipients).find((r) => r !== v.terms.float) ?? v.terms.float;
+    expect(fired(v, next(v, 3600_000, { recipients: [known, stranger], payout: 8n * ADA }))).not.toContain("new-payee");
+  });
+
+  it("compares exactly at token amounts too large for a float", () => {
+    const v = { ...agent3(), terms: { ...agent3().terms, unit: "token", maxSpend: 2n ** 60n } };
+    const half = 2n ** 59n;
+    const s = next(v, 3600_000, { outflow: half });
+    expect(spendRules(v.terms, [], s).map((h) => h.rule)).not.toContain("burn-speed");
+    expect(spendRules(v.terms, [], { ...s, outflow: half + 1n }).map((h) => h.rule)).toContain("burn-speed");
   });
 
   it("cadence: more than 3 times the busiest earlier hour's spends", () => {

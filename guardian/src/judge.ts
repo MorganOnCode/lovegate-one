@@ -1,8 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { z } from "zod";
 
 import type { Spend, VaultReading } from "./model.js";
-import { HOUR_MS, type RuleHit } from "./rules.js";
+import { busiestHour, HOUR_MS, type RuleHit } from "./rules.js";
 
 // The Claude judge. It sees numbers about each agent's spending and the rules
 // that fired, under labels (agent-A, agent-B), never a vault name, address,
@@ -17,6 +16,22 @@ export const JUDGE_MODEL = "claude-opus-5-5";
 export const JUDGE_FREEZE_RISK = 80;
 const JOB_CHARS = 200;
 const REASON_CHARS = 400;
+/** Output cap per call, thinking included: what bounds a call's output cost. */
+export const JUDGE_MAX_TOKENS = 1500;
+/** The newest new spends one call sends; older waiting ones are listed as judged with them. */
+export const JUDGE_MAX_SPENDS = 40;
+/** List prices of the judge model, US dollars per token. */
+const USD_PER_INPUT_TOKEN = 4 / 1_000_000;
+const USD_PER_OUTPUT_TOKEN = 20 / 1_000_000;
+
+/**
+ * The most a call with this input can cost. Input tokens are taken as one per
+ * two characters, more than JSON of numbers takes, and output as the full cap.
+ */
+export function worstCaseUsd(input: JudgeInput): number {
+  const chars = SYSTEM_PROMPT.length + JSON.stringify(input).length + JSON.stringify(ANSWER_SCHEMA).length;
+  return Math.ceil(chars / 2) * USD_PER_INPUT_TOKEN + JUDGE_MAX_TOKENS * USD_PER_OUTPUT_TOKEN;
+}
 
 export type JudgeAnswer = { risk: number; reason: string; freeze: boolean };
 
@@ -27,8 +42,9 @@ export interface Judge {
 
 type NewSpendStats = {
   minutesBeforeReading: number;
-  amount: number;
-  shareOfBudgetPercent: number;
+  /** null when the history reader could not read the amount. */
+  amount: number | null;
+  shareOfBudgetPercent: number | null;
   /** float and seller are payees the owner set up; earlier was paid before. */
   payee: "float" | "seller" | "earlier" | "new" | "undetermined";
   signedBy: string[];
@@ -46,7 +62,8 @@ export type AgentStats = {
   earlierSpends: number;
   medianEarlierSpend: number | null;
   busiestEarlierHourSpends: number;
-  spentInLastTenthOfPeriod: number;
+  /** null when an amount in that window could not be read. */
+  spentInLastTenthOfPeriod: number | null;
   newSpends: NewSpendStats[];
 };
 
@@ -67,7 +84,6 @@ export const ANSWER_SCHEMA = {
   additionalProperties: false,
 } as const;
 
-const Answer = z.object({ risk: z.number().int().min(0).max(100), reason: z.string().min(1), freeze: z.boolean() });
 
 export const SYSTEM_PROMPT = `You are the judge inside LG1 Guardian, which watches a fleet of AI agents that each spend from an on-chain budget vault on Cardano.
 You receive only numbers about each agent's spending, the agent's budget terms, the fixed rules that already fired, and the owner's short job description of each agent.
@@ -81,7 +97,8 @@ const round = (n: number, places = 2) => Math.round(n * 10 ** places) / 10 ** pl
  * The judge's input for a batch of new spends: each vault that has new spends
  * or a rule hit, under a label by its place in the reading.
  */
-export function judgeInput(reading: VaultReading[], fresh: Spend[], hits: RuleHit[], at: number): JudgeInput {
+export function judgeInput(reading: VaultReading[], waiting: Spend[], hits: RuleHit[], at: number): JudgeInput {
+  const fresh = [...waiting].sort((a, b) => a.time - b.time).slice(-JUDGE_MAX_SPENDS);
   const labels = new Map(reading.map((v, i) => [v.terms.name, `agent-${String.fromCharCode(65 + (i % 26))}${i >= 26 ? Math.floor(i / 26) : ""}`]));
   const involved = new Set([...fresh.map((s) => s.vault), ...hits.map((h) => h.vault)]);
   const agents: AgentStats[] = [];
@@ -96,9 +113,9 @@ export function judgeInput(reading: VaultReading[], fresh: Spend[], hits: RuleHi
     const sizes = earlier.filter((s) => s.outflow !== undefined).map((s) => Number(s.outflow));
     sizes.sort((a, b) => a - b);
     const median = sizes.length === 0 ? null : sizes.length % 2 ? sizes[(sizes.length - 1) / 2] : (sizes[sizes.length / 2 - 1] + sizes[sizes.length / 2]) / 2;
-    let busiest = 0;
-    for (const f of earlier) busiest = Math.max(busiest, earlier.filter((x) => x.time >= f.time && x.time < f.time + HOUR_MS).length);
+    const busiest = busiestHour(earlier);
     const window = t.interval / 10;
+    const inWindow = v.spends.filter((s) => s.time > at - window && s.time <= at);
     const lastChange = t.limitsChangedAt.filter((c) => c <= at).sort((a, b) => b - a)[0];
     const known = new Set(earlier.flatMap((s) => s.recipients));
     const payee = (s: Spend): NewSpendStats["payee"] => {
@@ -119,13 +136,13 @@ export function judgeInput(reading: VaultReading[], fresh: Spend[], hits: RuleHi
       earlierSpends: earlier.length,
       medianEarlierSpend: median === null ? null : units(median),
       busiestEarlierHourSpends: busiest,
-      spentInLastTenthOfPeriod: units(v.spends.filter((s) => s.time > at - window && s.time <= at).reduce((n, s) => n + Number(s.outflow ?? 0n), 0)),
+      spentInLastTenthOfPeriod: inWindow.some((s) => s.outflow === undefined) ? null : units(inWindow.reduce((n, s) => n + s.outflow!, 0n)),
       newSpends: mine.map((s, i) => {
         const prev = i > 0 ? mine[i - 1] : earlier[earlier.length - 1];
         return {
           minutesBeforeReading: round((at - s.time) / 60_000, 1),
-          amount: s.outflow === undefined ? 0 : units(s.outflow),
-          shareOfBudgetPercent: s.outflow === undefined ? 0 : round((Number(s.outflow) / Number(t.maxSpend)) * 100, 1),
+          amount: s.outflow === undefined ? null : units(s.outflow),
+          shareOfBudgetPercent: s.outflow === undefined ? null : round((Number(s.outflow) / Number(t.maxSpend)) * 100, 1),
           payee: payee(s),
           signedBy: s.signedBy === "unknown" ? ["unknown"] : [...s.signedBy],
           minutesSincePreviousSpend: prev ? round((s.time - prev.time) / 60_000, 1) : null,
@@ -141,8 +158,14 @@ export function judgeInput(reading: VaultReading[], fresh: Spend[], hits: RuleHi
 
 /** Checks a model answer against the schema; throws on anything else. */
 export function parseAnswer(text: string): JudgeAnswer {
-  const a = Answer.parse(JSON.parse(text));
-  return { risk: a.risk, reason: a.reason.slice(0, REASON_CHARS), freeze: a.freeze };
+  const a = JSON.parse(text) as Partial<JudgeAnswer>;
+  const ok =
+    typeof a === "object" && a !== null &&
+    Number.isInteger(a.risk) && a.risk! >= 0 && a.risk! <= 100 &&
+    typeof a.reason === "string" && a.reason.trim() !== "" &&
+    typeof a.freeze === "boolean";
+  if (!ok) throw new Error("the judge's answer did not match its schema");
+  return { risk: a.risk!, reason: a.reason!.slice(0, REASON_CHARS), freeze: a.freeze! };
 }
 
 /** The judge on the Claude API, with the server-side fallback on a refusal. */
@@ -151,15 +174,15 @@ export class ClaudeJudge implements Judge {
   private readonly client: Anthropic;
 
   constructor(opts: { apiKey: string; baseURL?: string; fetch?: typeof fetch }) {
-    // One SDK retry at most and a short timeout: a slow judge must not hold a
-    // freeze the rules already asked for; the guardian decides without it.
-    this.client = new Anthropic({ apiKey: opts.apiKey, baseURL: opts.baseURL, fetch: opts.fetch, maxRetries: 1, timeout: 60_000 });
+    // No SDK retries: each attempt is one reservation on the judge meter, and
+    // a retry the meter never saw could spend past the owner's daily limit.
+    this.client = new Anthropic({ apiKey: opts.apiKey, baseURL: opts.baseURL, fetch: opts.fetch, maxRetries: 0, timeout: 60_000 });
   }
 
   async judge(input: JudgeInput): Promise<JudgeAnswer> {
     const res = await this.client.beta.messages.create({
       model: this.model,
-      max_tokens: 2000,
+      max_tokens: JUDGE_MAX_TOKENS,
       betas: ["server-side-fallback-2026-07-01"],
       fallbacks: "default",
       system: SYSTEM_PROMPT,

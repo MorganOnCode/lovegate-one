@@ -5,6 +5,7 @@ import { join } from "node:path";
 
 import type { Recording } from "../src/chain.js";
 import { VerdictLog } from "../src/log.js";
+import { JudgeMeter } from "../src/meter.js";
 
 /**
  * The live demo's three preprod vaults as the history reader read them on
@@ -17,6 +18,12 @@ export function recorded(): Recording {
 
 export function freshLog(): VerdictLog {
   return new VerdictLog(join(mkdtempSync(join(tmpdir(), "guardian-")), "verdicts.jsonl"));
+}
+
+/** A judge meter in a fresh folder whose clock moves 31 s per call, past the 30 s gap. */
+export function freshMeter(): JudgeMeter {
+  let t = Date.parse("2026-12-13T00:00:00Z");
+  return new JudgeMeter(join(mkdtempSync(join(tmpdir(), "meter-")), "meter.jsonl"), () => (t += 31_000));
 }
 
 /**
@@ -50,4 +57,13 @@ export function replayedDrain(start: number): Recording {
 /** POSIX ms of the last recorded spend. */
 export function lastRecordedSpend(): number {
   return Math.max(...recorded().vaults.flatMap((v) => v.spends.map((s) => s.time)));
+}
+
+/**
+ * The first UTC midnight after the recording: the start of a period for both
+ * agent-1 (daily) and agent-3 (hourly), where a drain's budget is fresh.
+ */
+export function drainStart(): number {
+  const day = 86_400_000;
+  return (Math.floor(lastRecordedSpend() / day) + 1) * day;
 }

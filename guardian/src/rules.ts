@@ -9,7 +9,7 @@ import { ownerCosigned, type Spend, type VaultTerms } from "./model.js";
 // cadence, which judge the pace of the whole vault.
 
 export const RULES = {
-  /** Over BURN_SHARE of a period's budget inside BURN_WINDOW of a period. */
+  /** Over BURN_SHARE of a period's budget inside BURN_WINDOW of a period's length. */
   burnSpeed: "burn-speed",
   /** FLEET_WAVE_AGENTS or more agents flagged within FLEET_WAVE_MS. */
   fleetWave: "fleet-wave",
@@ -24,14 +24,14 @@ export const RULES = {
 } as const;
 export type RuleName = (typeof RULES)[keyof typeof RULES];
 
-export const BURN_SHARE = 0.5;
+/** Burn speed: over 1/2 of the budget ... */
+export const BURN_SHARE = { num: 1n, den: 2n };
+/** ... inside 1/10 of a period. */
 export const BURN_WINDOW = 0.1;
 export const FLEET_WAVE_AGENTS = 2;
 export const FLEET_WAVE_MS = 10 * 60_000;
-export const SIZE_JUMP = 5;
-/** Earlier spends needed before a median means anything. */
-export const SIZE_JUMP_MIN_HISTORY = 3;
-export const NEW_PAYEE_SHARE = 0.25;
+export const SIZE_JUMP = 5n;
+export const NEW_PAYEE_SHARE = { num: 1n, den: 4n };
 export const CADENCE_FACTOR = 3;
 export const HOUR_MS = 60 * 60_000;
 export const NEAR_CHANGE_MS = HOUR_MS;
@@ -59,11 +59,29 @@ export function amount(units: bigint | number, unit: string): string {
 }
 
 const minutes = (ms: number) => Math.round(ms / 60_000);
+/** A whole percentage of `part` in `whole`, for display only. */
+const percent = (part: bigint, whole: bigint) => Number((part * 100n) / whole);
 
-function median(values: bigint[]): bigint {
+/** Twice the median, so an even count's median stays a whole number of units. */
+function doubledMedian(values: bigint[]): bigint {
   const s = [...values].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const mid = Math.floor(s.length / 2);
-  return s.length % 2 === 1 ? s[mid] : (s[mid - 1] + s[mid]) / 2n;
+  return s.length % 2 === 1 ? 2n * s[mid] : s[mid - 1] + s[mid];
+}
+
+/**
+ * Most spends in any one hour of `spends`, which must be in time order: one
+ * pass with two pointers, each window starting at a spend.
+ */
+export function busiestHour(spends: { time: number }[]): number {
+  let best = 0;
+  let end = 0;
+  for (let start = 0; start < spends.length; start++) {
+    if (end < start) end = start;
+    while (end < spends.length && spends[end].time < spends[start].time + HOUR_MS) end++;
+    best = Math.max(best, end - start);
+  }
+  return best;
 }
 
 /** Spends whose time lies in (from, to]. */
@@ -73,56 +91,54 @@ function burnSpeed(t: VaultTerms, prior: Spend[], s: Spend): RuleHit | undefined
   const window = t.interval * BURN_WINDOW;
   const recent = [...between(prior, s.time - window, s.time), s];
   const spent = recent.reduce((sum, x) => sum + (x.outflow ?? 0n), 0n);
-  if (Number(spent) <= Number(t.maxSpend) * BURN_SHARE) return undefined;
-  const share = Math.round((Number(spent) / Number(t.maxSpend)) * 100);
+  if (spent * BURN_SHARE.den <= t.maxSpend * BURN_SHARE.num) return undefined;
+  const share = percent(spent, t.maxSpend);
   return {
     rule: RULES.burnSpeed,
     vault: t.name,
     txHash: s.txHash,
     time: s.time,
     numbers: { spent: Number(spent), budget: Number(t.maxSpend), sharePercent: share, windowMinutes: minutes(window), spends: recent.length },
-    text: `${t.name} spent ${amount(spent, t.unit)} in ${minutes(window)} minutes, ${share}% of its ${amount(t.maxSpend, t.unit)} budget per ${minutes(t.interval)} minutes (limit ${BURN_SHARE * 100}% in ${BURN_WINDOW * 100}% of a period).`,
+    text: `${t.name} spent ${amount(spent, t.unit)} in ${minutes(window)} minutes, ${share}% of its ${amount(t.maxSpend, t.unit)} budget per ${minutes(t.interval)} minutes (limit ${percent(BURN_SHARE.num, BURN_SHARE.den)}% in ${BURN_WINDOW * 100}% of a period).`,
   };
 }
 
 function sizeJump(t: VaultTerms, prior: Spend[], s: Spend): RuleHit | undefined {
   if (s.outflow === undefined || ownerCosigned(s)) return undefined;
   const sizes = prior.filter((x) => x.outflow !== undefined).map((x) => x.outflow!);
-  if (sizes.length < SIZE_JUMP_MIN_HISTORY) return undefined;
-  const m = median(sizes);
-  if (m <= 0n || Number(s.outflow) <= Number(m) * SIZE_JUMP) return undefined;
-  const times = Math.round((Number(s.outflow) / Number(m)) * 10) / 10;
+  if (sizes.length === 0) return undefined;
+  const m2 = doubledMedian(sizes);
+  if (m2 <= 0n || 2n * s.outflow <= SIZE_JUMP * m2) return undefined;
+  const times = Number((20n * s.outflow) / m2) / 10;
   return {
     rule: RULES.sizeJump,
     vault: t.name,
     txHash: s.txHash,
     time: s.time,
-    numbers: { spend: Number(s.outflow), median: Number(m), times, history: sizes.length },
-    text: `${t.name} spent ${amount(s.outflow, t.unit)} at once, ${times} times its median spend of ${amount(m, t.unit)} (limit ${SIZE_JUMP} times).`,
+    numbers: { spend: Number(s.outflow), median: Number(m2) / 2, times, history: sizes.length },
+    text: `${t.name} spent ${amount(s.outflow, t.unit)} at once, ${times} times its median spend of ${amount(Number(m2) / 2, t.unit)} (limit ${SIZE_JUMP} times).`,
   };
 }
 
 function newPayee(t: VaultTerms, prior: Spend[], s: Spend): RuleHit | undefined {
-  if (s.outflow === undefined || s.recipients.length === 0 || ownerCosigned(s)) return undefined;
-  const known = new Set([...t.knownPayees, ...prior.flatMap((x) => x.recipients)]);
+  if (s.payout === undefined || s.recipients.length === 0 || ownerCosigned(s)) return undefined;
+  // Only the float counts as paid before its first payment: an allow-listed
+  // seller's first payment is still a first payment.
+  const known = new Set([t.float, ...prior.flatMap((x) => x.recipients)]);
   const fresh = s.recipients.filter((r) => !known.has(r));
-  if (fresh.length === 0 || Number(s.outflow) <= Number(t.maxSpend) * NEW_PAYEE_SHARE) return undefined;
-  const share = Math.round((Number(s.outflow) / Number(t.maxSpend)) * 100);
+  // The history gives one payout per spend, not per payee: when it also paid a
+  // known payee, the new payee's share is unknown, so it is not guessed.
+  if (fresh.length === 0 || fresh.length < s.recipients.length) return undefined;
+  if (s.payout * NEW_PAYEE_SHARE.den <= t.maxSpend * NEW_PAYEE_SHARE.num) return undefined;
+  const share = percent(s.payout, t.maxSpend);
   return {
     rule: RULES.newPayee,
     vault: t.name,
     txHash: s.txHash,
     time: s.time,
-    numbers: { spend: Number(s.outflow), budget: Number(t.maxSpend), sharePercent: share, newPayees: fresh.length },
-    text: `${t.name} paid ${amount(s.outflow, t.unit)}, ${share}% of its budget, to a payee it never paid before (limit ${NEW_PAYEE_SHARE * 100}%).`,
+    numbers: { payout: Number(s.payout), budget: Number(t.maxSpend), sharePercent: share, newPayees: fresh.length },
+    text: `${t.name} paid ${amount(s.payout, t.unit)}, ${share}% of its budget, to a payee it never paid before (limit ${percent(NEW_PAYEE_SHARE.num, NEW_PAYEE_SHARE.den)}%).`,
   };
-}
-
-/** Most spends in any one hour of `spends`, every window starting at a spend. */
-function busiestHour(spends: Spend[]): number {
-  let best = 0;
-  for (const first of spends) best = Math.max(best, spends.filter((x) => x.time >= first.time && x.time < first.time + HOUR_MS).length);
-  return best;
 }
 
 function cadence(t: VaultTerms, prior: Spend[], s: Spend): RuleHit | undefined {

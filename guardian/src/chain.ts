@@ -31,15 +31,42 @@ export function spendsOf(name: string, h: VaultHistory): Spend[] {
   // the reader always gives one on Blockfrost, Koios and Yaci.
   return h.spends
     .filter((s) => s.time !== undefined)
-    .map((s) => ({ vault: name, txHash: s.txHash, time: s.time!, outflow: s.outflow, recipients: s.recipients, signedBy: s.signedBy }));
+    .map((s) => ({ vault: name, txHash: s.txHash, time: s.time!, outflow: s.outflow, payout: s.payout, recipients: s.recipients, signedBy: s.signedBy }));
 }
 
-/** Every vault in the record, read from the chain now. */
-export async function readFleet(input: ChainInput, d: DeploymentRecord, jobs: Record<string, string> = {}): Promise<FleetReading> {
+/**
+ * The fleet a deployment record watches, as a short stable name for its log:
+ * the fleet Settings seed. Two fleets on one network never share a log.
+ */
+export function fleetId(d: DeploymentRecord): string {
+  if (!d.fleet) throw new Error("The deployment record has no fleet Settings yet: nothing to watch");
+  return `${d.fleet.seedUtxo.txHash.slice(0, 16)}-${d.fleet.seedUtxo.outputIndex}`;
+}
+
+/** Each vault's last verified history, by vault, and the vault output it ended at. */
+export type HistoryCache = Map<string, { tip: string; history: VaultHistory }>;
+
+/**
+ * Every vault in the record, read from the chain now. A vault whose current
+ * output is the one its cached, complete history ended at is not read again:
+ * an idle poll costs one lookup per vault, not its whole history.
+ */
+export async function readFleet(input: ChainInput, d: DeploymentRecord, jobs: Record<string, string> = {}, cache: HistoryCache = new Map()): Promise<FleetReading> {
   const ctx = contextOf(d);
   const vaults: VaultReading[] = [];
   for (const v of d.vaults) {
-    const h = await vaultHistory(new Vault(input, v, ctx), d.protocol.treasury);
+    const vault = new Vault(input, v, ctx);
+    const key = `${v.name}:${v.seedUtxo.txHash}#${v.seedUtxo.outputIndex}:${vault.ruleHash}`;
+    const current = await vault.read();
+    const tip = current ? `${current.utxo.input.txHash}#${current.utxo.input.outputIndex}` : "closed";
+    const cached = cache.get(key);
+    let h: VaultHistory;
+    if (cached && cached.tip === tip && cached.history.complete) {
+      h = cached.history;
+    } else {
+      h = await vaultHistory(vault, d.protocol.treasury);
+      cache.set(key, { tip, history: h });
+    }
     vaults.push({ terms: termsOf(d, v.name, jobs), spends: spendsOf(v.name, h), complete: h.complete, gaps: h.gaps });
   }
   return { at: Date.now(), vaults };
@@ -56,7 +83,7 @@ export type Recording = {
     terms: Omit<VaultTerms, "maxSpend"> & { maxSpend: string };
     complete: boolean;
     gaps: string[];
-    spends: (Omit<Spend, "outflow"> & { outflow: string | null })[];
+    spends: (Omit<Spend, "outflow" | "payout"> & { outflow: string | null; payout?: string | null })[];
   }[];
 };
 
@@ -69,7 +96,11 @@ export function toRecording(r: FleetReading, network: string, source: string): R
       terms: { ...v.terms, maxSpend: v.terms.maxSpend.toString() },
       complete: v.complete,
       gaps: v.gaps,
-      spends: v.spends.map((s) => ({ ...s, outflow: s.outflow === undefined ? null : s.outflow.toString() })),
+      spends: v.spends.map((s) => ({
+        ...s,
+        outflow: s.outflow === undefined ? null : s.outflow.toString(),
+        payout: s.payout === undefined ? null : s.payout.toString(),
+      })),
     })),
   };
 }
@@ -81,7 +112,11 @@ export function fromRecording(rec: Recording): FleetReading {
       terms: { ...v.terms, maxSpend: BigInt(v.terms.maxSpend) },
       complete: v.complete,
       gaps: v.gaps,
-      spends: v.spends.map((s) => ({ ...s, outflow: s.outflow === null ? undefined : BigInt(s.outflow) })),
+      spends: v.spends.map((s) => ({
+        ...s,
+        outflow: s.outflow === null ? undefined : BigInt(s.outflow),
+        payout: s.payout === null || s.payout === undefined ? undefined : BigInt(s.payout),
+      })),
     })),
   };
 }

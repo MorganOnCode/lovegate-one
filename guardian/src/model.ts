@@ -10,6 +10,8 @@ export type Spend = {
   time: number;
   /** Budget units that left the vault, fee included; undefined when unread. */
   outflow?: bigint;
+  /** The outflow less the protocol fee: what the payees received; undefined with outflow. */
+  payout?: bigint;
   /** Addresses paid besides the vault and the treasury; empty when undetermined. */
   recipients: string[];
   /** Key roles that signed, or "unknown" when the witnesses were not read. */
@@ -51,5 +53,11 @@ export type FleetReading = {
   at: number;
   vaults: VaultReading[];
 };
+
+/**
+ * A spend's identity: one transaction can spend two vaults at once, and each
+ * vault's part is judged on its own.
+ */
+export const spendKey = (s: { vault: string; txHash: string }) => `${s.vault}:${s.txHash}`;
 
 export const ownerCosigned = (s: Spend) => s.signedBy !== "unknown" && s.signedBy.includes("owner");

@@ -3,7 +3,8 @@
 Watches every vault of an owner's fleet and asks for a fleet freeze when an
 agent starts draining its budget. It reads each vault's spend history from the
 chain, scores new spends with six fixed rules and, when `ANTHROPIC_API_KEY` is
-set, a Claude judge, and appends each verdict to `verdicts/<network>.jsonl`.
+set, a Claude judge, and appends each verdict to
+`verdicts/<network>-<fleet>.jsonl`. It runs on test networks only.
 The rules, the judge and the log are specified in
 [`../spec/guardian.md`](../spec/guardian.md).
 
@@ -25,11 +26,12 @@ than `../deployments/<network>.json`, and `--log` another log file.
 
 | Variable | Effect |
 |---|---|
-| `ANTHROPIC_API_KEY` | Turns the Claude judge on (`claude-opus-5-5`, low effort, at most once per 30 s and 200 times a day) |
+| `ANTHROPIC_API_KEY` | Turns the Claude judge on (`claude-opus-5-5`, low effort). Every guardian process on the computer shares one meter, `verdicts/judge-meter.jsonl`: at most one call per 30 s, 200 calls and $4 a day, each counted at its worst-case cost before it is sent |
 | `GUARDIAN_JOBS` | A JSON file mapping vault names to the owner's one-line job description of each agent, which the judge reads |
 
 `test/fixtures/preprod-live.json` is the live demo's three preprod vaults as
 the history reader read them on 12 Dec 2026. The tests replay it as the
 guardian's polls would have seen it: the normal day of 12 Dec raises no alarm,
-and a drain replayed from the same recorded spends, compressed into minutes,
+and a drain replayed from the same recorded spends, compressed into minutes from
+the start of a period,
 fires `burn-speed` and `fleet-wave`.
