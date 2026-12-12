@@ -24,3 +24,6 @@ a:focus-visible{outline:2px solid #9DB2FF;outline-offset:3px}
 .mascot{animation:bot-float 10s ease-in-out infinite;filter:drop-shadow(0 0 40px rgba(124,147,255,.45))}
 @media (max-width:820px){.bot{display:none}}
 @media (prefers-reduced-motion:reduce){.bot,.mascot{animation:none}}
+
+/* 5. Reduced motion also covers scrolling: tab links and snapping jump instead of gliding */
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto;scroll-snap-type:none}}

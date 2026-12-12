@@ -27,6 +27,7 @@ import {
   listApprovals,
   openDb,
   putNonce,
+  sweepNonces,
   putSession,
   readChain,
   readProtocol,
@@ -46,17 +47,22 @@ const clientDir = join(here, "client");
 // The homepage is plain files with no build step; the React client is served under APP_BASE.
 const homeDir = resolve(here, "..", "home");
 const APP_BASE = "/app/";
+const APP_ROUTES = new Set(["/agents", "/budget", "/approvals", "/activity", "/plan", "/settings"]);
 const SESSION_MS = 12 * 60 * 60 * 1000;
 const NONCE_MS = 10 * 60 * 1000;
+// At most this many unfinished sign-in challenges are stored at once (each lives NONCE_MS).
+const MAX_OPEN_NONCES = 10_000;
 const HEX64 = /^[0-9a-f]{64}$/;
 const KEY_HASH = /^[0-9a-f]{56}$/;
 const AGENT_NAME = /^[a-z0-9][a-z0-9-]{0,40}$/;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-type Ctx = { config: AppConfig; db: ReturnType<typeof openDb> };
+// publicOrigin is the https address people reach this server at, behind a proxy that ends TLS.
+// Without it the request's own address is used, which suits loopback development only.
+type Ctx = { config: AppConfig; db: ReturnType<typeof openDb>; publicOrigin: string | null };
 
-export function start(opts: { port: number; dbPath: string; config?: AppConfig; serveClient?: boolean }): Promise<{ url: string; close: () => Promise<void> }> {
-  const ctx: Ctx = { config: opts.config ?? loadConfig(), db: openDb(opts.dbPath) };
+export function start(opts: { port: number; dbPath: string; config?: AppConfig; serveClient?: boolean; publicOrigin?: string }): Promise<{ url: string; close: () => Promise<void> }> {
+  const ctx: Ctx = { config: opts.config ?? loadConfig(), db: openDb(opts.dbPath), publicOrigin: opts.publicOrigin ? new URL(opts.publicOrigin).origin : null };
   const server = createServer((req, res) => {
     handle(ctx, req, res, opts.serveClient !== false).catch((err) => {
       const message = err instanceof Error ? err.message : "Request failed";
@@ -86,8 +92,9 @@ async function handle(ctx: Ctx, req: IncomingMessage, res: ServerResponse, serve
     send(res, 404, { error: "Not found" });
     return;
   }
-  if (path === APP_BASE.slice(0, -1)) {
-    res.writeHead(301, { location: APP_BASE });
+  // The client's routes lived at the root before the homepage took it; old bookmarks still land in the app.
+  if (path === APP_BASE.slice(0, -1) || APP_ROUTES.has(path)) {
+    res.writeHead(301, { location: `${APP_BASE}${path.slice(1).replace(/^app$/, "")}${url.search}` });
     res.end();
     return;
   }
@@ -165,7 +172,7 @@ function publicConfig(ctx: Ctx, url: URL) {
     reason: ctx.config.reason,
     indexerUrl: ctx.config.indexerUrl,
     priceUsdPerAgent: PRICE_USD_PER_AGENT,
-    origin: originOf(url),
+    origin: originOf(ctx, url),
   };
 }
 
@@ -197,6 +204,7 @@ async function nonce(ctx: Ctx, req: IncomingMessage, res: ServerResponse): Promi
   } catch {
     return send(res, 400, { error: "That is not a payment address" });
   }
+  if (sweepNonces(ctx.db, Date.now()) >= MAX_OPEN_NONCES) return send(res, 429, { error: "Too many sign-ins are in progress. Try again in a few minutes." });
   const id = randomBytes(16).toString("hex");
   putNonce(ctx.db, id, address, Date.now() + NONCE_MS);
   send(res, 200, { nonce: id, message: signMessage(id) });
@@ -227,14 +235,14 @@ async function session(ctx: Ctx, req: IncomingMessage, res: ServerResponse): Pro
   }
   const token = randomBytes(32).toString("hex");
   putSession(ctx.db, token, account.id, Date.now() + SESSION_MS);
-  res.setHeader("set-cookie", `session=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_MS / 1000}`);
+  res.setHeader("set-cookie", `session=${token}; ${cookieFlags(ctx)}; Max-Age=${SESSION_MS / 1000}`);
   send(res, 200, publicAccount(account));
 }
 
 function signOut(ctx: Ctx, req: IncomingMessage, res: ServerResponse): void {
   const token = cookie(req, "session");
   if (token) deleteSession(ctx.db, token);
-  res.setHeader("set-cookie", "session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0");
+  res.setHeader("set-cookie", `session=; ${cookieFlags(ctx)}; Max-Age=0`);
   send(res, 200, { ok: true });
 }
 
@@ -308,7 +316,7 @@ async function addAgent(ctx: Ctx, req: IncomingMessage, res: ServerResponse, acc
   } catch {
     return send(res, 409, { error: `An agent named ${name} is already registered` });
   }
-  send(res, 201, { agent: publicAgent(agent), token, mcp: mcpConfig(url, name, token) });
+  send(res, 201, { agent: publicAgent(agent), token, mcp: mcpConfig(originOf(ctx, url), name, token) });
 }
 
 function rotateToken(ctx: Ctx, req: IncomingMessage, res: ServerResponse, account: Account, id: string, url: URL): void {
@@ -317,7 +325,7 @@ function rotateToken(ctx: Ctx, req: IncomingMessage, res: ServerResponse, accoun
   if (req.method !== "POST") return send(res, 405, { error: "POST only" });
   const token = randomBytes(32).toString("hex");
   setAgentToken(ctx.db, agent.id, tokenHash(token));
-  send(res, 200, { token, mcp: mcpConfig(url, agent.name, token) });
+  send(res, 200, { token, mcp: mcpConfig(originOf(ctx, url), agent.name, token) });
 }
 
 async function postApproval(ctx: Ctx, req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -510,7 +518,7 @@ function agentDeployment(ctx: Ctx, req: IncomingMessage, res: ServerResponse): v
   });
 }
 
-function mcpConfig(url: URL, name: string, token: string) {
+function mcpConfig(origin: string, name: string, token: string) {
   return {
     mcpServers: {
       lg1: {
@@ -518,7 +526,7 @@ function mcpConfig(url: URL, name: string, token: string) {
         args: ["-f", "mcp/Justfile", "serve-own", name],
         env: {
           AGENT_MNEMONIC: "<the mnemonic keygen printed; keep it on this machine>",
-          APP_APPROVALS_URL: `${originOf(url)}/api/approvals`,
+          APP_APPROVALS_URL: `${origin}/api/approvals`,
           APP_AGENT_TOKEN: token,
         },
       },
@@ -566,8 +574,12 @@ function signMessage(nonce: string): string {
   return `${PRODUCT} sign-in\n${nonce}`;
 }
 
-function originOf(url: URL): string {
-  return `${url.protocol}//${url.host}`;
+function originOf(ctx: Ctx, url: URL): string {
+  return ctx.publicOrigin ?? `${url.protocol}//${url.host}`;
+}
+
+function cookieFlags(ctx: Ctx): string {
+  return `HttpOnly; SameSite=Lax; Path=/${ctx.publicOrigin?.startsWith("https:") ? "; Secure" : ""}`;
 }
 
 const SECRET_FIELDS = new Set(["mnemonic", "words", "ownerKey", "agentMnemonic", "AGENT_MNEMONIC", "OWNER_MNEMONIC"]);
@@ -605,8 +617,9 @@ function send(res: ServerResponse, status: number, body: unknown): void {
 
 const port = Number(process.env.APP_PORT ?? 4174);
 const dbPath = process.env.APP_DB ?? join(here, "..", "data", "app.sqlite");
+const publicOrigin = process.env.APP_PUBLIC_ORIGIN || undefined;
 const invoked = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (invoked) {
-  const started = await start({ port, dbPath });
+  const started = await start({ port, dbPath, publicOrigin });
   process.stdout.write(`${PRODUCT} app listening on ${started.url}\n`);
 }

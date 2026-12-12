@@ -138,6 +138,12 @@ export function putNonce(db: DatabaseSync, id: string, address: string, expiresA
   db.prepare("INSERT INTO nonces (id, address, expires_at) VALUES (?, ?, ?)").run(id, address, expiresAt);
 }
 
+// Drops expired challenges and returns how many are still open, so sign-ins that are never finished do not pile up.
+export function sweepNonces(db: DatabaseSync, now: number): number {
+  db.prepare("DELETE FROM nonces WHERE expires_at <= ?").run(now);
+  return (db.prepare("SELECT COUNT(*) AS n FROM nonces").get() as { n: number }).n;
+}
+
 export function takeNonce(db: DatabaseSync, id: string): { address: string; expiresAt: number } | null {
   const row = db.prepare("SELECT address, expires_at FROM nonces WHERE id = ?").get(id) as
     | { address: string; expires_at: number }

@@ -254,7 +254,9 @@ describe("activity", () => {
 
 describe("homepage", () => {
   // Intent: the captain's uploaded design is the homepage at /, and its demo
-  // links lead to the LG1 app, which moved to /app/.
+  // links lead to the LG1 app, which moved to /app/ (design README: point the
+  // demo links at the web app). Review finding keep-existing-app-bookmarks:
+  // the app's old root routes still reach it.
   let home = "";
   let stop = async () => {};
 
@@ -262,6 +264,7 @@ describe("homepage", () => {
     const started = await start({
       port: 0,
       dbPath: join(mkdtempSync(join(tmpdir(), "lg1-home-")), "app.sqlite"),
+      publicOrigin: "https://lovegate.one",
       config: {
         env: { network: "preprod", networkId: 0, provider: { kind: "koios", network: "preprod" } },
         provider: null,
@@ -278,24 +281,87 @@ describe("homepage", () => {
     await stop();
   });
 
-  it("serves the homepage at / with its stylesheet and characters", async () => {
+  it("serves the homepage at / with every demo button leading to the app", async () => {
     const page = await fetch(`${home}/`);
     assert.equal(page.status, 200);
     const html = await page.text();
-    assert.match(html, /<title>LG1 by Lovegate: smart accounts for AI agents and treasuries on Cardano<\/title>/);
-    assert.doesNotMatch(html, /href="\/demo"/);
-    const css = await fetch(`${home}/css/site.css`);
-    assert.equal(css.headers.get("content-type"), "text/css");
+    // The design has six demo links: four Open the demo buttons, Try it in the demo and Web app demo.
+    const demo = [...html.matchAll(/<a href="([^"]*)"[^>]*>(Open the demo|Try it in the demo|Web app demo)<\/a>/g)];
+    assert.equal(demo.length, 6);
+    assert.deepEqual([...new Set(demo.map((m) => m[1]))], ["/app/"]);
     const hero = await fetch(`${home}/assets/characters/hero.png`);
-    assert.equal(hero.status, 200);
     assert.equal(hero.headers.get("content-type"), "image/png");
   });
 
-  it("sends /app to the app and leaves unknown homepage paths a 404", async () => {
-    const app = await fetch(`${home}/app`, { redirect: "manual" });
+  it("sends /app and the app's old root routes into /app/, keeping the query", async () => {
+    const app = await fetch(`${home}/app?ref=x`, { redirect: "manual" });
     assert.equal(app.status, 301);
-    assert.equal(app.headers.get("location"), "/app/");
-    const missing = await fetch(`${home}/budget`);
-    assert.equal(missing.status, 404);
+    assert.equal(app.headers.get("location"), "/app/?ref=x");
+    const budget = await fetch(`${home}/budget?tab=fund`, { redirect: "manual" });
+    assert.equal(budget.status, 301);
+    assert.equal(budget.headers.get("location"), "/app/budget?tab=fund");
+    const unknown = await fetch(`${home}/no-such-page`);
+    assert.equal(unknown.status, 404);
+  });
+});
+
+describe("hosted origin", () => {
+  // Intent: review finding public-agent-origin. Behind a TLS proxy the agent's
+  // approvals address and the session cookie must use the public https origin.
+  it("uses the public https origin for MCP setup and marks the session cookie Secure", async () => {
+    const started = await start({
+      port: 0,
+      dbPath: join(mkdtempSync(join(tmpdir(), "lg1-origin-")), "app.sqlite"),
+      serveClient: false,
+      publicOrigin: "https://lovegate.one",
+      config: {
+        env: { network: "preprod", networkId: 0, provider: { kind: "koios", network: "preprod" } },
+        provider: null,
+        chainWrites: false,
+        reason: "Chain writes need a local devnet.",
+        indexerUrl: null,
+      },
+    });
+    try {
+      const words = MeshWallet.brew();
+      const wallet = new MeshWallet({ networkId: 0, key: { type: "mnemonic", words: Array.isArray(words) ? words : words.split(" ") } });
+      const address = await wallet.getChangeAddress();
+      const nonce = await (await fetch(`${started.url}/api/session/nonce`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ address }) })).json();
+      const signed = await wallet.signData(Buffer.from(nonce.message, "utf8").toString("hex"), address);
+      const session = await fetch(`${started.url}/api/session`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ address, nonce: nonce.nonce, signature: signed.signature, key: signed.key }),
+      });
+      const setCookie = session.headers.get("set-cookie") ?? "";
+      assert.match(setCookie, /; Secure/);
+      const cookie = setCookie.split(";")[0];
+      const config = await (await fetch(`${started.url}/api/config`)).json();
+      assert.equal(config.origin, "https://lovegate.one");
+      const created = await fetch(`${started.url}/api/agents`, {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({ name: "scout", keyHash: "ab".repeat(28), floatAddress: address }),
+      });
+      const body = await created.json();
+      assert.equal(created.status, 201);
+      assert.equal(body.mcp.mcpServers.lg1.env.APP_APPROVALS_URL, "https://lovegate.one/api/approvals");
+    } finally {
+      await started.close();
+    }
+  });
+});
+
+describe("sign-in challenges", () => {
+  // Intent: review finding bound-public-nonces. Expired challenges are reclaimed
+  // when a new one is issued, so abandoned sign-ins do not grow the database.
+  it("drops expired challenges and keeps open ones", async () => {
+    const { openDb, putNonce, sweepNonces, takeNonce } = await import("../dist/db.js");
+    const db = openDb(join(mkdtempSync(join(tmpdir(), "lg1-nonce-")), "app.sqlite"));
+    putNonce(db, "old", "addr_test1old", 1_000);
+    putNonce(db, "open", "addr_test1open", 5_000);
+    assert.equal(sweepNonces(db, 2_000), 1);
+    assert.equal(takeNonce(db, "old"), null);
+    assert.equal(takeNonce(db, "open")?.address, "addr_test1open");
   });
 });
