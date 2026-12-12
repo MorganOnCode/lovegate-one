@@ -145,8 +145,10 @@ export function vaultServer(
       description:
         "Pay one of the vault's approved sellers an amount of the budget asset from the float, refilling the float " +
         "from the vault first when it holds too little. A payee the owner did not approve, a payment while the fleet " +
-        "is frozen, and a payment the budget left cannot cover are refused before any refill.",
-      inputSchema: args({ to: z.string().min(1).describe("The seller's address on this network"), amount: units }),
+        "is frozen, and a payment the budget left cannot cover are refused before any refill. Only an address " +
+        "whose payment part is a key is paid: the payment carries no datum, so at a script address (another app's " +
+        "contract) the funds could be locked for good, and such an address is refused before anything moves.",
+      inputSchema: args({ to: z.string().min(1).describe("The seller's key address on this network (not a script address)"), amount: units }),
     },
     async ({ to, amount }) =>
       guarded(async () => {

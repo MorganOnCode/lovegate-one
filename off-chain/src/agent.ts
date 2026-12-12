@@ -2,6 +2,7 @@ import {
   type BuiltTx,
   core,
   type InsufficientFundsDetails,
+  deserializeAddress,
   metadata,
   type MetadataValueInput,
   deserializeDatum,
@@ -150,6 +151,33 @@ export type PayResult =
   /** The refill was sent but not seen landed in time: no payment was sent. */
   | { status: "refill-unconfirmed"; refill: Extract<RefillResult, { status: "submitted" }>; reason: string };
 
+/**
+ * Throw unless `to` is an address on network `networkId` whose payment part
+ * is a key. A payment from the float is a plain output with no datum and no
+ * redeemer: at a script address, a validator that expects a datum (most do)
+ * can never spend it, so the funds are locked for good. An address holds only
+ * the script's hash, so the float cannot tell such a validator from one that
+ * accepts a datum-less output, or from a native multisig script: it pays no
+ * script at all. A key address with a script stake part is spendable by its
+ * key and allowed.
+ */
+export function assertKeyPaymentAddress(to: string, networkId: number): void {
+  if (!to.startsWith(networkId === 0 ? "addr_test1" : "addr1")) throw new Error(`${to} is not an address on this network`);
+  let parts: { pubKeyHash: string; scriptHash: string };
+  try {
+    parts = deserializeAddress(to);
+  } catch {
+    throw new Error(`${to} is not a valid address`);
+  }
+  if (parts.scriptHash !== "" || parts.pubKeyHash === "") {
+    throw new Error(
+      `${to} is a script address: a contract, not a key, decides who may spend what it holds. ` +
+        "A payment from the float carries no datum, and a contract that needs one can never release it, so the " +
+        "funds could be locked for good. The float pays key addresses only.",
+    );
+  }
+}
+
 /** What a vault's float holds: the budget asset and lovelace. */
 export async function floatHoldings(vault: Vault): Promise<{ budget: bigint; lovelace: bigint }> {
   const utxos = await readAddressUTxOs(vault.input.provider, vault.deployment.float);
@@ -283,7 +311,8 @@ export class AgentClient {
    * one read of the fee Settings, within the budget left and what the vault
    * can pay above its own minimum ADA. A refill that needs the owner's
    * co-sign is queued through `onCosign` and returned; call `pay` again once
-   * the owner has co-signed it.
+   * the owner has co-signed it. A script address is refused before anything
+   * is read or sent (see `assertKeyPaymentAddress`).
    */
   async pay(
     to: string,
@@ -293,7 +322,8 @@ export class AgentClient {
   ): Promise<PayResult> {
     const d = this.vault.deployment;
     const net = networkConfig(this.vault.input.network);
-    if (!to.startsWith(net.networkId === 0 ? "addr_test1" : "addr1")) throw new ClientRefusal("network", `${to} is not an address on this network`);
+    // Before any read or refill: a refused payment moves nothing.
+    assertKeyPaymentAddress(to, net.networkId);
     // The float is an ordinary key-held address, so no script checks where a
     // payment from it goes, or that the fleet is running: these two checks are
     // the only ones between an agent talked into paying someone else, or
