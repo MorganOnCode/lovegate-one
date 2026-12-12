@@ -1,33 +1,45 @@
 <div align="center">
 
-<img src="pitch/assets/core.png" alt="The LG1 mascot, a round robot" width="160">
+<img src="docs/assets/banner.png" width="100%" alt="LG1 by Lovegate, Cardano DevX Hackathon, live on preprod: Give the agent a budget, not the treasury. Each AI agent gets a vault with a budget, an approval limit and an off switch that the chain enforces.">
 
-# LG1
-
-[![CI](https://github.com/MorganOnCode/agentic-defi/actions/workflows/ci.yml/badge.svg)](https://github.com/MorganOnCode/agentic-defi/actions/workflows/ci.yml)
-
-<p align="center">
-  <b>Give the agent a budget, not the treasury.</b><br>
-  On-chain budget vaults on Cardano that let AI agents spend a treasury's money inside limits the chain enforces.
+<p>
+<a href="https://github.com/MorganOnCode/agentic-defi/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/MorganOnCode/agentic-defi/actions/workflows/ci.yml/badge.svg"></a>
+<a href="#deployed-on-preprod"><img alt="Live on Cardano preprod" src="https://img.shields.io/badge/live-Cardano%20preprod-6d4aff"></a>
+<a href="#hackathon-requirements"><img alt="Built on ContractsLibrary v0.2.0" src="https://img.shields.io/badge/ContractsLibrary-v0.2.0-2f6feb"></a>
+<a href="#give-an-ai-agent-its-vault-over-mcp"><img alt="MCP server with four vault tools" src="https://img.shields.io/badge/MCP-4%20vault%20tools-1f883d"></a>
+<a href="#tests"><img alt="56 Aiken tests and a devnet attack suite" src="https://img.shields.io/badge/Aiken%20tests-56-0a7ea4"></a>
 </p>
 
-<p align="center">
-  <a href="#deployed-on-preprod"><img alt="Live on Cardano preprod" src="https://img.shields.io/badge/live-Cardano%20preprod-6d4aff"></a>
-  <a href="#hackathon-requirements"><img alt="Built on ContractsLibrary v0.2.0" src="https://img.shields.io/badge/ContractsLibrary-v0.2.0-2f6feb"></a>
-  <a href="#give-an-ai-agent-its-vault-over-mcp"><img alt="MCP server with four vault tools" src="https://img.shields.io/badge/MCP-4%20vault%20tools-1f883d"></a>
-  <a href="#tests"><img alt="56 Aiken tests and a devnet attack suite" src="https://img.shields.io/badge/Aiken%20tests-56-0a7ea4"></a>
-</p>
-
-<p align="center">
+<p>
+  <a href="pitch/pitch.pdf"><b>Read the pitch (PDF)</b></a> ·
+  <a href="#run-it"><b>Run it: <code>just frontend</code></b></a> ·
   <a href="https://preprod.adastat.net/addresses/addr_test1wr4pwc9qesdek4nqk5d7tyntwqsy6w5f4kvc5hw5xcl2kjg304uph"><b>Live vault on preprod</b></a>
   (<a href="https://preprod.cardanoscan.io/address/addr_test1wr4pwc9qesdek4nqk5d7tyntwqsy6w5f4kvc5hw5xcl2kjg304uph">Cardanoscan</a>) ·
   <a href="docs/demo-walkthrough.md">Demo walkthrough</a> ·
-  <a href="pitch/pitch.pdf">Pitch (PDF)</a> ·
   <a href="pitch/one-pager.pdf">One-pager</a> ·
   <a href="spec/agent-vault.md">Spec and threat model</a>
 </p>
 
 </div>
+
+**LG1 gives each AI agent a Cardano vault it can spend from only inside
+limits the chain enforces:** a budget per period, an owner co-sign above a set
+amount, a key that expires and one switch that freezes every agent. The owner
+can always close a vault and take everything back, and every agent refill pays
+a small protocol fee. It runs on preprod today, on the ContractsLibrary smart
+wallet.
+
+| Judging criterion | Where to check it |
+|---|---|
+| Technical execution | The [agent rule](on-chain/lib/agent_vault/rule.ak) every vault spend runs, against its [specification](spec/agent-vault.md); [how it works](#how-it-works) |
+| Innovation and real-world use | The audit gap it fills, its buyers and what sets it apart, in [How LG1 differs](#how-lg1-differs-from-other-agent-wallets) and the [pitch](pitch/pitch.pdf) |
+| Completion | Every transaction of the [preprod deployment](#deployed-on-preprod); `just build`, `just test` and `just frontend` from the root ([Run it](#run-it)) |
+| Security | The [threat model](spec/agent-vault.md), the [devnet attack suite](off-chain/test/vault.integration.test.ts) and [what it may and may not claim](#what-it-may-and-may-not-claim) |
+| Tools | First commit from cardano-init, ContractsLibrary v0.2.0, Aiken, MeshJS and Yaci DevKit: [Pre-existing and open-source components](#pre-existing-and-open-source-components) |
+
+<p align="center">
+  <img src="docs/assets/flow.gif" width="100%" alt="The homepage's five-step flow playing: fund the vault with 267.59 test ADA, the agent pays 1 test ADA a call, the chain checks every refill within 30 ADA an hour, the owner co-signs refills above 8 ADA, and a freeze stops every agent, 88 seconds on preprod">
+</p>
 
 <img align="right" width="380" src="docs/assets/console-agent-1.png" alt="The treasury console's card for the live preprod vault agent-1: budget left today, float, loss limit, key expiry, the owner co-sign amount, its recent refills with their protocol fees, a disbursement trail CSV button and two active vesting drip locks">
 
