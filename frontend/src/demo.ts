@@ -423,11 +423,18 @@ async function readSigner(d: DeploymentRecord): Promise<void> {
       S.unresolvedSeen = true;
     } else if (S.signerReadOk && S.unresolvedFleet !== null && S.signerFleet === S.unresolvedFleet && !S.signerUnresolved && S.unresolvedJob && S.unresolved && S.unresolvedSeen) {
       // Another page acknowledged it: only the signer of the fleet the press
-      // was made for says so, never one now serving a replacement fleet.
-      S.unresolved = null;
-      S.unresolvedJob = null;
+      // was made for says so, never one now serving a replacement fleet, and
+      // only for this browser's own press when it ran as that very job.
+      const id = S.unresolvedJob;
       S.unresolvedSeen = false;
-      $("#notice").hidden = true;
+      void pressEndsWith(id).then((ends) => {
+        if (!ends || S.unresolvedJob !== id || !S.unresolved) return;
+        remember(null);
+        S.unresolved = null;
+        S.unresolvedJob = null;
+        $("#notice").hidden = true;
+        draw();
+      });
     }
   }
   // Only the signer's own verified answer ends a job: an outage or a mismatched
@@ -664,6 +671,20 @@ function settled(kind: string, path: string | undefined): void {
   }
 }
 
+/**
+ * Whether ending the hold on job `id` also ends this browser's saved press.
+ * A press ends only with its own job, or with the operator's check while the
+ * notice names the press itself (`id` null); checking another job, such as a
+ * replacement fleet's acknowledged on any page, re-locks it under its own record.
+ */
+async function pressEndsWith(id: string | null): Promise<boolean> {
+  const p = remembered();
+  if (!p || id === null || (await pressRanAs(p, id))) return true;
+  S.unresolvedJob = null;
+  lockUnknown(`the "${p.kind}" press`, true, () => void recoverRequest(p), "", p.target?.fleet ?? null);
+  return false;
+}
+
 /** Whether the signer's record of press `p` is job `id`; false when it cannot say. */
 async function pressRanAs(p: Pressed, id: string): Promise<boolean> {
   try {
@@ -775,14 +796,8 @@ async function acknowledge(box: HTMLElement): Promise<void> {
       return;
     }
     S.signerUnresolved = null;
-    // A press this browser kept ends only with its own job: checking another
-    // job, such as a replacement fleet's, leaves it locked under its own fleet.
-    const p = remembered();
-    if (p && !(await pressRanAs(p, held.id))) {
-      lockUnknown(`the "${p.kind}" press`, true, () => void recoverRequest(p), "", p.target?.fleet ?? null);
-      return;
-    }
   }
+  if (!(await pressEndsWith(S.unresolvedJob))) return;
   remember(null);
   S.unresolved = null;
   S.unresolvedJob = null;
