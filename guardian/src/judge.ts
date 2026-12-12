@@ -143,9 +143,15 @@ export function judgeInput(reading: VaultReading[], waiting: Spend[], hits: Rule
     const window = t.interval / 10;
     const inWindow = v.spends.filter((s) => s.time > at - window && s.time <= at);
     const lastChange = t.limitsChangedAt.filter((c) => c <= at).sort((a, b) => b - a)[0];
-    const known = new Set(earlier.flatMap((s) => s.recipients));
+    /** The vault's spends before `s` in chain order, whether or not they wait for the judge too. */
+    const before = (s: Spend) => {
+      const i = v.spends.findIndex((x) => x.txHash === s.txHash);
+      return i >= 0 ? v.spends.slice(0, i) : v.spends.filter((x) => x.time < s.time);
+    };
     const payee = (s: Spend): NewSpendStats["payee"] => {
       if (s.recipients.length === 0) return "undetermined";
+      // Paid before means before this payment, so a second payment in one batch to a new payee is "earlier".
+      const known = new Set(before(s).flatMap((x) => x.recipients));
       if (s.recipients.every((r) => r === t.float)) return "float";
       if (s.recipients.every((r) => t.knownPayees.includes(r))) return "seller";
       if (s.recipients.every((r) => t.knownPayees.includes(r) || known.has(r))) return "earlier";
@@ -164,9 +170,10 @@ export function judgeInput(reading: VaultReading[], waiting: Spend[], hits: Rule
       earlierSpends: v.complete ? earlier.length : null,
       medianEarlierSpend: median === null || !v.complete ? null : units(median),
       busiestEarlierHourSpends: v.complete ? busiest : null,
-      spentInLastTenthOfPeriod: inWindow.some((s) => s.outflow === undefined) ? null : units(inWindow.reduce((n, s) => n + s.outflow!, 0n)),
-      newSpends: mine.map((s, i) => {
-        const prev = i > 0 ? mine[i - 1] : earlier[earlier.length - 1];
+      // With gaps a spend in the window, or the one before a new spend, may be missing: unknown, not a total.
+      spentInLastTenthOfPeriod: !v.complete || inWindow.some((s) => s.outflow === undefined) ? null : units(inWindow.reduce((n, s) => n + s.outflow!, 0n)),
+      newSpends: mine.map((s) => {
+        const prev = v.complete ? before(s).at(-1) : undefined;
         return {
           minutesBeforeReading: round((at - s.time) / 60_000, 1),
           amount: s.outflow === undefined ? null : units(s.outflow),

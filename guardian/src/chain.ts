@@ -1,4 +1,4 @@
-import { contextOf, unitOf, Vault, vaultHistory, type ChainInput, type DeploymentRecord, type VaultHistory } from "agentic-defi-off-chain";
+import { contextOf, parseDeployment, unitOf, Vault, vaultHistory, type ChainInput, type DeploymentRecord, type VaultHistory } from "agentic-defi-off-chain";
 
 import { describeFailure, Plain, safeGap, STOPPED } from "./redact.js";
 import type { FleetReading, Spend, VaultReading, VaultTerms } from "./model.js";
@@ -12,8 +12,10 @@ export function limitsChanges(d: DeploymentRecord, vault: string): number[] {
   return d.txs.filter((t) => t.label === `vault ${vault} limits changed`).map((t) => Date.parse(t.at));
 }
 
-export function termsOf(d: DeploymentRecord, name: string, jobs: Record<string, string> = {}): VaultTerms {
-  const v = d.vaults.find((x) => x.name === name)!;
+type VaultEntry = DeploymentRecord["vaults"][number];
+
+/** The terms of one vault entry of the record, with the owner's job description from the trusted jobs file. */
+export function termsOf(d: DeploymentRecord, v: VaultEntry, jobs: Record<string, string> = {}): VaultTerms {
   return {
     name: v.name,
     unit: unitOf(v.budget),
@@ -33,6 +35,47 @@ export function spendsOf(name: string, h: VaultHistory): Spend[] {
   return h.spends
     .filter((s) => s.time !== undefined)
     .map((s) => ({ vault: name, txHash: s.txHash, time: s.time!, outflow: s.outflow, payout: s.payout, recipients: s.recipients, signedBy: s.signedBy }));
+}
+
+/** A vault entry the record holds but the guardian cannot use, by its name or place, and why. */
+export type BrokenEntry = { name: string; error: string };
+
+/**
+ * A deployment record read entry by entry: the record's own fields as one
+ * whole, each vault on its own, so one malformed vault entry (a budget that
+ * is not a number, a null, a missing seed) is that vault's failure and the
+ * other vaults are still watched.
+ */
+export function parseFleetRecord(text: string): { record: DeploymentRecord; broken: BrokenEntry[] } {
+  const raw = JSON.parse(text) as { vaults?: unknown } | null;
+  if (typeof raw !== "object" || raw === null || !Array.isArray(raw.vaults)) throw new Plain("the record holds no list of vaults");
+  const record = parseDeployment(JSON.stringify({ ...raw, vaults: [] }));
+  const broken: BrokenEntry[] = [];
+  raw.vaults.forEach((entry: unknown, i: number) => {
+    const named = (entry as { name?: unknown } | null)?.name;
+    const name = typeof named === "string" && named !== "" ? named : `vault ${i + 1}`;
+    try {
+      const v = parseDeployment(JSON.stringify({ vaults: [entry] })).vaults[0];
+      checkEntry(v);
+      record.vaults.push(v);
+    } catch (e) {
+      broken.push({ name, error: describeFailure("reading the vault's entry in the record", e) });
+    }
+  });
+  return { record, broken };
+}
+
+/** Throws unless `v` has the fields the guardian reads. */
+function checkEntry(v: VaultEntry): void {
+  const ok =
+    typeof v === "object" && v !== null &&
+    typeof v.name === "string" && v.name !== "" &&
+    typeof v.seedUtxo?.txHash === "string" && Number.isInteger(v.seedUtxo?.outputIndex) &&
+    typeof v.maxSpend === "bigint" && Number.isFinite(v.interval) && v.interval > 0 &&
+    Number.isFinite(v.expiresAt) && typeof v.float === "string" &&
+    Array.isArray(v.sellers) && v.sellers.every((x) => typeof x === "string");
+  if (!ok) throw new Plain("its fields are not a whole vault entry");
+  unitOf(v.budget);
 }
 
 /**
@@ -83,6 +126,8 @@ export async function readFleet(
   jobs: Record<string, string> = {},
   cache: HistoryCache = new Map(),
   open: VaultOpener = chainVault,
+  /** Entries parseFleetRecord could not use: each is listed as a vault that could not be read. */
+  broken: BrokenEntry[] = [],
 ): Promise<FleetReading> {
   const vaults: VaultReading[] = [];
   for (const [i, v] of d.vaults.entries()) {
@@ -95,7 +140,7 @@ export async function readFleet(
     // the record entry is read in here too: the record parser does not check
     // every field.
     try {
-      terms = termsOf(d, name, jobs);
+      terms = termsOf(d, v, jobs);
       key = `${name}:${v.seedUtxo.txHash}#${v.seedUtxo.outputIndex}`;
       operation = "opening the vault";
       const source = open(input, d, v);
@@ -121,6 +166,7 @@ export async function readFleet(
       vaults.push({ terms: terms ?? unreadableTerms(name), spends: last && terms ? spendsOf(name, last) : [], complete: false, gaps: [error], error });
     }
   }
+  for (const b of broken) vaults.push({ terms: unreadableTerms(b.name), spends: [], complete: false, gaps: [b.error], error: b.error });
   return { at: Date.now(), vaults };
 }
 
@@ -149,8 +195,9 @@ export function toRecording(r: FleetReading, network: string, source: string): R
     network,
     recordedAt: new Date(r.at).toISOString(),
     source,
-    vaults: r.vaults.map((v) => ({
-      terms: { ...v.terms, maxSpend: v.terms.maxSpend.toString() },
+    vaults: r.vaults.map(({ terms: { job: _job, ...terms }, ...v }) => ({
+      // The owner's job descriptions stay in their own file: a recording is chain data, never owner words.
+      terms: { ...terms, maxSpend: terms.maxSpend.toString() },
       complete: v.complete,
       gaps: v.gaps,
       spends: v.spends.map((s) => ({
@@ -162,19 +209,55 @@ export function toRecording(r: FleetReading, network: string, source: string): R
   };
 }
 
-export function fromRecording(rec: Recording): FleetReading {
+const ROLES = new Set(["agent", "owner", "other"]);
+const DECIMAL = /^\d+$/;
+
+/**
+ * A recording read back, checked field by field first: a recording is a file
+ * anyone can edit, and its figures go into the paid judge's request. Signer
+ * roles must be the fixed ones, amounts whole decimal numbers, and a job
+ * description in it is dropped (the owner's come from their jobs file).
+ */
+export function fromRecording(input: unknown): FleetReading {
+  const bad = (what: string): never => {
+    throw new Plain(`the recording is not one LG1 Guardian wrote: ${what}`);
+  };
+  const isStrings = (x: unknown) => Array.isArray(x) && x.every((y) => typeof y === "string");
+  const isNumber = (x: unknown) => typeof x === "number" && Number.isFinite(x);
+  const rec = input as Recording;
+  if (typeof rec !== "object" || rec === null || !Array.isArray(rec.vaults)) bad("no list of vaults");
+  const at = Date.parse(rec.recordedAt);
+  if (!Number.isFinite(at)) bad("no recording time");
   return {
-    at: Date.parse(rec.recordedAt),
-    vaults: rec.vaults.map((v) => ({
-      terms: { ...v.terms, maxSpend: BigInt(v.terms.maxSpend) },
-      complete: v.complete,
-      gaps: v.gaps,
-      spends: v.spends.map((s) => ({
-        ...s,
-        outflow: s.outflow === null ? undefined : BigInt(s.outflow),
-        payout: s.payout === null || s.payout === undefined ? undefined : BigInt(s.payout),
-      })),
-    })),
+    at,
+    vaults: rec.vaults.map((v, i) => {
+      const t = v?.terms;
+      if (typeof t !== "object" || t === null || typeof t.name !== "string" || typeof t.unit !== "string" || !DECIMAL.test(String(t.maxSpend)) ||
+        !isNumber(t.interval) || t.interval <= 0 || !isNumber(t.expiresAt) || typeof t.float !== "string" || !isStrings(t.knownPayees) ||
+        !Array.isArray(t.limitsChangedAt) || !t.limitsChangedAt.every(isNumber)) bad(`vault ${i + 1} has terms it cannot read`);
+      if (typeof v.complete !== "boolean" || !isStrings(v.gaps) || !Array.isArray(v.spends)) bad(`vault ${i + 1} has no history it can read`);
+      return {
+        terms: { name: t.name, unit: t.unit, maxSpend: BigInt(t.maxSpend), interval: t.interval, expiresAt: t.expiresAt, float: t.float, knownPayees: t.knownPayees, limitsChangedAt: t.limitsChangedAt },
+        complete: v.complete,
+        gaps: v.gaps.map(safeGap),
+        spends: v.spends.map((s, j) => {
+          const amount = (x: unknown) => x === null || x === undefined || (typeof x === "string" && DECIMAL.test(x));
+          const signers = s?.signedBy === "unknown" || (Array.isArray(s?.signedBy) && s.signedBy.every((r) => ROLES.has(r)));
+          if (typeof s !== "object" || s === null || typeof s.txHash !== "string" || !isNumber(s.time) || !amount(s.outflow) || !amount(s.payout) || !isStrings(s.recipients) || !signers) {
+            bad(`spend ${j + 1} of vault ${i + 1} has fields it cannot read`);
+          }
+          return {
+            vault: t.name,
+            txHash: s.txHash,
+            time: s.time,
+            outflow: s.outflow === null ? undefined : BigInt(s.outflow),
+            payout: s.payout === null || s.payout === undefined ? undefined : BigInt(s.payout),
+            recipients: s.recipients,
+            signedBy: s.signedBy === "unknown" ? "unknown" : [...s.signedBy],
+          };
+        }),
+      };
+    }),
   };
 }
 

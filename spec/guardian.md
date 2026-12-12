@@ -35,7 +35,9 @@ unknown, never as zero, and judged again once its amount can be read. A spend
 decided while its vault's earlier history had gaps is decided again once that
 history reads whole. A vault that cannot be set up or read is recorded with
 its error and its last known spends, and the other vaults are still read; so
-is a malformed entry in the record. A history read that stopped partway counts
+is a malformed entry in the record: the record's own fields are read as one
+whole and each vault entry on its own, so a null entry or a budget that is
+not a number is that vault's failure. A history read that stopped partway counts
 as a failed read, not a quiet gap, and a provider that cannot be reached at
 all is a failed reading in the log, retried on the next poll. No words of a
 provider's error are kept, because a provider address can hold its key: a
@@ -73,8 +75,9 @@ missing earlier spends could lower the median or the busiest hour, or hide an
 earlier payment to the payee. `burn-speed` and `near-change` still fire, as a
 missing spend only adds to a burn and change and expiry times come from the
 record. The spend is decided again once the history reads whole. The judge is
-told the same: `historyWhole` false, the habit figures null and an unseen
-payee undetermined.
+told the same: `historyWhole` false, the habit figures, the outflow in the
+last tenth of the period and the minutes since the previous spend null, and
+an unseen payee undetermined.
 
 The burn window slides with the spend rather than starting at the period's
 boundary, so a drain that begins mid-period is caught as soon as it is.
@@ -98,11 +101,16 @@ through a fixed JSON schema: `risk` from 0 to 100, a plain `reason` and
 - It sees numbers only: each involved agent's budget terms, its earlier
   spending habit (count, median, busiest hour), the new spends' amounts (or
   unknown), shares of the budget, timing, payee kind (float, seller, earlier,
-  new) and signer roles, and the rules that fired. Vaults are labelled
+  new, each against the vault's spends before that payment in chain order)
+  and signer roles, and the rules that fired. Vaults are labelled
   `agent-A`, `agent-B` by their place in the reading. No address, transaction
   hash, vault name or metadata reaches it, so nothing on chain can carry an
   instruction to it. The only text it reads besides its own prompt is the
-  owner's optional one-line job description of each agent.
+  owner's optional one-line job description of each agent, read only from the
+  owner's jobs file (`GUARDIAN_JOBS`), never from a deployment record or a
+  recording. A replayed recording is checked field by field before anything
+  is judged: signer roles must be agent, owner or other, and amounts whole
+  numbers.
 - Each call sends the 40 newest waiting spends at most, and only those are
   marked judged; the rest keep waiting. It asks for at most 1,500 output
   tokens. Its cost ceiling counts one input token per byte of the request plus
@@ -138,11 +146,13 @@ through a fixed JSON schema: `risk` from 0 to 100, a plain `reason` and
 One JSON object per line, only ever appended to, one log per network and fleet
 (`guardian/verdicts/<network>-<fleet>.jsonl`). A log of another network or
 fleet is refused, and only one running guardian writes a log at a time: the
-writer holds a lock named by the log file's device and inode, so every path
-to one log meets the same lock. On Linux it is a socket in the abstract
-namespace, which the system frees the moment that process ends, however it
-ends. Elsewhere it is a socket file in the temporary folder; one left by a
-guardian that did not release it is reported, with its path, not removed.
+writer holds a lock named by the log file's device and inode, in one folder
+per account user (`/tmp/lg1-guardian-<uid>`), so every path to one log meets
+the same lock whatever temporary folder a process was given. The lock is a
+listening socket: the system stops it listening the moment its process ends,
+however it ends, on Linux and macOS alike. A dead holder's socket file is
+never removed, since removing it could race another guardian; the next
+guardian takes the next numbered socket path and starts at once.
 
 - `start`: a watch began, its network, fleet, the kind of chain source, its
   vaults, whether the judge is on and any judge start time.

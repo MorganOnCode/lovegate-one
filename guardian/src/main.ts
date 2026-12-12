@@ -2,10 +2,10 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { parseDeployment, type DeploymentRecord } from "agentic-defi-off-chain";
+import type { DeploymentRecord } from "agentic-defi-off-chain";
 import { createProvider, deploymentName, loadEnv, providerEnvFile, resolveNetwork } from "agentic-defi-off-chain/node";
 
-import { fleetId, readFleet, toRecording, type HistoryCache, type Recording } from "./chain.js";
+import { fleetId, parseFleetRecord, readFleet, toRecording, type BrokenEntry, type HistoryCache, type Recording } from "./chain.js";
 import { Guardian, type Judgement, type Verdict } from "./guardian.js";
 import { ClaudeJudge, type Judge } from "./judge.js";
 import { VerdictLog } from "./log.js";
@@ -83,17 +83,18 @@ function connect() {
 class Stop extends Plain {}
 
 /** The record at `file`, refused when it is for another network or, given one, another fleet. */
-function loadRecord(file: string, network: string, fleet?: string): DeploymentRecord {
+function loadRecord(file: string, network: string, fleet?: string): { d: DeploymentRecord; broken: BrokenEntry[] } {
   if (!existsSync(file)) throw new Stop(`No deployment record at ${file}: nothing to watch yet`);
   let d: DeploymentRecord;
+  let broken: BrokenEntry[];
   try {
-    d = parseDeployment(readFileSync(file, "utf-8"));
+    ({ record: d, broken } = parseFleetRecord(readFileSync(file, "utf-8")));
   } catch {
     throw new Stop(`${file} could not be read as a deployment record`);
   }
   if (d.network !== network) throw new Stop(`${file} is a ${d.network} record, but the connection is ${network}`);
   if (fleet !== undefined && fleetId(d) !== fleet) throw new Stop(`${file} now names fleet ${fleetId(d)}, not ${fleet}; start a guardian for it`);
-  return d;
+  return { d, broken };
 }
 
 async function watch(): Promise<void> {
@@ -103,7 +104,7 @@ async function watch(): Promise<void> {
   // stop before the log exists.
   let network: Awaited<ReturnType<typeof resolveNetwork>> | undefined;
   const file = flag("deployment") ?? resolve(`../deployments/${deploymentName(env)}.json`);
-  const first = loadRecord(file, label);
+  const { d: first, broken: firstBroken } = loadRecord(file, label);
   const fleet = fleetId(first);
   const log = new VerdictLog(flag("log") ?? resolve(`verdicts/${label}-${fleet}.jsonl`));
   await log.claim();
@@ -111,16 +112,16 @@ async function watch(): Promise<void> {
   const guardian = new Guardian({ log, network: label, fleet, source: sourceOf(env), judge: judge?.judge, meter: judge?.meter });
   const jobs = jobsFromEnv();
   const cache: HistoryCache = new Map();
-  guardian.start(first.vaults.map((v) => v.name));
+  guardian.start([...first.vaults.map((v) => v.name), ...firstBroken.map((b) => b.name)]);
   console.log(`Watching fleet ${fleet} on ${sourceOf(env)}; judge ${guardian.judgeOn ? "on" : "off (no ANTHROPIC_API_KEY)"}; log ${log.path}`);
   let judging: Promise<unknown> = Promise.resolve();
   for (;;) {
     try {
       // The record is read again each poll, so added vaults, new limits and
       // limits changes count from the next poll on.
-      const d = loadRecord(file, label, fleet);
+      const { d, broken } = loadRecord(file, label, fleet);
       network ??= await resolveNetwork(env, provider);
-      const reading = await readFleet({ provider, network }, d, jobs, cache);
+      const reading = await readFleet({ provider, network }, d, jobs, cache, undefined, broken);
       const failed = reading.vaults.filter((v) => v.error);
       const v = guardian.pass(reading);
       if (v) print(v);
@@ -153,7 +154,7 @@ async function main(): Promise<void> {
     if (!file || file.startsWith("--")) throw new Stop("usage: lg1-guardian replay <recording.json> [--log <file>]");
     const rec = JSON.parse(readFileSync(file, "utf-8")) as Recording;
     const log = new VerdictLog(flag("log") ?? resolve(`verdicts/replay-${Date.now()}.jsonl`));
-    const { verdicts, judgements } = await replay(rec, log, judgeFromEnv(), judgeFromArg());
+    const { verdicts, judgements } = await replay(rec, log, judgeFromEnv(), judgeFromArg(), jobsFromEnv());
     [...verdicts, ...judgements].sort((a, b) => a.at.localeCompare(b.at)).forEach(print);
     const freezes = [...verdicts, ...judgements].filter((v) => v.action === "freeze").length;
     console.log(`${verdicts.length} verdict(s), ${judgements.length} judgement(s), ${freezes} freeze(s); log ${log.path}`);
@@ -164,9 +165,9 @@ async function main(): Promise<void> {
     if (!out) throw new Stop("usage: lg1-guardian record --out <recording.json> [--deployment <file>]");
     const { env, provider, label } = connect();
     const network = await resolveNetwork(env, provider);
-    const d = loadRecord(flag("deployment") ?? resolve(`../deployments/${label}.json`), label);
+    const { d, broken } = loadRecord(flag("deployment") ?? resolve(`../deployments/${label}.json`), label);
     console.log(`Reading ${sourceOf(env)}`);
-    const reading = await readFleet({ provider, network }, d, jobsFromEnv());
+    const reading = await readFleet({ provider, network }, d, {}, undefined, undefined, broken);
     writeFileSync(out, `${JSON.stringify(toRecording(reading, label, "a deployment record"), null, 2)}\n`);
     console.log(`Recorded ${reading.vaults.map((v) => `${v.terms.name}: ${v.spends.length} spends${v.complete ? "" : " (incomplete)"}`).join(", ")} to ${out}`);
     return;

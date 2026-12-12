@@ -1,5 +1,5 @@
 import { execFile, spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -36,8 +36,9 @@ describe("separate processes", () => {
   it("refuse a second writer of one log, by any path to it, while the first runs, and allow one after it is killed", async () => {
     const dir = tmp();
     const path = join(dir, "fleet.jsonl");
+    // The holder runs with a temporary folder of its own: the lock must not depend on it.
     const holder = spawn(process.execPath, ["--input-type=module", "-e", `import { VerdictLog } from ${JSON.stringify(dist + "log.js")};
-      await new VerdictLog(${JSON.stringify(path)}).claim(); process.stdout.write("held"); setInterval(() => {}, 60_000);`]);
+      await new VerdictLog(${JSON.stringify(path)}).claim(); process.stdout.write("held"); setInterval(() => {}, 60_000);`], { env: { ...process.env, TMPDIR: tmp() } });
     // Killed whatever the test's outcome, so a failing check leaves no process behind.
     onTestFinished(() => void holder.kill("SIGKILL"));
     await new Promise<void>((done, fail) => {
@@ -48,12 +49,22 @@ describe("separate processes", () => {
     // Another spelling of the same file meets the same lock.
     symlinkSync(path, join(dir, "alias.jsonl"));
     await expect(new VerdictLog(join(dir, "sub", "..", "alias.jsonl")).claim()).rejects.toThrow(/another running guardian/);
-    // Killed outright, with no chance to clean up: the system frees the lock.
+    // Killed outright, with no chance to clean up: its socket stops answering and the next
+    // guardian starts at once, with nothing for a person to remove.
     holder.kill("SIGKILL");
     await new Promise((done) => holder.once("exit", done));
     const next = new VerdictLog(path);
     await expect(next.claim()).resolves.toBeUndefined();
+    // While it holds, the dead holder's socket file is no way in for a third,
+    // nor is that file's place once someone removes it by hand.
+    await expect(new VerdictLog(path).claim()).rejects.toThrow(/another running guardian/);
+    const { dev, ino } = statSync(path);
+    unlinkSync(`/tmp/lg1-guardian-${process.getuid!()}/log-${dev}-${ino}.0.sock`);
+    await expect(new VerdictLog(path).claim()).rejects.toThrow(/another running guardian/);
     next.release();
+    const after = new VerdictLog(path);
+    await expect(after.claim()).resolves.toBeUndefined();
+    after.release();
   });
 });
 
@@ -92,6 +103,20 @@ describe("the CLI's network boundary", { timeout: 30_000 }, () => {
     expect(lines[1].error).toMatch(/^reading the fleet failed \(/);
     expect(lines[0].source).toBe("devnet via a local devnet");
     expect(`${r.stdout}${r.stderr}${readFileSync(log, "utf-8")}`).not.toContain("127.0.0.1");
+  });
+
+  // Intent: review of the guardian: a malformed vault entry in the record
+  // does not stop the watch from starting, and a one-shot watch reports failure.
+  it("starts on a record with a null vault entry and exits 1 when it cannot read the fleet", async () => {
+    const dir = tmp();
+    const record = join(dir, "devnet.json");
+    const d = JSON.parse(readFileSync(new URL("../../deployments/preprod.json", import.meta.url), "utf-8"));
+    writeFileSync(record, JSON.stringify({ ...d, network: "devnet", vaults: [null, ...d.vaults] }));
+    const log = join(dir, "v.jsonl");
+    const r = await run(process.execPath, [dist + "main.js", "watch", "--once", "--deployment", record, "--log", log], { cwd: dir, env: { ...keyless, INDEXER_URL: "http://127.0.0.1:9" } }).catch((e) => e);
+    expect(r.code).toBe(1);
+    const start = JSON.parse(readFileSync(log, "utf-8").split("\n")[0]);
+    expect(start.vaults).toEqual(["agent-1", "agent-2", "vault 1"]);
   });
 
   it("refuses replay with a judge start time that is not a time", async () => {
