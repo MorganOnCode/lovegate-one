@@ -263,3 +263,131 @@ sellers.
 - **Post-quantum attackers.** All keys are Ed25519.
 - **Unaudited code.** The ContractsLibrary is a preview release, and this rule
   has not been audited.
+
+## Attack catalogue
+
+Every attack this spec's rules refuse, numbered so a review, a test or an
+issue can name it. Each row names the script that refuses it and the tests
+that send it. An attack with no test that sends it is listed under
+[Gaps](#gaps), not given a number of a test it does not have.
+
+Where the tests live:
+
+- **Unit**: an Aiken test that builds the attack transaction and calls the
+  validator itself: `on-chain/validators/agent_rule.test.ak` for the agent
+  rule, `on-chain/validators/drip_forwarder.test.ak` for the drip forwarder.
+  A unit test shows that this script refuses the attack. Each one starts from
+  a spend that a passing test in the same file accepts and changes only what
+  the attack needs.
+- **Devnet**: an attack the devnet suite signs and sends to a local Cardano
+  node, named by the label it passes to `refused(...)`:
+  `off-chain/test/vault.integration.test.ts` for the vault, and
+  `off-chain/test/drip.integration.test.ts` for the drip. Such a test passes
+  only when local evaluation fails a script, the node refuses the transaction
+  for a failing script, and every vault and lock it touches is unchanged. It
+  shows the whole transaction is refused on chain; it does not name which
+  script failed. Each one is built so the other checks pass, which leaves the
+  named script as the one that refuses it.
+
+Both suites run under `just test`; the devnet suite needs Yaci DevKit
+installed (see `devnet/README.md`), and otherwise skips.
+
+### Agent key and expiry (agent rule, rule 1)
+
+| ID | Attack | Refused by | Tests that send it |
+|---|---|---|---|
+| A1 | A key other than the vault's agent signs a spend | `agent_rule` | Unit `wrong_agent_key_rejected`; devnet "wrong agent key" |
+| A2 | The owner's key alone spends as if it were the agent | `agent_rule` | Unit `owner_alone_cannot_spend_as_agent` |
+| A3 | The agent spends with a validity range that ends after its key expires | `agent_rule` | Unit `expired_key_rejected`, `prop_spend_ending_after_expiry_rejected`; devnet "expired key" |
+| A4 | An inclusive upper bound lands exactly on the expiry | `agent_rule` | Unit `inclusive_validity_ending_at_expiry_rejected` |
+
+### Budget per period (agent rule, rule 2)
+
+| ID | Attack | Refused by | Tests that send it |
+|---|---|---|---|
+| A5 | One spend pays out more than the budget per period, fee included | `agent_rule` | Unit `over_budget_in_one_spend_rejected`; devnet "over the changed budget" (the first spend after the owner lowers the budget) |
+| A6 | Spends in one period add up to more than the budget | `agent_rule` | Unit `over_budget_across_spends_rejected`, `prop_period_total_never_exceeds_budget`; devnet "over budget" |
+| A7 | A spend is dated in an earlier period than the stored one, to reopen that period's budget | `agent_rule` | Unit `backdated_period_rejected` |
+| A8 | The validity range crosses a period boundary | `agent_rule` | Unit `validity_across_period_boundary_rejected`; devnet "backdated period" (its range starts in the previous period and ends in the current one) |
+| A9 | The new budget state understates the running total | `agent_rule` | Unit `understated_next_state_rejected` |
+| A10 | A non-budget token leaves an ADA vault | `agent_rule` | Unit `other_token_in_ada_vault_cannot_leave`; devnet "non-budget asset taken" |
+| A11 | A non-budget token leaves a token vault | `agent_rule` | Unit `other_token_in_token_vault_cannot_leave` |
+| A12 | A token vault's ADA leaves it (the fee output's minimum ADA taken from the vault, not the float) | `agent_rule` | Unit `token_budget_vault_ada_cannot_leave` |
+
+### Owner co-sign (agent rule, rule 3)
+
+| ID | Attack | Refused by | Tests that send it |
+|---|---|---|---|
+| A13 | A spend above `cosign_above` without the owner's signature | `agent_rule` | Unit `large_spend_without_cosign_rejected`, `prop_spend_above_cosign_needs_owner`; devnet "missing co-sign" |
+
+### Protocol fee (agent rule, rule 4)
+
+| ID | Attack | Refused by | Tests that send it |
+|---|---|---|---|
+| A14 | The fee output pays less than the floor | `agent_rule` | Unit `fee_underpaid_rejected`, `prop_fee_one_lovelace_short_rejected` |
+| A15 | The fee output pays less than the rate part | `agent_rule` | Unit `fee_rate_above_floor_applies`, `prop_fee_one_lovelace_short_rejected`; devnet "fee underpaid" |
+| A16 | The fee goes to an address other than the treasury | `agent_rule` | Unit `fee_to_wrong_address_rejected`; devnet "fee to the wrong address" |
+| A17 | The only fee output is tagged with another vault's hash | `agent_rule` | Unit `fee_tagged_to_another_vault_rejected` |
+| A18 | Two vaults spend in one transaction and count one fee output | `agent_rule` | Devnet "one fee output for two vaults" |
+| A19 | A token vault pays no fee in its token | `agent_rule` | Unit `token_fee_without_rate_in_token_rejected` |
+| A20 | A token vault pays less than its token's floor | `agent_rule` | Unit `token_floor_underpaid_rejected` |
+| A21 | The spend leaves out the protocol Settings reference input, so no fee config is read | `agent_rule` | Unit `missing_fee_settings_rejected` |
+
+### Protocol fee config (the protocol against the vault)
+
+| ID | Attack | Refused by | Tests that send it |
+|---|---|---|---|
+| A22 | The fee config sets a rate above the 1% ceiling | `agent_rule` | Unit `fee_rate_above_ceiling_refused`; devnet "fee values above the ceiling" (rate 2%) |
+| A23 | The fee config sets an ADA floor above the 1 ADA ceiling | `agent_rule` | Unit `fee_floor_above_ceiling_refused` |
+| A24 | The fee config sets a token floor above the vault's `max_token_floor` | `agent_rule` | Unit `token_floor_above_vault_cap_refused` |
+| A25 | The protocol applies a fee change before its Settings delay | ContractsLibrary Settings | Devnet "fee change applied before its delay" |
+
+### Registration (agent rule `publish`)
+
+| ID | Attack | Refused by | Tests that send it |
+|---|---|---|---|
+| A26 | The rule is registered with a state other than `{ 0, 0 }` | `agent_rule` | Unit `register_with_spent_state_rejected` |
+| A27 | The rule is registered with a zero period length | `agent_rule` | Unit `register_with_zero_interval_rejected` |
+| A28 | The rule is unregistered outside the wallet's `UpdatePermissions` | `agent_rule` | Unit `unregister_out_of_band_rejected` |
+
+### ContractsLibrary scripts on a vault spend
+
+| ID | Attack | Refused by | Tests that send it |
+|---|---|---|---|
+| A29 | The vault pays an address that is not on its allow-list | `full_recipient_allow_list` | Devnet "payee off the allow-list" |
+| A30 | An agent spends while the fleet is frozen | `smart_wallet` (M-of-N floor from fleet Settings) | Devnet "frozen fleet" |
+
+### Vesting drip (drip forwarder)
+
+| ID | Attack | Refused by | Tests that send it |
+|---|---|---|---|
+| A31 | A crank sends the vault less than the lock releases and keeps the rest | `drip_forwarder` | Unit `diverting_part_of_a_release_is_refused`; devnet "a crank that diverts 1 ADA" |
+| A32 | A crank relocks the release under terms the cranker controls | `drip_forwarder` | Unit `relocking_the_release_under_the_crankers_terms_is_refused`; devnet "a crank that relocks the release under the cranker's terms" |
+| A33 | The cranker's own lock, claimed alongside, keeps back what another lock released | `drip_forwarder` | Unit `a_release_absorbed_by_another_locks_terms_is_refused`; devnet "a claim where the cranker's own lock keeps back another lock's release" |
+| A34 | A claim leaves the vault out of the transaction | `drip_forwarder` | Unit `a_claim_that_leaves_the_vault_unspent_is_refused`; devnet "a claim that leaves the vault out" |
+| A35 | A claim pays the vault's address in an output without the vault's NFT | `drip_forwarder` | Unit `paying_the_vault_address_without_its_nft_is_refused` |
+| A36 | A claim sends the vault's NFT output to another address | `drip_forwarder` | Unit `the_nft_output_away_from_the_vault_address_is_refused` |
+| A37 | A lock releases a token, which the claim does not send to the vault | `drip_forwarder` | Unit `a_lock_releasing_a_token_is_refused` |
+| A38 | Someone unregisters the forwarder to turn the drip off | `drip_forwarder` | Unit `unregistering_is_refused` |
+
+### Gaps
+
+Attacks this spec's rules refuse that no test sends yet. They have no number
+until a test sends them.
+
+- **An unbounded validity range.** Rule 1 asks for finite bounds; no test
+  sends a spend with an infinite lower or upper bound.
+- **A malformed fee config.** Rule 4 fails a config that does not decode, and
+  a negative rate or floor; only a missing config (A21) and values above the
+  ceilings (A22 to A24) are tested.
+- **A network fee above the fee cap.** No test sends a vault spend whose
+  transaction fee is above the `fee_cap` amount.
+- **The agent acts as the owner.** No test sends an `UpdatePermissions` or
+  `Close` signed by the agent's key, or a fleet Settings change (such as an
+  unfreeze) signed by it.
+- **The protocol moves vault funds.** No test sends a vault spend or `Close`
+  signed by the protocol's key.
+
+The threat model's **Not protected** list (the float, a stolen owner key, a
+broken fee config, post-quantum attackers, unaudited code) names risks the
+scripts do not refuse, so they are not in this catalogue.
