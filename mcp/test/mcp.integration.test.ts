@@ -187,8 +187,9 @@ describe.runIf(indexerUrl !== "" && hasBundledBlueprint())("agent vault MCP serv
     // transaction is evaluated, and nothing moves or is queued for the owner.
     const overRefill = await call("vault_refill", { amount: (45n * ADA).toString() });
     expect(overRefill.isError).toBe(true);
-    // The builder's own words: the evaluator ran the scripts and one failed.
-    expect(overRefill.body.error).toMatch(/^script evaluation failed/);
+    // The builder's own words, after the failing part's kind: the evaluator
+    // ran the scripts and one failed.
+    expect(overRefill.body.error).toMatch(/^withdrawal: script evaluation failed: /);
     expect(overRefill.body.refusal).toMatchObject({ rule: "budget-per-period", by: "chain", tryInstead: expect.any(String) });
     expect(overRefill.body.refusal).toHaveProperty("why", expect.stringContaining((50n * ADA - 5n * ADA - protocolFee).toString()));
     expect(queued).toHaveLength(1);
