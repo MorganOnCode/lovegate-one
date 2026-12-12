@@ -461,6 +461,9 @@ A new protocol version is a new rule script that owners opt into.
 
 A hackathon entry, on preprod only. Not audited. The ContractsLibrary is a
 preview release whose script hashes may change between 0.x versions.
+The mainnet stablecoins a vault would budget in are listed, with their
+sources, in [`config/mainnet-stablecoins.json`](config/mainnet-stablecoins.json);
+nothing loads that file, and none of them has been deployed or tested.
 
 Known limits of the demo tooling, none of which the chain relies on:
 

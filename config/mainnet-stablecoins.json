@@ -1,0 +1,77 @@
+{
+  "network": "mainnet",
+  "status": "not-deployed",
+  "tested": false,
+  "notice": "NOT DEPLOYED AND NOT TESTED. No LG1 vault exists on mainnet and none of these assets has been used as a vault budget on any network. Nothing in this repository loads this file. Recheck every ID on chain before relying on it.",
+  "checked": "2026-12-12",
+  "assets": [
+    {
+      "ticker": "USDM",
+      "issuer": "Moneta (launched by Mehen)",
+      "kind": "fiat-backed",
+      "policyId": "c48cbb3d5e57ed56e276bc45f99ab39abe94e6cd7ac39fb402da47ad",
+      "assetName": "0014df105553444d",
+      "assetNameNote": "CIP-68 fungible token label 333 (0014df10) followed by \"USDM\"",
+      "decimals": 6,
+      "sources": [
+        "https://github.com/cardano-foundation/cardano-token-registry/blob/master/mappings/c48cbb3d5e57ed56e276bc45f99ab39abe94e6cd7ac39fb402da47ad0014df105553444d.json",
+        "https://github.com/minswap/verified-tokens/blob/main/tokens.json",
+        "https://cdn.sundaeswap.finance/mehen.pdf"
+      ]
+    },
+    {
+      "ticker": "USDCx",
+      "issuer": "Circle (xReserve, USDC-backed)",
+      "kind": "fiat-backed",
+      "policyId": "1f3aec8bfe7ea4fe14c5f121e2a92e301afe414147860d557cac7e34",
+      "assetName": "5553444378",
+      "assetNameNote": "\"USDCx\"",
+      "decimals": 6,
+      "sources": [
+        "https://developers.circle.com/xreserve/references/supported-blockchains-and-domains",
+        "https://github.com/cardano-foundation/cardano-token-registry/blob/master/mappings/1f3aec8bfe7ea4fe14c5f121e2a92e301afe414147860d557cac7e345553444378.json"
+      ]
+    },
+    {
+      "ticker": "USDA",
+      "issuer": "Anzens",
+      "kind": "fiat-backed",
+      "policyId": "fe7c786ab321f41c654ef6c1af7b3250a613c24e4213e0425a7ae456",
+      "assetName": "55534441",
+      "assetNameNote": "\"USDA\"",
+      "decimals": 6,
+      "sources": [
+        "https://github.com/cardano-foundation/cardano-token-registry/blob/master/mappings/fe7c786ab321f41c654ef6c1af7b3250a613c24e4213e0425a7ae45655534441.json",
+        "https://pharos.watch/stablecoin/usda-anzens/",
+        "https://cardanoscan.io/token/fe7c786ab321f41c654ef6c1af7b3250a613c24e4213e0425a7ae45655534441"
+      ]
+    },
+    {
+      "ticker": "DJED",
+      "issuer": "Djed (COTI)",
+      "kind": "crypto-backed algorithmic",
+      "policyId": "8db269c3ec630e06ae29f74bc39edd1f87c819f1056206e879a1cd61",
+      "assetName": "446a65644d6963726f555344",
+      "assetNameNote": "\"DjedMicroUSD\"",
+      "decimals": 6,
+      "sources": [
+        "https://github.com/cardano-foundation/cardano-token-registry/blob/master/mappings/8db269c3ec630e06ae29f74bc39edd1f87c819f1056206e879a1cd61446a65644d6963726f555344.json",
+        "https://github.com/minswap/verified-tokens/blob/main/tokens.json"
+      ]
+    },
+    {
+      "ticker": "iUSD",
+      "issuer": "Indigo Protocol",
+      "kind": "crypto-backed synthetic",
+      "policyId": "f66d78b4a3cb3d37afa0ec36461e51ecbde00f26c8f0a68f94b69880",
+      "assetName": "69555344",
+      "assetNameNote": "\"iUSD\"",
+      "decimals": 6,
+      "sources": [
+        "https://github.com/cardano-foundation/cardano-token-registry/blob/master/mappings/f66d78b4a3cb3d37afa0ec36461e51ecbde00f26c8f0a68f94b6988069555344.json",
+        "https://github.com/minswap/verified-tokens/blob/main/tokens.json",
+        "https://iq.wiki/wiki/iusd"
+      ]
+    }
+  ]
+}
