@@ -188,13 +188,15 @@ export class Guardian {
    * unseen spends are logged as history.
    */
   pass(reading: FleetReading): Verdict | undefined {
-    const units = new Map(reading.vaults.map((v) => [v.terms.name, v.terms.unit]));
-    const whole = new Map(reading.vaults.map((v) => [v.terms.name, v.complete]));
+    // Decisions use only usable vaults; an unusable entry's place label is for coverage alone.
+    const usable = reading.vaults.filter((v) => !v.unusable);
+    const units = new Map(usable.map((v) => [v.terms.name, v.terms.unit]));
+    const whole = new Map(usable.map((v) => [v.terms.name, v.complete]));
     const seen = (s: Spend): Seen => ({ amount: s.outflow !== undefined, whole: whole.get(s.vault) === true });
     const incomplete = reading.vaults.filter((v) => !v.complete).map((v) => ({ vault: v.terms.name, gaps: v.gaps }));
     const read = reading.vaults.filter((v) => !v.error);
     this.noteCoverage(read.map((v) => v.terms.name), read.filter((v) => v.reused).map((v) => v.terms.name), incomplete);
-    const unseen = reading.vaults
+    const unseen = usable
       .flatMap((v) =>
         v.spends.filter((s) => {
           const key = spendKey(s);
@@ -223,7 +225,7 @@ export class Guardian {
 
     const hits: RuleHit[] = [];
     for (const s of fresh) {
-      const v = reading.vaults.find((x) => x.terms.name === s.vault)!;
+      const v = usable.find((x) => x.terms.name === s.vault)!;
       // The vault's spends before this one, in the chain order the reader gave.
       const prior = v.spends.slice(0, v.spends.indexOf(s));
       const mine = spendRules(v.terms, prior, s, v.complete);
@@ -277,7 +279,7 @@ export class Guardian {
     if (batch.length === 0) return undefined;
     const spends = batch.map(([k]) => byKey.get(k)!);
     const hits = [...new Map(batch.flatMap(([, w]) => w.hits).map((h) => [`${h.rule}:${h.vault}:${h.txHash ?? h.time}`, h])).values()];
-    const input = judgeInput(reading.vaults, spends, hits, reading.at);
+    const input = judgeInput(reading.vaults.filter((v) => !v.unusable), spends, hits, reading.at);
     const reservation = this.opts.meter!.reserve(worstCaseUsd(input));
     this.noteMeter(reservation.ok ? "ok" : reservation.kind, reservation.ok ? "" : reservation.note);
     if (!reservation.ok) return undefined;

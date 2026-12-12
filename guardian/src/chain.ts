@@ -82,10 +82,11 @@ export function parseFleetRecord(text: string): { record: DeploymentRecord; brok
       return { name, label, error: describeFailure("reading the vault's entry in the record", e) };
     }
   });
-  // Decisions are keyed by vault name, so a name two entries share, or one a
-  // broken entry's label takes, could judge one vault by another's terms.
+  // Decisions are keyed by vault name, so a name two entries share could
+  // judge one vault by another's terms. Place labels never reach decisions
+  // (unusable readings), so they need not be unique.
   const uses = new Map<string, number>();
-  for (const r of read) for (const n of new Set([r.name, r.error ? r.label : undefined])) if (n !== undefined) uses.set(n, (uses.get(n) ?? 0) + 1);
+  for (const r of read) if (r.name !== undefined) uses.set(r.name, (uses.get(r.name) ?? 0) + 1);
   const broken: BrokenEntry[] = [];
   for (const r of read) {
     if (r.v && uses.get(r.v.name) === 1) record.vaults.push(r.v);
@@ -192,10 +193,10 @@ export async function readFleet(
       const error = describeFailure(operation, e);
       const last = key === undefined ? undefined : cache.get(key)?.history;
       // Terms that cannot be read leave the vault with no budget to judge by.
-      vaults.push({ terms: terms ?? unreadableTerms(name), spends: last && terms ? spendsOf(name, last) : [], complete: false, gaps: [error], error });
+      vaults.push({ terms: terms ?? unreadableTerms(name), spends: last && terms ? spendsOf(name, last) : [], complete: false, gaps: [error], error, ...(terms ? {} : { unusable: true }) });
     }
   }
-  for (const b of broken) vaults.push({ terms: unreadableTerms(b.name), spends: [], complete: false, gaps: [b.error], error: b.error });
+  for (const b of broken) vaults.push({ terms: unreadableTerms(b.name), spends: [], complete: false, gaps: [b.error], error: b.error, unusable: true });
   return { at: Date.now(), vaults };
 }
 
@@ -224,7 +225,8 @@ export function toRecording(r: FleetReading, network: string, source: string): R
     network,
     recordedAt: new Date(r.at).toISOString(),
     source,
-    vaults: r.vaults.map(({ terms: { job: _job, ...terms }, ...v }) => ({
+    // Unusable entries hold nothing to replay; a recording is the usable vaults' chain data.
+    vaults: r.vaults.filter((v) => !v.unusable).map(({ terms: { job: _job, ...terms }, unusable: _unusable, ...v }) => ({
       // The owner's job descriptions stay in their own file: a recording is chain data, never owner words.
       terms: { ...terms, maxSpend: terms.maxSpend.toString() },
       complete: v.complete,

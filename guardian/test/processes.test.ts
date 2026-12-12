@@ -1,5 +1,5 @@
 import { execFile, spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -33,13 +33,19 @@ describe("separate processes", () => {
     expect(answers.filter((a) => !a.ok).map((a) => a.kind)).toEqual(["gap", "gap", "gap"]);
   }, 20_000);
 
-  /** A separate node process that claims the log, says "held", and holds it until killed or told "release". */
-  const holderOf = (path: string) => {
+  /**
+   * A separate node process that claims the log, says "held", and holds it
+   * until killed; told "write" it appends a line, told "release" it releases.
+   */
+  const holderOf = (path: string, cwd?: string) => {
     const child = spawn(process.execPath, ["--input-type=module", "-e", `import { VerdictLog } from ${JSON.stringify(dist + "log.js")};
       const log = new VerdictLog(${JSON.stringify(path)});
       try { await log.claim(); process.stdout.write("held\\n"); } catch (e) { process.stdout.write("refused\\n"); process.exit(0); }
-      process.stdin.on("data", () => { log.release(); process.stdout.write("released\\n"); });
-      setInterval(() => {}, 60_000);`]);
+      process.stdin.on("data", (d) => {
+        if (String(d).includes("write")) { log.append({ type: "baseline", at: "2026-12-13T00:00:00.000Z", summary: "written by the holder", spends: [] }); process.stdout.write("wrote\\n"); }
+        else { log.release(); process.stdout.write("released\\n"); }
+      });
+      setInterval(() => {}, 60_000);`], { cwd });
     // Killed whatever the test's outcome, so a failing check leaves no process behind.
     onTestFinished(() => void child.kill("SIGKILL"));
     const said = (word: string) =>
@@ -68,6 +74,29 @@ describe("separate processes", () => {
     const next = new VerdictLog(path);
     await expect(next.claim()).resolves.toBeUndefined();
     next.release();
+  }, 30_000);
+
+  // The lock lives on the guardian's own descriptor: the helper that took it has exited by
+  // the time "held" is read, and a path replaced afterwards does not move the lock or the writes.
+  it("keep the log locked after the helper exits, and keep writing to the locked file when its path is replaced", async () => {
+    const dir = tmp();
+    const path = join(dir, "fleet.jsonl");
+    const holder = holderOf(path);
+    await holder.said("held");
+    renameSync(path, join(dir, "moved.jsonl"));
+    writeFileSync(path, "");
+    holder.child.stdin.write("write\n");
+    await holder.said("wrote");
+    expect(readFileSync(join(dir, "moved.jsonl"), "utf-8")).toContain("written by the holder");
+    expect(readFileSync(path, "utf-8")).toBe("");
+    await expect(new VerdictLog(join(dir, "moved.jsonl")).claim()).rejects.toThrow(/another running guardian/);
+  }, 30_000);
+
+  it("lock a log whose name starts with a dash like any other", async () => {
+    const dir = tmp();
+    const holder = holderOf("-e.jsonl", dir);
+    await holder.said("held");
+    await expect(new VerdictLog(join(dir, "-e.jsonl")).claim()).rejects.toThrow(/another running guardian/);
   }, 30_000);
 
   it("give the log to exactly one of four guardians starting at once, and hand it to a waiting one on release", async () => {

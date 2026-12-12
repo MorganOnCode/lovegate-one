@@ -29,7 +29,7 @@ than `../deployments/<network>.json`, and `--log` another log file.
 | `ANTHROPIC_API_KEY` | Turns the Claude judge on (`claude-opus-5-5`, low effort). Every guardian process of the account shares one meter, `~/.config/lg1-guardian/judge-meter.jsonl` (`GUARDIAN_METER` moves it): at most one call per 30 s, 200 calls and $4 a day, each counted at its worst-case cost before it is sent. `replay --judge-from <ISO time>` sends only later spends to the judge |
 | `GUARDIAN_JOBS` | A JSON file mapping vault names to the owner's one-line job description of each agent, which the judge reads; entries whose value is not text are ignored |
 
-One guardian writes a log at a time: it holds an exclusive lock on the log file through a small `perl` process, which ships with Linux and macOS.
+One guardian writes a log at a time: it holds an exclusive lock on its open log file, taken by a small `perl` process, which ships with Linux and macOS.
 
 `test/fixtures/preprod-live.json` is the live demo's three preprod vaults as
 the history reader read them on 12 Dec 2026. The tests replay it as the

@@ -39,8 +39,10 @@ is a malformed entry in the record: the record's own fields are read as one
 whole and each vault entry on its own, so a null entry or a budget that is
 not a whole number of zero or more (blank and negative included) is that
 vault's failure, while an explicit zero budget is kept. Entries that share a
-name, or whose name matches another entry's place label (`entry 3`), are all
-listed as failures, never judged by each other's terms. A history read that stopped partway counts
+name are all failures, never judged by each other's terms. A failed entry is
+shown in coverage under its place label (`entry 3 (name)`) and never used in a
+decision or a recording, so a real vault with the same name keeps its own
+terms. A history read that stopped partway counts
 as a failed read, not a quiet gap, and a provider that cannot be reached at
 all is a failed reading in the log, retried on the next poll. No words of a
 provider's error are kept, because a provider address can hold its key: a
@@ -151,13 +153,15 @@ through a fixed JSON schema: `risk` from 0 to 100, a plain `reason` and
 One JSON object per line, only ever appended to, one log per network and fleet
 (`guardian/verdicts/<network>-<fleet>.jsonl`). A log of another network or
 fleet is refused, and only one running guardian writes a log at a time: the
-writer holds an exclusive `flock` on the log file itself for its whole life.
-The kernel keeps the lock on the file, so every path to one log meets it; it
-is taken atomically and dropped the moment its holder ends, however it ends,
-on Linux and macOS alike, leaving nothing to clean up. A small `perl` process
-(standard on both) holds it while the guardian's pipe to it stays open; a
-starting guardian waits up to two seconds for a lock that a just-ended one is
-releasing, and a guardian whose lock holder ends stops writing.
+writer holds an exclusive `flock` on the open log file for its whole life.
+The lock belongs to the open file, so every path to one log meets it and a
+path replaced later moves neither the lock nor the writes: the writer reads
+and appends only through its locked descriptor. Node has no `flock`, so the
+guardian hands its open file to a small `perl` process (standard on Linux and
+macOS), which takes the lock on it and exits; the lock stays with the
+guardian's descriptor and the kernel drops it when the guardian ends, however
+it ends, leaving nothing to clean up. No path reaches perl. A starting
+guardian waits up to two seconds for a lock another is releasing.
 
 - `start`: a watch began, its network, fleet, the kind of chain source, its
   vaults, whether the judge is on and any judge start time.

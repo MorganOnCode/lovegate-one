@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
 
-import { parseFleetRecord, readFleet, type HistoryCache, type VaultOpener } from "../src/chain.js";
+import { fromRecording, parseFleetRecord, readFleet, toRecording, type HistoryCache, type VaultOpener } from "../src/chain.js";
 import { Guardian } from "../src/guardian.js";
 import { freshLog } from "./recorded.js";
 
@@ -36,9 +36,30 @@ describe("a fleet read from its record over several polls", () => {
         { ...v2, name: "entry 6" },
       ],
     }));
-    expect(record.vaults.map((v) => [v.name, v.maxSpend])).toEqual([["agent-zero", 0n]]);
-    expect(broken.map((b) => b.name)).toEqual(["entry 1 (agent-blank)", "entry 2 (agent-negative)", "entry 4 (agent-twin)", "entry 5 (agent-twin)", "entry 6", "entry 7 (entry 6)"]);
-    expect(broken.filter((b) => b.error.endsWith("another entry has the same name")).map((b) => b.name)).toEqual(["entry 4 (agent-twin)", "entry 5 (agent-twin)", "entry 7 (entry 6)"]);
+    // A vault really named "entry 6" is kept: place labels never reach decisions.
+    expect(record.vaults.map((v) => [v.name, v.maxSpend])).toEqual([["agent-zero", 0n], ["entry 6", BigInt(v2.maxSpend)]]);
+    expect(broken.map((b) => b.name)).toEqual(["entry 1 (agent-blank)", "entry 2 (agent-negative)", "entry 4 (agent-twin)", "entry 5 (agent-twin)", "entry 6"]);
+    expect(broken.filter((b) => b.error.endsWith("another entry has the same name")).map((b) => b.name)).toEqual(["entry 4 (agent-twin)", "entry 5 (agent-twin)"]);
+  });
+
+  // Intent: review of the guardian: a healthy vault whose name equals a
+  // rejected entry's place label keeps its own terms in decisions, in a
+  // recording and in its replay.
+  it("keeps a healthy vault's own terms beside a rejected entry carrying its name as label", async () => {
+    const [v1, v2] = published.vaults;
+    const { record, broken } = parseFleetRecord(JSON.stringify({ ...published, vaults: [{ ...v2, name: "twin" }, { ...v2, name: "twin" }, { ...v1, name: "entry 1 (twin)" }] }));
+    expect([record.vaults.map((v) => v.name), broken.map((b) => b.name)]).toEqual([["entry 1 (twin)"], ["entry 1 (twin)", "entry 2 (twin)"]]);
+    const t = Date.parse("2026-12-13T09:00:00Z");
+    const opener: VaultOpener = () => ({
+      key: "healthy",
+      tip: async () => "a#0",
+      history: async () => ({ spends: [{ txHash: "e".repeat(64), time: t - 60_000, outflow: 2_000_000n, payout: 1_900_000n, recipients: [v1.float], signedBy: ["agent"] }], complete: true, gaps: [] }) as never,
+    });
+    const reading = { ...(await readFleet({ provider: {} as never, network: "preprod" }, record, {}, new Map(), opener, broken)), at: t };
+    const verdict = new Guardian({ log: freshLog(), network: "preprod", fleet: "f", now: () => t }).pass(reading);
+    expect(verdict?.spends.map((s) => [s.vault, s.historyWhole, s.unit])).toEqual([["entry 1 (twin)", true, "lovelace"]]);
+    const back = fromRecording(JSON.parse(JSON.stringify(toRecording(reading, "preprod", "a deployment record"))));
+    expect(back.vaults.map((v) => [v.terms.name, v.terms.maxSpend, v.complete])).toEqual([["entry 1 (twin)", BigInt(v1.maxSpend), true]]);
   });
 
   it("isolates malformed entries, reuses unchanged histories and judges a changed vault", async () => {
