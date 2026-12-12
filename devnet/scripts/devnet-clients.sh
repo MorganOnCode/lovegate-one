@@ -102,6 +102,9 @@ const owned = () => {
   if (r.status === 0) return true;
   if (r.status === 3) {
     waitingFor = r.stdout.trim();
+    // A port no longer served voids the stall evidence: that is a different
+    // failure, which keeps its own message.
+    indexerHeight = undefined;
     return false;
   }
   process.exit(1); // devnet-owner.mjs printed why
@@ -121,14 +124,22 @@ let lastFaucet = 'no response';
 let nodeFirst;
 let nodeLast;
 // The indexer's block height from the latest read, undefined unless that read
-// answered with one (a stalled Yaci Store answers -1).
+// answered with one (a stalled Yaci Store answers -1), and when it last
+// changed.
 let indexerHeight;
+let indexerSince;
+// A healthy indexer's height moves on nearly every read while the node forges
+// (about a block a second); one unchanged this long has stopped. Shorter than
+// the 27 s a wedged Yaci Store sat at block 1 before the wait ended in the
+// failure this classifies.
+const STALL_MS = 15000;
 // At the deadline, whichever check it cut short: a node that forged while the
-// indexer, still answering, reported a height behind it is a stall (exit 75);
-// anything else, an indexer that does not answer included, fails with the
-// given reason.
+// indexer, still answering, stayed short of the node's first tip and did not
+// move for STALL_MS is a stall (exit 75); anything else, a slow but moving
+// indexer or one that does not answer included, fails with the given reason.
 function timedOut(reason) {
-  if (!chainReady && nodeLast > nodeFirst && indexerHeight < nodeLast) {
+  if (!chainReady && nodeLast > nodeFirst && indexerHeight < nodeFirst &&
+      Date.now() - indexerSince >= STALL_MS) {
     console.error('timed out waiting for the devnet indexer: the node forged blocks ' + nodeFirst +
       ' to ' + nodeLast + ', but the indexer did not catch up (its last block height: ' + indexerHeight + ')');
     process.exit(75);
@@ -153,7 +164,9 @@ const probe = async () => {
         nodeFirst ??= nodeHeight;
         nodeLast = nodeHeight;
       }
-      indexerHeight = Number.isInteger(block?.height) ? block.height : undefined;
+      const height = Number.isInteger(block?.height) ? block.height : undefined;
+      if (height !== indexerHeight) indexerSince = Date.now();
+      indexerHeight = height;
       if (nodeHeight !== undefined && Number.isInteger(block?.height) && block.height >= 0) {
         firstHeight ??= nodeHeight;
         // HTTP 200 (including a genesis/bootstrapped tip) is not readiness:
