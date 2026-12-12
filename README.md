@@ -76,7 +76,7 @@ key expiry, the allow-list and the fee cap. These four things set it apart.
 | | What it means for the owner |
 |---|---|
 | **One switch freezes a whole fleet** | One fleet Settings change stops every agent's vault spends from the next spend on, without touching each vault; the owner can still close any vault |
-| **Loss limited to float plus budget** | A hijacked agent takes at most its small float plus one period's budget, until its key expires or the owner freezes the fleet |
+| **Loss limited to float plus budget** | A hijacked agent takes at most its small float plus the budget each period, until its key expires or the owner freezes the fleet |
 | **A cold treasury drips into the vault** | The treasury signs one linear vesting lock that pays into an agent's vault on a schedule; anyone can crank each release, so no treasury key signs a top-up |
 | **A disbursement trail for DAO treasuries** | A CSV of each confirmed agent spend from a vault, with who signed where the provider serves it and a note when the history is incomplete |
 | Also | MCP tools that give a model its vault as four tools; a self-refilling float that pays sellers over HTTP 402; a co-sign queue for refills above a set amount |
