@@ -1,4 +1,4 @@
-import { appendFileSync, mkdtempSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -95,6 +95,37 @@ describe("the Claude judge", () => {
     const sentTimes = v.spends.filter((s) => j!.spends.some((q) => q.txHash === s.txHash && q.vault === s.vault)).map((s) => Date.parse(s.time));
     expect(sentTimes.length).toBeGreaterThan(0);
     expect(sentTimes.every((x) => x >= from)).toBe(true);
+  });
+
+  // Intent: review of the guardian: a judge start time the log was started
+  // with holds for spends first seen after a restart without it.
+  it("keeps the judge's start time for spends first seen after a restart", () => {
+    const full = fromRecording(replayedDrain(drainStart()));
+    const drain = full.vaults.flatMap((v) => v.spends).filter((s) => s.txHash.startsWith("drain-")).map((s) => s.time).sort((x, y) => x - y);
+    const from = drain[Math.floor(drain.length / 2)];
+    const t = drain.at(-1)! + 60_000;
+    const log = freshLog();
+    const idle = fixed({ risk: 1, reason: "r", freeze: false });
+    new Guardian({ log, network: "preprod", fleet: "f", judge: idle, meter: freshMeter(), judgeFrom: from, now: () => drainStart() }).start(["agent-1", "agent-3"]);
+    const g2 = new Guardian({ log, network: "preprod", fleet: "f", judge: idle, meter: freshMeter(), now: () => t });
+    const v = g2.pass(readingAt(full, t))!;
+    const times = new Map(v.spends.map((s) => [`${s.vault}:${s.txHash}`, Date.parse(s.time)]));
+    expect(v.spends.some((s) => Date.parse(s.time) < from)).toBe(true);
+    expect(v.queued.length).toBeGreaterThan(0);
+    expect(v.queued.every((q) => times.get(`${q.vault}:${q.txHash}`)! >= from)).toBe(true);
+  });
+
+  // Intent: review of the guardian: a history with gaps reaches the judge as
+  // unknown habit figures and an undetermined payee, not as partial figures.
+  it("gives the judge unknown habit figures for a history with gaps", async () => {
+    const { judgeInput } = await import("../src/judge.js");
+    const r = fromRecording(recorded());
+    const stranger = r.vaults.find((v) => v.terms.name === "agent-1")!.terms.float;
+    const vaults = r.vaults.map((v) => (v.terms.name === "agent-3" ? { ...v, complete: false, gaps: ["earlier history is missing"] } : v));
+    const v3 = vaults.find((v) => v.terms.name === "agent-3")!;
+    const s = { ...v3.spends.at(-1)!, txHash: "x", time: r.at, recipients: [stranger] };
+    const a = judgeInput(vaults, [s], [], r.at).agents[0];
+    expect([a.historyWhole, a.earlierSpends, a.medianEarlierSpend, a.busiestEarlierHourSpends, a.newSpends[0].payee]).toEqual([false, null, null, null, "undetermined"]);
   });
 
   // Intent: review of the guardian: when the meter stops the judge for a
@@ -244,15 +275,22 @@ describe("the judge meter", () => {
     expect(r.ok ? "ok" : r.kind).toBe("gap");
   });
 
-  it("refuses a cost or a ledger row that is not a positive amount", () => {
-    const m = new JudgeMeter(meterFile(), () => Date.parse("2026-12-13T10:00:00Z"));
-    for (const usd of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) expect(() => m.reserve(usd)).toThrow(/cannot cost/);
-    for (const row of [{ at: 1, usd: -3, id: "x" }, { at: Number.NaN, usd: 0.1, id: "x" }, { at: 1, usd: 0.1 }]) {
-      const file = meterFile();
-      writeFileSync(file, `${JSON.stringify(row)}\n`);
-      const r = new JudgeMeter(file, () => Date.parse("2026-12-13T10:00:00Z")).reserve(0.1);
-      expect(r.ok ? "ok" : r.kind).toBe("ledger");
+  it("refuses, without writing, a cost or a clock reading that is no amount or time, and any untrusted ledger row", () => {
+    const kind = (r: ReturnType<JudgeMeter["reserve"]>) => (r.ok ? "ok" : r.kind);
+    const file = meterFile();
+    const m = new JudgeMeter(file, () => Date.parse("2026-12-13T10:00:00Z"));
+    for (const usd of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) expect(kind(m.reserve(usd))).toBe("invalid");
+    for (const at of [0, -5, 9e15, Number.NaN]) expect(kind(new JudgeMeter(file, () => at).reserve(0.1))).toBe("invalid");
+    expect(existsSync(file)).toBe(false);
+    for (const row of ["null", "7", JSON.stringify({ at: 1, usd: -3, id: "x" }), JSON.stringify({ at: 9e15, usd: 0.1, id: "x" }), JSON.stringify({ at: 1, usd: 0.1 })]) {
+      const f = meterFile();
+      writeFileSync(f, `${row}\n`);
+      expect(kind(new JudgeMeter(f, () => Date.parse("2026-12-13T10:00:00Z")).reserve(0.1))).toBe("ledger");
     }
+    // A ledger that cannot be read at all: here a folder in its place.
+    const folder = meterFile();
+    mkdirSync(folder);
+    expect(kind(new JudgeMeter(folder, () => Date.parse("2026-12-13T10:00:00Z")).reserve(0.1))).toBe("ledger");
   });
 
   it("allows no call while a line of its ledger cannot be read", () => {

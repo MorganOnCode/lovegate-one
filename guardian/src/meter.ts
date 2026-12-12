@@ -3,6 +3,8 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
+import { describeFailure } from "./redact.js";
+
 // The judge's spending meter: a ledger of every paid call attempt, shared by
 // every guardian process of this computer's account (watch and replay, any
 // fleet, any checkout), kept outside every working copy. An attempt is
@@ -25,10 +27,15 @@ export function meterPath(): string {
   return process.env.GUARDIAN_METER?.trim() || join(homedir(), ".config", "lg1-guardian", "judge-meter.jsonl");
 }
 
-export type Refusal = "gap" | "cap" | "budget" | "ledger";
+/** gap: the 30 s pace; cap and budget: the day's limits; ledger: the ledger cannot be read or trusted; invalid: a cost or clock reading that is no amount or time. */
+export type Refusal = "gap" | "cap" | "budget" | "ledger" | "invalid";
 export type Reservation = { ok: true } | { ok: false; kind: Refusal; note: string };
 
 type Row = { at: number; usd: number; id: string };
+/** The latest time a Date can hold, in ms; past it a day cannot be named. */
+const MAX_TIME = 8.64e15;
+const isTime = (at: unknown): at is number => typeof at === "number" && Number.isFinite(at) && at > 0 && at <= MAX_TIME;
+const isCost = (usd: unknown): usd is number => typeof usd === "number" && Number.isFinite(usd) && usd > 0;
 const day = (at: number) => new Date(at).toISOString().slice(0, 10);
 
 /** What the rows granted so far add up to: the last grant, and each UTC day's calls and dollars. */
@@ -67,16 +74,21 @@ export class JudgeMeter {
 
   /** Reserves one attempt at `usd`; ok only when the ledger's order grants it. */
   reserve(usd: number): Reservation {
-    if (!Number.isFinite(usd) || usd <= 0) throw new Error(`a judge call cannot cost ${usd}`);
+    // Checked before anything is written: a bad row would stop every later call.
+    if (!isCost(usd)) return { ok: false, kind: "invalid", note: `a judge call cannot cost ${usd}` };
     const at = this.clock();
-    if (!Number.isFinite(at)) throw new Error("the meter's clock gave no time");
+    if (!isTime(at)) return { ok: false, kind: "invalid", note: `the meter's clock gave ${at}, which is no time` };
     const before = this.granted();
     if (!(before instanceof Tally)) return before;
     // Ask first without writing, so a refused poll leaves no row behind.
     const ask = before.check(at, usd);
     if (!ask.ok) return ask;
     const id = randomBytes(12).toString("hex");
-    this.write(`${JSON.stringify({ at, usd, id })}\n`);
+    try {
+      this.write(`${JSON.stringify({ at, usd, id })}\n`);
+    } catch (e) {
+      return { ok: false, kind: "ledger", note: describeFailure(`writing the judge meter at ${this.path}`, e) };
+    }
     const after = this.granted();
     if (!(after instanceof Tally)) return after;
     if (after.ids.has(id)) return { ok: true };
@@ -88,17 +100,23 @@ export class JudgeMeter {
   private granted(): Tally | Reservation {
     const granted = new Tally();
     if (!existsSync(this.path)) return granted;
-    for (const line of readFileSync(this.path, "utf-8").split("\n")) {
+    let text: string;
+    try {
+      text = readFileSync(this.path, "utf-8");
+    } catch (e) {
+      return { ok: false, kind: "ledger", note: describeFailure(`reading the judge meter at ${this.path}`, e) };
+    }
+    for (const line of text.split("\n")) {
       if (line === "") continue;
-      let r: Row;
+      let r: Partial<Row> | null;
       try {
-        r = JSON.parse(line) as Row;
+        r = JSON.parse(line) as Partial<Row> | null;
       } catch {
         return this.damaged();
       }
       // A row that could lower the day's total or move its clock is not trusted.
-      if (!Number.isFinite(r.at) || r.at <= 0 || !Number.isFinite(r.usd) || r.usd <= 0 || typeof r.id !== "string") return this.damaged();
-      if (granted.check(r.at, r.usd).ok) granted.grant(r);
+      if (typeof r !== "object" || r === null || !isTime(r.at) || !isCost(r.usd) || typeof r.id !== "string") return this.damaged();
+      if (granted.check(r.at, r.usd).ok) granted.grant(r as Row);
     }
     return granted;
   }

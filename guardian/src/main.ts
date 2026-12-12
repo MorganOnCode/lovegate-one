@@ -3,14 +3,14 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { parseDeployment, type DeploymentRecord } from "agentic-defi-off-chain";
-import { createProvider, deploymentName, describeConnection, loadEnv, providerEnvFile, resolveNetwork } from "agentic-defi-off-chain/node";
+import { createProvider, deploymentName, loadEnv, providerEnvFile, resolveNetwork } from "agentic-defi-off-chain/node";
 
 import { fleetId, readFleet, toRecording, type HistoryCache, type Recording } from "./chain.js";
 import { Guardian, type Judgement, type Verdict } from "./guardian.js";
 import { ClaudeJudge, type Judge } from "./judge.js";
 import { VerdictLog } from "./log.js";
 import { JudgeMeter, meterPath } from "./meter.js";
-import { redact } from "./redact.js";
+import { describeFailure, Plain } from "./redact.js";
 import { POLL_MS, replay } from "./replay.js";
 
 // lg1-guardian watch   [--once] [--deployment <file>] [--log <file>]
@@ -42,7 +42,7 @@ function judgeFromArg(): number | undefined {
   if (!has("judge-from")) return undefined;
   const text = flag("judge-from");
   const at = text === undefined || text.startsWith("--") ? NaN : Date.parse(text);
-  if (!Number.isFinite(at)) throw new Error(`--judge-from needs a time such as 2026-12-13T00:00:00Z, not ${text === undefined ? "nothing" : JSON.stringify(text)}`);
+  if (!Number.isFinite(at)) throw new Stop(`--judge-from needs a time such as 2026-12-13T00:00:00Z, not ${text === undefined ? "nothing" : JSON.stringify(text)}`);
   return at;
 }
 
@@ -56,21 +56,41 @@ function print(v: Verdict | Judgement): void {
   console.log(`${v.at}  ${mark}  ${v.summary}`);
 }
 
+/**
+ * Where the chain is read from, by kind only. The off-chain package's own
+ * description names the endpoint, and a Demeter endpoint holds its key.
+ */
+function sourceOf(env: ReturnType<typeof loadEnv>): string {
+  const kinds: Record<string, string> = {
+    yaci: "a local devnet",
+    blockfrost: "Demeter (Blockfrost-compatible)",
+    "blockfrost-key": "Blockfrost",
+    "blockfrost-url": "a Blockfrost-compatible API",
+    koios: "Koios",
+  };
+  return `${deploymentName(env)} via ${kinds[env.provider.kind] ?? "a chain provider"}`;
+}
+
 /** The chain connection, refusing mainnet before any provider is made. */
 function connect() {
   const env = loadEnv([resolve("../.env"), resolve("../.env.local"), providerEnvFile()]);
-  if (env.network === "mainnet") throw new Error("LG1 Guardian runs on test networks only; CARDANO_NETWORK is mainnet");
+  if (env.network === "mainnet") throw new Stop("LG1 Guardian runs on test networks only; CARDANO_NETWORK is mainnet");
   const provider = createProvider(env.provider);
   return { env, provider, label: deploymentName(env) };
 }
 
-/** A problem no retry fixes: the watch stops. */
-class Stop extends Error {}
+/** A problem no retry fixes, in the guardian's own words: the watch stops and says so. */
+class Stop extends Plain {}
 
 /** The record at `file`, refused when it is for another network or, given one, another fleet. */
 function loadRecord(file: string, network: string, fleet?: string): DeploymentRecord {
   if (!existsSync(file)) throw new Stop(`No deployment record at ${file}: nothing to watch yet`);
-  const d = parseDeployment(readFileSync(file, "utf-8"));
+  let d: DeploymentRecord;
+  try {
+    d = parseDeployment(readFileSync(file, "utf-8"));
+  } catch {
+    throw new Stop(`${file} could not be read as a deployment record`);
+  }
   if (d.network !== network) throw new Stop(`${file} is a ${d.network} record, but the connection is ${network}`);
   if (fleet !== undefined && fleetId(d) !== fleet) throw new Stop(`${file} now names fleet ${fleetId(d)}, not ${fleet}; start a guardian for it`);
   return d;
@@ -78,30 +98,34 @@ function loadRecord(file: string, network: string, fleet?: string): DeploymentRe
 
 async function watch(): Promise<void> {
   const { env, provider, label } = connect();
-  const network = await resolveNetwork(env, provider);
+  // The fleet and its log come from the record alone, so a provider that
+  // cannot be reached is a failed reading logged like any other, not a
+  // stop before the log exists.
+  let network: Awaited<ReturnType<typeof resolveNetwork>> | undefined;
   const file = flag("deployment") ?? resolve(`../deployments/${deploymentName(env)}.json`);
   const first = loadRecord(file, label);
   const fleet = fleetId(first);
   const log = new VerdictLog(flag("log") ?? resolve(`verdicts/${label}-${fleet}.jsonl`));
   await log.claim();
   const judge = judgeFromEnv();
-  const guardian = new Guardian({ log, network: label, fleet, source: describeConnection(env), judge: judge?.judge, meter: judge?.meter });
+  const guardian = new Guardian({ log, network: label, fleet, source: sourceOf(env), judge: judge?.judge, meter: judge?.meter });
   const jobs = jobsFromEnv();
   const cache: HistoryCache = new Map();
   guardian.start(first.vaults.map((v) => v.name));
-  console.log(`Watching fleet ${fleet} on ${describeConnection(env)}; judge ${guardian.judgeOn ? "on" : "off (no ANTHROPIC_API_KEY)"}; log ${log.path}`);
+  console.log(`Watching fleet ${fleet} on ${sourceOf(env)}; judge ${guardian.judgeOn ? "on" : "off (no ANTHROPIC_API_KEY)"}; log ${log.path}`);
   let judging: Promise<unknown> = Promise.resolve();
   for (;;) {
     try {
       // The record is read again each poll, so added vaults, new limits and
       // limits changes count from the next poll on.
       const d = loadRecord(file, label, fleet);
+      network ??= await resolveNetwork(env, provider);
       const reading = await readFleet({ provider, network }, d, jobs, cache);
       const failed = reading.vaults.filter((v) => v.error);
       const v = guardian.pass(reading);
       if (v) print(v);
       // The judge runs beside the polls; the next poll does not wait for it.
-      judging = guardian.judgeWaiting(reading).then((j) => j && print(j), (e) => console.error(`judge: ${e instanceof Error ? e.message : String(e)}`));
+      judging = guardian.judgeWaiting(reading).then((j) => j && print(j), (e) => console.error(describeFailure("the judge", e)));
       for (const v of failed) console.error(`${new Date().toISOString()}  ${v.terms.name} could not be read: ${v.error}`);
       if (has("once") && failed.length > 0) {
         await judging;
@@ -109,10 +133,10 @@ async function watch(): Promise<void> {
       }
     } catch (e) {
       if (e instanceof Stop) throw e;
-      const message = redact(e instanceof Error ? e.message : String(e));
+      const message = describeFailure("reading the fleet", e);
       guardian.readFailed(message);
       console.error(`${new Date().toISOString()}  reading failed: ${message}`);
-      if (has("once")) throw e;
+      if (has("once")) throw new Stop(message);
     }
     if (has("once")) {
       await judging;
@@ -126,7 +150,7 @@ async function main(): Promise<void> {
   if (command === "watch") return watch();
   if (command === "replay") {
     const file = rest[0];
-    if (!file || file.startsWith("--")) throw new Error("usage: lg1-guardian replay <recording.json> [--log <file>]");
+    if (!file || file.startsWith("--")) throw new Stop("usage: lg1-guardian replay <recording.json> [--log <file>]");
     const rec = JSON.parse(readFileSync(file, "utf-8")) as Recording;
     const log = new VerdictLog(flag("log") ?? resolve(`verdicts/replay-${Date.now()}.jsonl`));
     const { verdicts, judgements } = await replay(rec, log, judgeFromEnv(), judgeFromArg());
@@ -137,22 +161,23 @@ async function main(): Promise<void> {
   }
   if (command === "record") {
     const out = flag("out");
-    if (!out) throw new Error("usage: lg1-guardian record --out <recording.json> [--deployment <file>]");
+    if (!out) throw new Stop("usage: lg1-guardian record --out <recording.json> [--deployment <file>]");
     const { env, provider, label } = connect();
     const network = await resolveNetwork(env, provider);
     const d = loadRecord(flag("deployment") ?? resolve(`../deployments/${label}.json`), label);
-    console.log(`Reading ${describeConnection(env)}`);
+    console.log(`Reading ${sourceOf(env)}`);
     const reading = await readFleet({ provider, network }, d, jobsFromEnv());
     writeFileSync(out, `${JSON.stringify(toRecording(reading, label, "a deployment record"), null, 2)}\n`);
     console.log(`Recorded ${reading.vaults.map((v) => `${v.terms.name}: ${v.spends.length} spends${v.complete ? "" : " (incomplete)"}`).join(", ")} to ${out}`);
     return;
   }
-  throw new Error("usage: lg1-guardian watch|replay|record (see guardian/README.md)");
+  throw new Stop("usage: lg1-guardian watch|replay|record (see guardian/README.md)");
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   main().catch((e) => {
-    console.error(e instanceof Error ? e.message : String(e));
+    // Only the guardian's own words reach the screen; anything else could echo a provider key.
+    console.error(e instanceof Plain ? e.message : describeFailure("lg1-guardian", e));
     process.exit(1);
   });
 }

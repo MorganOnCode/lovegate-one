@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { fromRecording } from "../src/chain.js";
 import type { Spend, VaultReading } from "../src/model.js";
-import { fleetWave, spendRules } from "../src/rules.js";
+import { busiestHour, fleetWave, spendRules } from "../src/rules.js";
 import { recorded } from "./recorded.js";
 
 // Intent: the six rules of the approved guardian plan, each at the figure the
@@ -106,14 +106,20 @@ describe("the six rules", () => {
     expect(burn.text).toContain("which allows nothing");
   });
 
-  // Intent: review of the guardian: with earlier history missing, a payee not
-  // seen may have been paid in the part not read, so it is no first payment.
-  it("new payee: decides no first payment on a history with gaps", () => {
+  // Intent: review of the guardian: with earlier history missing, the median,
+  // the busiest hour and the payees paid before are not known, so size jump,
+  // cadence and new payee wait; burn speed stands on what was read.
+  it("on a history with gaps, fires only the rules that stand on what was read", () => {
     const v = agent3();
     const stranger = fromRecording(recorded()).vaults.find((x) => x.terms.name === "agent-1")!.terms.float;
-    const s = next(v, 3600_000, { recipients: [stranger], payout: 7_500_001n });
-    expect(spendRules(v.terms, v.spends, s, false).map((h) => h.rule)).not.toContain("new-payee");
-    expect(spendRules(v.terms, v.spends, s, true).map((h) => h.rule)).toContain("new-payee");
+    // 60 ADA at once to a stranger, after three times the busiest earlier hour's spends inside one hour:
+    // every rule but near-change fires on a whole history.
+    const n = 3 * busiestHour(v.spends);
+    const burst = Array.from({ length: n }, (_, i) => next(v, 3600_000 + (i + 1) * 30_000, { txHash: `b${i}` }));
+    const s = next(v, 3600_000 + (n + 1) * 30_000, { recipients: [stranger], outflow: 60n * ADA, payout: 59n * ADA });
+    const prior = [...v.spends, ...burst];
+    expect(spendRules(v.terms, prior, s, true).map((h) => h.rule).sort()).toEqual(["burn-speed", "cadence", "new-payee", "size-jump"]);
+    expect(spendRules(v.terms, prior, s, false).map((h) => h.rule)).toEqual(["burn-speed"]);
   });
 
   it("fleet wave: a second agent flagged within 10 minutes", () => {

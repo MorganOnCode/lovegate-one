@@ -128,6 +128,32 @@ describe("what the log keeps apart and keeps whole", () => {
     expect(whole?.rules.find((h) => h.rule === "new-payee")?.txHash).toBe("to-a-stranger");
   });
 
+  // Intent: review of the guardian: a vault that cannot be read leaves its
+  // siblings judged, and unchanged vaults are named as reused, not inferred.
+  it("judges a healthy sibling beside a failed vault and names reused histories", () => {
+    const r = fromRecording(recorded());
+    const t = lastRecordedSpend() + 60_000;
+    const base = r.vaults.find((v) => v.terms.name === "agent-3")!.spends.at(-1)!;
+    const fresh = { ...base, txHash: "sibling-spend", time: t };
+    const reading: FleetReading = {
+      at: t + 20_000,
+      vaults: r.vaults.map((v) =>
+        v.terms.name === "agent-1"
+          ? { ...v, complete: false, gaps: ["reading the vault's current output failed (ECONNREFUSED)"], error: "reading the vault's current output failed (ECONNREFUSED)" }
+          : v.terms.name === "agent-3"
+            ? { ...v, spends: [...v.spends, fresh] }
+            : { ...v, reused: true },
+      ),
+    };
+    const log = freshLog();
+    const g = new Guardian({ log, network: "preprod", fleet: "f", now: () => t + 20_000 });
+    const verdict = g.pass(reading);
+    expect(verdict?.spends.map((s) => s.txHash)).toContain("sibling-spend");
+    expect(verdict?.spends.filter((s) => s.vault === "agent-1")).toEqual([]);
+    const coverage = log.read().filter((l) => l.type === "coverage").at(-1);
+    expect(coverage?.type === "coverage" && [coverage.read, coverage.reused]).toEqual([["agent-2", "agent-3"], ["agent-2"]]);
+  });
+
   it("judges a spend again once its unread amount can be read, and logs the gap", () => {
     const r = fromRecording(recorded());
     const last = r.vaults.find((v) => v.terms.name === "agent-3")!.spends.at(-1)!;

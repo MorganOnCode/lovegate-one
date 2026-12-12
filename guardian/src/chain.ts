@@ -1,6 +1,6 @@
 import { contextOf, unitOf, Vault, vaultHistory, type ChainInput, type DeploymentRecord, type VaultHistory } from "agentic-defi-off-chain";
 
-import { describeFailure, redact } from "./redact.js";
+import { describeFailure, Plain, safeGap, STOPPED } from "./redact.js";
 import type { FleetReading, Spend, VaultReading, VaultTerms } from "./model.js";
 
 // Reads a fleet from the chain through the off-chain history reader, and
@@ -40,7 +40,7 @@ export function spendsOf(name: string, h: VaultHistory): Spend[] {
  * the fleet Settings seed. Two fleets on one network never share a log.
  */
 export function fleetId(d: DeploymentRecord): string {
-  if (!d.fleet) throw new Error("The deployment record has no fleet Settings yet: nothing to watch");
+  if (!d.fleet) throw new Plain("The deployment record has no fleet Settings yet: nothing to watch");
   return `${d.fleet.seedUtxo.txHash.slice(0, 16)}-${d.fleet.seedUtxo.outputIndex}`;
 }
 
@@ -69,15 +69,13 @@ export const chainVault: VaultOpener = (input, d, v) => {
   };
 };
 
-/** The history reader's mark for a read that stopped partway: a failure, not a gap in the chain. */
-const STOPPED = "the history could not be read to the end";
 
 /**
  * Every vault in the record, read from the chain now. A vault whose current
  * output is the one its cached, complete history ended at is not read again:
  * an idle poll costs one lookup per vault, not its whole history. Errors and
- * gaps are redacted before they leave here, because provider messages can
- * carry the provider key.
+ * gaps leave here only in the safe forms of redact.ts, because provider
+ * messages can carry the provider key.
  */
 export async function readFleet(
   input: ChainInput,
@@ -87,39 +85,40 @@ export async function readFleet(
   open: VaultOpener = chainVault,
 ): Promise<FleetReading> {
   const vaults: VaultReading[] = [];
-  for (const v of d.vaults) {
-    let key = `${v.name}:${v.seedUtxo.txHash}#${v.seedUtxo.outputIndex}`;
-    let operation = "opening the vault";
+  for (const [i, v] of d.vaults.entries()) {
+    const name = typeof v?.name === "string" && v.name !== "" ? v.name : `vault ${i + 1}`;
+    let key: string | undefined;
+    let operation = "reading the vault's entry in the record";
+    let terms: VaultTerms | undefined;
     // One vault that cannot be set up or read is a gap in what the guardian
-    // sees, not a reason to stop watching the others.
+    // sees, not a reason to stop watching the others. Everything taken from
+    // the record entry is read in here too: the record parser does not check
+    // every field.
     try {
-      const terms = termsOf(d, v.name, jobs);
-      try {
-        const source = open(input, d, v);
-        key = source.key;
-        operation = "reading the vault's current output";
-        const tip = await source.tip();
-        const cached = cache.get(key);
-        let h: VaultHistory;
-        if (cached && cached.tip === tip && cached.history.complete) {
-          h = cached.history;
-        } else {
-          operation = "reading the vault's history";
-          h = await source.history();
-          cache.set(key, { tip, history: h });
-        }
-        const gaps = h.gaps.map(redact);
-        const stopped = gaps.find((g) => g.startsWith(STOPPED));
-        vaults.push({ terms, spends: spendsOf(v.name, h), complete: h.complete, gaps, ...(stopped ? { error: `reading the vault's history failed: ${stopped}` } : {}) });
-      } catch (e) {
-        const error = describeFailure(operation, e);
-        const last = cache.get(key)?.history;
-        vaults.push({ terms, spends: last ? spendsOf(v.name, last) : [], complete: false, gaps: [error], error });
+      terms = termsOf(d, name, jobs);
+      key = `${name}:${v.seedUtxo.txHash}#${v.seedUtxo.outputIndex}`;
+      operation = "opening the vault";
+      const source = open(input, d, v);
+      key = source.key;
+      operation = "reading the vault's current output";
+      const tip = await source.tip();
+      const cached = cache.get(key);
+      let h: VaultHistory;
+      if (cached && cached.tip === tip && cached.history.complete) {
+        h = cached.history;
+      } else {
+        operation = "reading the vault's history";
+        h = await source.history();
+        cache.set(key, { tip, history: h });
       }
+      const gaps = h.gaps.map(safeGap);
+      const stopped = gaps.includes(STOPPED);
+      vaults.push({ terms, spends: spendsOf(name, h), complete: h.complete, gaps, reused: h === cached?.history, ...(stopped ? { error: `reading the vault's history failed: ${STOPPED}` } : {}) });
     } catch (e) {
-      // The record's terms themselves are unreadable: the vault is listed with no budget to judge by.
-      const error = describeFailure("reading the vault's terms from the record", e);
-      vaults.push({ terms: unreadableTerms(v.name), spends: [], complete: false, gaps: [error], error });
+      const error = describeFailure(operation, e);
+      const last = key === undefined ? undefined : cache.get(key)?.history;
+      // Terms that cannot be read leave the vault with no budget to judge by.
+      vaults.push({ terms: terms ?? unreadableTerms(name), spends: last && terms ? spendsOf(name, last) : [], complete: false, gaps: [error], error });
     }
   }
   return { at: Date.now(), vaults };

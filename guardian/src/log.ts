@@ -1,8 +1,8 @@
 import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname } from "node:path";
 
 import type { LogLine } from "./guardian.js";
-import { PortLock } from "./lock.js";
+import { FileLock } from "./lock.js";
 
 // The verdict log: one JSON object per line, only ever appended to. It is the
 // guardian's memory across restarts (which spends it already decided, which
@@ -12,9 +12,9 @@ import { PortLock } from "./lock.js";
 const bigints = (_k: string, v: unknown) => (typeof v === "bigint" ? v.toString() : v);
 
 export class VerdictLog {
-  private readonly writer: PortLock;
+  private readonly writer: FileLock;
   constructor(readonly path: string) {
-    this.writer = new PortLock(`verdict log ${resolve(path)}`);
+    this.writer = new FileLock(path);
   }
 
   /**
@@ -22,6 +22,7 @@ export class VerdictLog {
    * guardian holds it. Two writers would each decide the same spends.
    */
   async claim(): Promise<void> {
+    mkdirSync(dirname(this.path), { recursive: true });
     await this.writer.take();
   }
 

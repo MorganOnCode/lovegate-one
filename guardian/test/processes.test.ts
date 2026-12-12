@@ -1,10 +1,10 @@
 import { execFile, spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 
 import { VerdictLog } from "../src/log.js";
 
@@ -33,12 +33,21 @@ describe("separate processes", () => {
     expect(answers.filter((a) => !a.ok).map((a) => a.kind)).toEqual(["gap", "gap", "gap"]);
   }, 20_000);
 
-  it("refuse a second writer of one log while the first runs, and allow one after it is killed", async () => {
-    const path = join(tmp(), "fleet.jsonl");
+  it("refuse a second writer of one log, by any path to it, while the first runs, and allow one after it is killed", async () => {
+    const dir = tmp();
+    const path = join(dir, "fleet.jsonl");
     const holder = spawn(process.execPath, ["--input-type=module", "-e", `import { VerdictLog } from ${JSON.stringify(dist + "log.js")};
       await new VerdictLog(${JSON.stringify(path)}).claim(); process.stdout.write("held"); setInterval(() => {}, 60_000);`]);
-    await new Promise<void>((done) => holder.stdout.once("data", () => done()));
+    // Killed whatever the test's outcome, so a failing check leaves no process behind.
+    onTestFinished(() => void holder.kill("SIGKILL"));
+    await new Promise<void>((done, fail) => {
+      holder.stdout.once("data", () => done());
+      holder.once("exit", (code) => fail(new Error(`the holder exited with ${code} before holding the log`)));
+    });
     await expect(new VerdictLog(path).claim()).rejects.toThrow(/another running guardian/);
+    // Another spelling of the same file meets the same lock.
+    symlinkSync(path, join(dir, "alias.jsonl"));
+    await expect(new VerdictLog(join(dir, "sub", "..", "alias.jsonl")).claim()).rejects.toThrow(/another running guardian/);
     // Killed outright, with no chance to clean up: the system frees the lock.
     holder.kill("SIGKILL");
     await new Promise((done) => holder.once("exit", done));
@@ -65,6 +74,24 @@ describe("the CLI's network boundary", { timeout: 30_000 }, () => {
     const r = await run(process.execPath, [dist + "main.js", "watch", "--once", "--deployment", record], { cwd: tmp(), env: { ...keyless, CARDANO_NETWORK: "preview" } }).catch((e) => e);
     expect(r.code).toBe(1);
     expect(r.stderr).toContain("is a preprod record, but the connection is preview");
+  });
+
+  // Intent: review of the guardian: a provider that cannot be reached is a
+  // failed reading in the log, and its address never reaches the screen or log.
+  it("logs an unreachable provider as a failed reading and exits 1", async () => {
+    const dir = tmp();
+    const record = join(dir, "devnet.json");
+    const d = JSON.parse(readFileSync(new URL("../../deployments/preprod.json", import.meta.url), "utf-8"));
+    writeFileSync(record, JSON.stringify({ ...d, network: "devnet" }));
+    const log = join(dir, "v.jsonl");
+    // Port 9 on the loopback interface: nothing listens, so the connection is refused.
+    const r = await run(process.execPath, [dist + "main.js", "watch", "--once", "--deployment", record, "--log", log], { cwd: dir, env: { ...keyless, INDEXER_URL: "http://127.0.0.1:9" } }).catch((e) => e);
+    expect(r.code).toBe(1);
+    const lines = readFileSync(log, "utf-8").trim().split("\n").map((l) => JSON.parse(l));
+    expect(lines.map((l) => l.type)).toEqual(["start", "coverage"]);
+    expect(lines[1].error).toMatch(/^reading the fleet failed \(/);
+    expect(lines[0].source).toBe("devnet via a local devnet");
+    expect(`${r.stdout}${r.stderr}${readFileSync(log, "utf-8")}`).not.toContain("127.0.0.1");
   });
 
   it("refuses replay with a judge start time that is not a time", async () => {

@@ -1,58 +1,76 @@
-import { createHash } from "node:crypto";
+import { closeSync, openSync, fstatSync, unlinkSync } from "node:fs";
 import { createConnection, createServer, type Server } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-// A lock the operating system holds for its owner: a listening socket on the
-// loopback interface, on a port drawn from the lock's name. Only one process
-// can listen on it, and the kernel frees it the moment that process ends, so
-// a crash never leaves a stale lock and no one can take a live one. A port an
-// unrelated program happens to use is told apart by a greeting, and the lock
-// then refuses rather than guess.
+import { Plain } from "./redact.js";
 
-const greeting = (name: string) => `lg1-guardian-lock ${name}\n`;
+// One writer per verdict log, tied to the log file itself, not to how its
+// path is spelled: the lock's name is the file's device and inode, so every
+// alias of one log meets the same lock and two logs never share one.
+//
+// On Linux the lock is a listening socket in the abstract namespace. Only one
+// process can listen on a name, the kernel frees it the moment that process
+// ends however it ends, and it lives in no file system and no port range, so
+// nothing else competes for it. Elsewhere it is a socket file in the system's
+// temporary folder: a live holder answers on it; a socket file nobody answers
+// on was left by a guardian that ended without releasing it, and the lock
+// refuses and names the file rather than remove it, because two guardians
+// removing it at once could each take the lock.
 
-/** A port in the dynamic range, the same for the same name on every run. */
-function portFor(name: string): number {
-  return 49_152 + (createHash("sha256").update(name).digest().readUInt32BE(0) % 16_384);
-}
+const ABSTRACT = process.platform === "linux";
 
-export class PortLock {
+export class FileLock {
   private server?: Server;
-  constructor(readonly name: string) {}
+  private socketFile?: string;
+  constructor(readonly path: string) {}
 
-  get held(): boolean {
-    return this.server !== undefined;
-  }
-
-  /** Takes the lock; throws, saying who holds it, when it cannot. */
+  /** Takes the lock, creating the file if needed; throws, saying who holds it, when it cannot. */
   async take(): Promise<void> {
     if (this.server) return;
-    const server = createServer((socket) => socket.end(greeting(this.name)));
-    const port = portFor(this.name);
-    const taken = await new Promise<NodeJS.ErrnoException | undefined>((done) => {
+    const fd = openSync(this.path, "a");
+    const { dev, ino } = fstatSync(fd);
+    closeSync(fd);
+    const name = `lg1-guardian-log-${dev}-${ino}`;
+    const address = ABSTRACT ? `\0${name}` : join(tmpdir(), `${name}.sock`);
+    const server = createServer((socket) => socket.end());
+    const failed = await new Promise<NodeJS.ErrnoException | undefined>((done) => {
       server.once("error", (e) => done(e as NodeJS.ErrnoException));
-      server.listen({ port, host: "127.0.0.1", exclusive: true }, () => done(undefined));
+      server.listen(address, () => done(undefined));
     });
-    if (!taken) {
+    if (!failed) {
       // The lock must not keep a finished guardian running.
       server.unref();
       this.server = server;
+      if (!ABSTRACT) {
+        this.socketFile = address;
+        process.once("exit", () => this.release());
+      }
       return;
     }
-    if (taken.code !== "EADDRINUSE") throw taken;
-    const answer = await new Promise<string>((done) => {
-      let text = "";
-      const c = createConnection({ port, host: "127.0.0.1" });
-      c.setTimeout(2_000, () => c.destroy());
-      c.on("data", (d) => (text += d));
-      c.on("close", () => done(text));
-      c.on("error", () => done(text));
-    });
-    if (answer === greeting(this.name)) throw new Error(`${this.name} is held by another running guardian`);
-    throw new Error(`the lock port ${port} for ${this.name} is used by another program`);
+    if (failed.code !== "EADDRINUSE") throw failed;
+    if (ABSTRACT || (await answers(address))) throw new Plain(`${this.path} is being written by another running guardian`);
+    throw new Plain(`${this.path} was being written by a guardian that ended without releasing it; once no guardian runs, remove ${address}`);
   }
 
   release(): void {
     this.server?.close();
     this.server = undefined;
+    if (this.socketFile) {
+      try {
+        unlinkSync(this.socketFile);
+      } catch {
+        // Already gone: closing the server removes it on most systems.
+      }
+      this.socketFile = undefined;
+    }
   }
+}
+
+function answers(address: string): Promise<boolean> {
+  return new Promise((done) => {
+    const c = createConnection(address);
+    c.once("connect", () => (c.destroy(), done(true)));
+    c.once("error", () => done(false));
+  });
 }

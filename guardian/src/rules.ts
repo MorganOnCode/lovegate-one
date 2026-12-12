@@ -123,10 +123,8 @@ function sizeJump(t: VaultTerms, prior: Spend[], s: Spend): RuleHit | undefined 
   };
 }
 
-function newPayee(t: VaultTerms, prior: Spend[], s: Spend, historyWhole: boolean): RuleHit | undefined {
-  // With earlier history missing, a payee not seen may have been paid in the
-  // part not read: a first payment is only decided on a whole history.
-  if (!historyWhole || s.payout === undefined || s.recipients.length === 0 || ownerCosigned(s)) return undefined;
+function newPayee(t: VaultTerms, prior: Spend[], s: Spend): RuleHit | undefined {
+  if (s.payout === undefined || s.recipients.length === 0 || ownerCosigned(s)) return undefined;
   // Only the float counts as paid before its first payment: an allow-listed
   // seller's first payment is still a first payment.
   const known = new Set([t.float, ...prior.flatMap((x) => x.recipients)]);
@@ -193,10 +191,17 @@ function nearChange(t: VaultTerms, s: Spend): RuleHit | undefined {
 /**
  * The per-spend rules for one new spend. `prior` is the vault's spends before
  * it, in chain order; `historyWhole` says the reader verified that history
- * has no gaps, which new-payee needs.
+ * has no gaps.
+ *
+ * With gaps, missing earlier spends could lower the median, the busiest hour
+ * or the set of payees paid before, so size-jump, cadence and new-payee would
+ * fire on what was not read; they wait for a whole history. Burn speed and
+ * near-change stand on what was read: a missing spend only adds to a burn,
+ * and a change or expiry time comes from the record.
  */
 export function spendRules(t: VaultTerms, prior: Spend[], s: Spend, historyWhole = true): RuleHit[] {
-  return [burnSpeed(t, prior, s), sizeJump(t, prior, s), newPayee(t, prior, s, historyWhole), cadence(t, prior, s), nearChange(t, s)].filter(
+  const habit = historyWhole ? [sizeJump(t, prior, s), newPayee(t, prior, s), cadence(t, prior, s)] : [];
+  return [burnSpeed(t, prior, s), ...habit, nearChange(t, s)].filter(
     (h): h is RuleHit => h !== undefined,
   );
 }

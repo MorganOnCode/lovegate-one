@@ -2,7 +2,7 @@ import { JUDGE_FREEZE_RISK, JUDGE_MAX_SPENDS, judgeInput, worstCaseUsd, type Jud
 import type { VerdictLog } from "./log.js";
 import type { JudgeMeter, Refusal } from "./meter.js";
 import { spendKey, type FleetReading, type Spend } from "./model.js";
-import { redact } from "./redact.js";
+import { describeFailure, Plain } from "./redact.js";
 import { amount, fleetWave, RULES, spendRules, type Flag, type RuleHit } from "./rules.js";
 
 // One guardian pass takes a fresh reading of every vault, runs the rules on
@@ -67,11 +67,21 @@ export type Judgement = {
   judge: JudgeRecord;
 };
 
-export type StartLine = { type: "start"; at: string; network: string; fleet: string; source: string; vaults: string[]; judge: string };
+/** `judgeFrom`: spends before this time go to the rules alone; a later start on this log keeps it. */
+export type StartLine = { type: "start"; at: string; network: string; fleet: string; source: string; vaults: string[]; judge: string; judgeFrom?: string };
 /** Spends taken as history: seen, counted in baselines, never judged. */
 export type BaselineLine = { type: "baseline"; at: string; summary: string; spends: SpendLine[] };
 /** A change in how much of the fleet the guardian can see: which vaults it read, which have gaps. */
-export type CoverageLine = { type: "coverage"; at: string; summary: string; read: string[]; incomplete: { vault: string; gaps: string[] }[]; error?: string };
+export type CoverageLine = {
+  type: "coverage";
+  at: string;
+  summary: string;
+  read: string[];
+  /** Of the vaults read, those found unchanged, whose last whole history was reused instead of read again. */
+  reused?: string[];
+  incomplete: { vault: string; gaps: string[] }[];
+  error?: string;
+};
 /** The judge meter began refusing calls for a reason other than pacing, or allows them again. */
 export type MeterLine = { type: "meter"; at: string; state: Exclude<Refusal, "gap"> | "ok"; summary: string };
 export type LogLine = Verdict | Judgement | StartLine | BaselineLine | CoverageLine | MeterLine;
@@ -112,20 +122,24 @@ export class Guardian {
   private meterState: MeterLine["state"] = "ok";
   private judging = false;
   private readonly now: () => number;
+  /** The judge's start time: the one given, else the one this log was started with. */
+  private judgeFrom?: number;
 
   constructor(private readonly opts: GuardianOptions) {
     if (opts.judge && !opts.meter) throw new Error("A judge needs a meter");
     this.now = opts.now ?? Date.now;
+    this.judgeFrom = opts.judgeFrom;
     // The caller claims the log before this (VerdictLog.claim). Lines are
     // replayed in the order written: a judgement settles only the queue
     // revision it was sent, so a spend queued again later waits again.
     for (const line of opts.log.read()) {
       if (line.type === "start") {
         if (line.network !== opts.network || line.fleet !== opts.fleet) {
-          throw new Error(`${opts.log.path} is the log of fleet ${line.fleet} on ${line.network}, not ${opts.fleet} on ${opts.network}`);
+          throw new Plain(`${opts.log.path} is the log of fleet ${line.fleet} on ${line.network}, not ${opts.fleet} on ${opts.network}`);
         }
+        if (opts.judgeFrom === undefined && line.judgeFrom !== undefined) this.judgeFrom = Date.parse(line.judgeFrom);
       } else if (line.type === "coverage") {
-        this.coverage = coverageKey(line.read ?? [], line.incomplete, line.error);
+        this.coverage = coverageKey(line.read ?? [], line.reused ?? [], line.incomplete, line.error);
       } else if (line.type === "meter") {
         this.meterState = line.state;
       } else if (line.type === "judgement") {
@@ -159,12 +173,13 @@ export class Guardian {
       source: this.opts.source ?? "a recording",
       vaults,
       judge: this.opts.judge ? `on (${this.opts.judge.model})` : "off: no API key, the rules alone decide",
+      ...(this.judgeFrom !== undefined ? { judgeFrom: new Date(this.judgeFrom).toISOString() } : {}),
     });
   }
 
-  /** Records a reading that failed as a whole, once per distinct failure. */
+  /** Records a reading that failed as a whole, once per distinct failure; `error` must already be safe to log (redact.ts). */
   readFailed(error: string): void {
-    this.noteCoverage([], [], redact(error));
+    this.noteCoverage([], [], [], error);
   }
 
   /**
@@ -177,7 +192,8 @@ export class Guardian {
     const whole = new Map(reading.vaults.map((v) => [v.terms.name, v.complete]));
     const seen = (s: Spend): Seen => ({ amount: s.outflow !== undefined, whole: whole.get(s.vault) === true });
     const incomplete = reading.vaults.filter((v) => !v.complete).map((v) => ({ vault: v.terms.name, gaps: v.gaps }));
-    this.noteCoverage(reading.vaults.filter((v) => !v.error).map((v) => v.terms.name), incomplete);
+    const read = reading.vaults.filter((v) => !v.error);
+    this.noteCoverage(read.map((v) => v.terms.name), read.filter((v) => v.reused).map((v) => v.terms.name), incomplete);
     const unseen = reading.vaults
       .flatMap((v) =>
         v.spends.filter((s) => {
@@ -219,7 +235,7 @@ export class Guardian {
         this.flags.push(flag);
       }
     }
-    const eligible = this.opts.judge ? fresh.filter((s) => s.time >= (this.opts.judgeFrom ?? -Infinity)) : [];
+    const eligible = this.opts.judge ? fresh.filter((s) => s.time >= (this.judgeFrom ?? -Infinity)) : [];
     const queued = eligible.map((s) => ({ vault: s.vault, txHash: s.txHash, rev: ++this.rev }));
     const verdict: Verdict = {
       type: "verdict",
@@ -271,7 +287,7 @@ export class Guardian {
       const a = await judge.judge(input);
       record = { status: "ok", model: judge.model, risk: a.risk, reason: a.reason, freeze: a.freeze };
     } catch (e) {
-      record = { status: "error", model: judge.model, error: redact(e instanceof Error ? e.message : String(e)) };
+      record = { status: "error", model: judge.model, error: describeFailure("the judge call", e) };
     } finally {
       this.judging = false;
     }
@@ -337,19 +353,21 @@ export class Guardian {
     });
   }
 
-  private noteCoverage(read: string[], incomplete: { vault: string; gaps: string[] }[], error?: string): void {
-    const key = coverageKey(read, incomplete, error);
+  private noteCoverage(read: string[], reused: string[], incomplete: { vault: string; gaps: string[] }[], error?: string): void {
+    const key = coverageKey(read, reused, incomplete, error);
     if (key === this.coverage) return;
     this.coverage = key;
     this.opts.log.append({
       type: "coverage",
       at: this.iso(),
-      summary: error
+      summary: (error
         ? `The fleet could not be read: ${error}`
         : incomplete.length === 0
           ? `Read ${read.join(", ")}; every history reads as complete.`
-          : `Read ${read.length === 0 ? "no vault" : read.join(", ")}; not every spend can be seen: ${incomplete.map((v) => v.vault).join(", ")} ${incomplete.length === 1 ? "has" : "have"} gaps.`,
+          : `Read ${read.length === 0 ? "no vault" : read.join(", ")}; not every spend can be seen: ${incomplete.map((v) => v.vault).join(", ")} ${incomplete.length === 1 ? "has" : "have"} gaps.`
+      ) + (reused.length > 0 ? ` Unchanged since the last poll: ${reused.join(", ")}.` : ""),
       read,
+      reused,
       incomplete,
       ...(error ? { error } : {}),
     });
@@ -360,8 +378,8 @@ export class Guardian {
   }
 }
 
-function coverageKey(read: string[], incomplete: { vault: string; gaps: string[] }[], error?: string): string {
-  return JSON.stringify({ read, incomplete, error: error ?? null });
+function coverageKey(read: string[], reused: string[], incomplete: { vault: string; gaps: string[] }[], error?: string): string {
+  return JSON.stringify({ read, reused, incomplete, error: error ?? null });
 }
 
 /** The hits about this spend: its own, and the fleet wave it completed. */

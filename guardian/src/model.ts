@@ -45,6 +45,8 @@ export type VaultReading = {
   /** False when the history reader could not check the history as whole. */
   complete: boolean;
   gaps: string[];
+  /** True when this poll found the vault unchanged and reused its last whole history instead of reading it again. */
+  reused?: boolean;
   /** Set when this vault could not be read at all this time; its spends are the last ones read, if any. */
   error?: string;
 };

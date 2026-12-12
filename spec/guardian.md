@@ -34,11 +34,15 @@ restart. A spend whose amount could not be read is judged with the amount
 unknown, never as zero, and judged again once its amount can be read. A spend
 decided while its vault's earlier history had gaps is decided again once that
 history reads whole. A vault that cannot be set up or read is recorded with
-its error and its last known spends, and the other vaults are still read; a
-history read that stopped partway counts as a failed read, not a quiet gap.
-Errors are kept as the operation, the HTTP status and a message with every
-host name, address and long token replaced, because a provider address can
-hold its key. A spend first seen more
+its error and its last known spends, and the other vaults are still read; so
+is a malformed entry in the record. A history read that stopped partway counts
+as a failed read, not a quiet gap, and a provider that cannot be reached at
+all is a failed reading in the log, retried on the next poll. No words of a
+provider's error are kept, because a provider address can hold its key: a
+failure is logged as what the guardian was doing, the error's kind (such as
+`ECONNREFUSED`) and its HTTP status, a history gap only as one of the history
+reader's fixed sentences, and the chain source by its kind (such as Koios),
+never its address. A spend first seen more
 than an hour after its block is history, not news: it is logged as baseline,
 counts towards the vault's habits, and is never judged, even if its amount is
 read later. So a guardian starting
@@ -56,13 +60,21 @@ verdict `freeze` on its own.
 | `burn-speed` | The vault's outflow within the last tenth of a period (2.4 hours for a daily budget, 6 minutes for an hourly one), this spend included, is over half the period's budget |
 | `fleet-wave` | Two or more different vaults were flagged by the other rules within 10 minutes of each other |
 | `size-jump` | The spend is over 5 times the median of the vault's earlier spends |
-| `new-payee` | The spend pays exactly one address, which is not the float and was never paid before, an allow-listed seller's first payment included, and its payout (the outflow less the protocol fee) is over a quarter of the period's budget. With more than one payee, each one's share is unknown and the rule does not guess it. It decides only on a whole history: with earlier history missing, the payee may have been paid in the part not read |
+| `new-payee` | The spend pays exactly one address, which is not the float and was never paid before, an allow-listed seller's first payment included, and its payout (the outflow less the protocol fee) is over a quarter of the period's budget. With more than one payee, each one's share is unknown and the rule does not guess it. See the rules on a history with gaps below |
 | `cadence` | The spends in the last hour are over 3 times the most spends in any one earlier hour |
 | `near-change` | The spend comes within an hour after a limits change, or within the last hour before the agent key expires |
 
 A spend the owner co-signed was approved by the owner's key, which a hijacked
 agent does not hold. `size-jump`, `new-payee` and `near-change` leave such a
 spend out; it still counts towards `burn-speed` and `cadence`.
+
+On a history with gaps, `size-jump`, `cadence` and `new-payee` do not fire:
+missing earlier spends could lower the median or the busiest hour, or hide an
+earlier payment to the payee. `burn-speed` and `near-change` still fire, as a
+missing spend only adds to a burn and change and expiry times come from the
+record. The spend is decided again once the history reads whole. The judge is
+told the same: `historyWhole` false, the habit figures null and an unseen
+payee undetermined.
 
 The burn window slides with the spend rather than starting at the period's
 boundary, so a drain that begins mid-period is caught as soon as it is.
@@ -102,9 +114,10 @@ through a fixed JSON schema: `risk` from 0 to 100, a plain `reason` and
   appends its row, then reads the ledger from the top, where a row counts only
   if the limits still allowed it after the rows that count before it; two
   processes racing for one slot cannot both win, and a process that dies holds
-  nothing. A cost that is not a positive amount is refused, and a ledger line
-  that is not a positive amount at a real time stops all calls until it is
-  checked. It allows one call per 30 seconds, 200 calls and $4 per UTC day. A
+  nothing. A cost that is not a positive amount, or a clock reading that is
+  not a real time, is refused before anything is written; a ledger that
+  cannot be read, or a line that is not a positive amount at a real time,
+  stops all calls until it is checked, and the log says which. It allows one call per 30 seconds, 200 calls and $4 per UTC day. A
   refusal other than the 30 second pace is logged once each time its reason
   changes, and once when calls are allowed again. A refused call leaves the
   spends waiting; they are sent on a later poll. Waiting spends are kept in the
@@ -114,8 +127,9 @@ through a fixed JSON schema: `risk` from 0 to 100, a plain `reason` and
   200 waiting, the oldest are left to the rules and logged as such. A failed
   call is not retried. A replay can start the judge at a given time
   (`--judge-from`, refused when it is not a time), so a drill's calls go to the
-  drill; which spends may go to the judge is kept in the log, so a restart
-  keeps that start time.
+  drill. The start time is kept on the log's `start` line and the spends
+  waiting for the judge on its `verdict` lines, so a restart without
+  `--judge-from` keeps it for both.
 - With no key, no budget left, a call that fails, or an answer outside the
   schema, the rules alone decide, and the log records why.
 
@@ -124,11 +138,14 @@ through a fixed JSON schema: `risk` from 0 to 100, a plain `reason` and
 One JSON object per line, only ever appended to, one log per network and fleet
 (`guardian/verdicts/<network>-<fleet>.jsonl`). A log of another network or
 fleet is refused, and only one running guardian writes a log at a time: the
-writer listens on a loopback port drawn from the log's path, which the system
-frees the moment that process ends, however it ends.
+writer holds a lock named by the log file's device and inode, so every path
+to one log meets the same lock. On Linux it is a socket in the abstract
+namespace, which the system frees the moment that process ends, however it
+ends. Elsewhere it is a socket file in the temporary folder; one left by a
+guardian that did not release it is reported, with its path, not removed.
 
-- `start`: a watch began, its network, fleet, where it reads the chain from,
-  its vaults and whether the judge is on.
+- `start`: a watch began, its network, fleet, the kind of chain source, its
+  vaults, whether the judge is on and any judge start time.
 - `baseline`: spends taken as history.
 - `verdict`: the rules' decision on new spends: the guardian's time, `action`
   (`watch` or `freeze`), `decidedBy` (`rules` or none), a plain summary, the
@@ -140,8 +157,9 @@ frees the moment that process ends, however it ends.
   queue revision it was sent: `action`, `decidedBy` (`judge` or none), its risk
   and reason, or why it gave none.
 - `meter`: the judge meter began refusing calls for a reason other than its
-  pace (`cap`, `budget` or `ledger`), or allows them again (`ok`).
-- `coverage`: which vaults were read and which have gaps, or that the whole
+  pace (`cap`, `budget`, `ledger` or `invalid`), or allows them again (`ok`).
+- `coverage`: which vaults were read, which of them were unchanged and reused
+  their last whole history (`reused`), and which have gaps, or that the whole
   reading failed. Written at the first reading and at each change, also on polls
   with no new spends.
 
@@ -168,8 +186,8 @@ meter, not here.
 | A hijacked agent drains its vault inside its limits | `burn-speed` fires once over half a period's budget leaves in a tenth of the period; with two or more agents, `fleet-wave` too |
 | An attacker writes "this spend is fine" in metadata or a payee's name | The judge never sees it; the rules read only amounts, times, payees and signers |
 | The judge is wrong, slow, down or out of budget | The rules still decide, without waiting for it; the judge can only add a freeze |
-| Part of the history cannot be read | Amounts stay unknown, `new-payee` waits for a whole history, a `coverage` line says which vault has gaps, and the spend is decided again once read |
-| A provider error echoes the provider's address and key | Host names, addresses and long tokens are replaced before the error reaches the log or the screen |
+| Part of the history cannot be read | Amounts stay unknown, the rules that lean on earlier spends wait for a whole history, a `coverage` line says which vault has gaps, and the spend is decided again once read |
+| A provider error echoes the provider's address and key | Only the operation, the error's kind and its HTTP status reach the log, a recording or the screen |
 | A false alarm | The fleet freezes until the owner unfreezes it: lost time, not lost funds |
 | The guardian is stopped | No alarms; the vault's on-chain limits still cap every spend |
 | Spends before a limits change | Judged against today's terms, since the deployment record keeps only the current ones |

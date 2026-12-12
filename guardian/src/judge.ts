@@ -1,6 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 
 import type { Spend, VaultReading } from "./model.js";
+import { Plain } from "./redact.js";
 import { busiestHour, HOUR_MS, type RuleHit } from "./rules.js";
 
 // The Claude judge. It sees numbers about each agent's spending and the rules
@@ -80,9 +81,11 @@ export type AgentStats = {
   periodMinutes: number;
   hoursUntilKeyExpiry: number;
   hoursSinceLastLimitsChange: number | null;
-  earlierSpends: number;
+  /** false when the reader found gaps: the habit figures below are then null, not partial. */
+  historyWhole: boolean;
+  earlierSpends: number | null;
   medianEarlierSpend: number | null;
-  busiestEarlierHourSpends: number;
+  busiestEarlierHourSpends: number | null;
   /** null when an amount in that window could not be read. */
   spentInLastTenthOfPeriod: number | null;
   newSpends: NewSpendStats[];
@@ -110,6 +113,7 @@ export const SYSTEM_PROMPT = `You are the judge inside LG1 Guardian, which watch
 You receive only numbers about each agent's spending, the agent's budget terms, the fixed rules that already fired, and the owner's short job description of each agent.
 Decide whether the newest spends look like normal work for that job or like a hijacked or runaway agent draining its budget: a sudden fast pace, amounts far above its habit, money to payees it never paid, several agents going wrong at once.
 A freeze stops every agent in the fleet until the owner unfreezes it, so ask for one only when the figures make a drain likely. Rules that fired will freeze the fleet whatever you answer; you can add a freeze, never cancel one.
+A null figure is unknown, never zero; historyWhole false means part of that agent's earlier history could not be read, so its habit figures are null.
 Answer with risk from 0 to 100, a reason of one or two plain sentences that names the deciding figures and uses the agent labels you were given, and freeze true only at risk ${JUDGE_FREEZE_RISK} or more.`;
 
 const round = (n: number, places = 2) => Math.round(n * 10 ** places) / 10 ** places;
@@ -145,7 +149,8 @@ export function judgeInput(reading: VaultReading[], waiting: Spend[], hits: Rule
       if (s.recipients.every((r) => r === t.float)) return "float";
       if (s.recipients.every((r) => t.knownPayees.includes(r))) return "seller";
       if (s.recipients.every((r) => t.knownPayees.includes(r) || known.has(r))) return "earlier";
-      return "new";
+      // An unseen payee may have been paid in the part of the history not read.
+      return v.complete ? "new" : "undetermined";
     };
     agents.push({
       agent: labels.get(t.name)!,
@@ -155,9 +160,10 @@ export function judgeInput(reading: VaultReading[], waiting: Spend[], hits: Rule
       periodMinutes: round(t.interval / 60_000, 1),
       hoursUntilKeyExpiry: round((t.expiresAt - at) / HOUR_MS, 1),
       hoursSinceLastLimitsChange: lastChange === undefined ? null : round((at - lastChange) / HOUR_MS, 1),
-      earlierSpends: earlier.length,
-      medianEarlierSpend: median === null ? null : units(median),
-      busiestEarlierHourSpends: busiest,
+      historyWhole: v.complete,
+      earlierSpends: v.complete ? earlier.length : null,
+      medianEarlierSpend: median === null || !v.complete ? null : units(median),
+      busiestEarlierHourSpends: v.complete ? busiest : null,
       spentInLastTenthOfPeriod: inWindow.some((s) => s.outflow === undefined) ? null : units(inWindow.reduce((n, s) => n + s.outflow!, 0n)),
       newSpends: mine.map((s, i) => {
         const prev = i > 0 ? mine[i - 1] : earlier[earlier.length - 1];
@@ -186,7 +192,7 @@ export function parseAnswer(text: string): JudgeAnswer {
     Number.isInteger(a.risk) && a.risk! >= 0 && a.risk! <= 100 &&
     typeof a.reason === "string" && a.reason.trim() !== "" &&
     typeof a.freeze === "boolean";
-  if (!ok) throw new Error("the judge's answer did not match its schema");
+  if (!ok) throw new Plain("the judge's answer did not match its schema");
   return { risk: a.risk!, reason: a.reason!.slice(0, REASON_CHARS), freeze: a.freeze! };
 }
 
