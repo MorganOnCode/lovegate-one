@@ -220,6 +220,7 @@ const lovelaceAt = async (provider: YaciProvider, address: string) =>
       const landed = lines.find((l) => /^refill [0-9a-f]{64} landed: /.test(l));
       expect(landed).toBeDefined();
       expect(refills.open).toBeUndefined();
+      expect((await vault.read())!.lovelace).toBe(vaultBefore - quote.outflow);
       expect((await provider.fetchAddressUTxOs(agent.address)).some((u) => u.input.txHash === landed!.slice(7, 71))).toBe(true);
     },
     15 * 60_000,
@@ -276,6 +277,7 @@ const lovelaceAt = async (provider: YaciProvider, address: string) =>
       );
       expect(submits).toBe(1);
       expect(hold.open).toBeUndefined();
+      expect((await vault.read())!.lovelace).toBe(vaultBefore - quote.outflow);
       expect((await provider.fetchAddressUTxOs(agent.address)).some((u) => u.input.txHash === sent.txHash)).toBe(true);
       // A transaction the chain has never seen answers the provider's 404: absent, not unknown.
       expect(await refillSeen(provider, "00".repeat(32), vault)).toBe(false);
