@@ -18,7 +18,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { waitForTx } from "../src/node.js";
 import { chainSlot, paymentSeen, sendCallPayment } from "../src/demo/live-call.js";
 import { finishCall, liveRound, Receipts, redeemCall, redeemOwed, RefillHold } from "../src/demo/live-round.js";
-import { devnetNetwork, fundedAccount, poll, waitForHash } from "./devnet.js";
+import { devnetNetwork, fundedAccount, nodeReason, poll, waitForHash } from "./devnet.js";
 
 for (const path of ["../.env", ".env.local", ".env"]) {
   if (existsSync(path)) loadDotenv({ path, override: false });
@@ -94,15 +94,20 @@ afterAll(() => new Promise<void>((r) => seller.close(() => r())));
       const lossy = new YaciProvider(indexerUrl, adminUrl);
       const send = lossy.submitTx.bind(lossy);
       let lostBytes = "";
+      let nodeAnswer = "";
       lossy.submitTx = async (cbor: string) => {
         lostBytes = cbor;
-        await send(cbor);
+        nodeAnswer = await send(cbor).then(
+          (h) => `took ${h}`,
+          (err: unknown) => `refused: ${nodeReason(err)}`,
+        );
         throw JSON.stringify({ code: "ECONNRESET", message: "socket hang up" });
       };
       const crashed = new RefillHold(() => chainSlot(real), file);
       const lost = await sendCallPayment(crashed, { network, provider: lossy }, agent.wallet, payee.address, ADA, await chainSlot(real));
       if ("refused" in lost || lost.status !== "unknown") throw new Error(`expected an unknown outcome, got ${JSON.stringify(lost)}`);
       // The node took it: only the answer was lost.
+      expect(nodeAnswer).toBe(`took ${lost.txHash}`);
       await waitForHash(real, lost.txHash);
 
       // A fresh agent process: the hold is read back from its file, and its
