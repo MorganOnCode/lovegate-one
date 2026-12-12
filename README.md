@@ -428,9 +428,10 @@ protocol's.
   against a vault on the devnet: budget, a refill, a payment, a refill that
   waits for the co-sign and shows in the pending list, and a payment and a
   refill refused past the budget, each naming the rule that refused it.
-- `mcp/test/refusal.test.ts`: the refusals a devnet run does not reach: a
-  payee on another network, a frozen fleet, an expired key, and a provider
-  fault that is no refusal.
+- `off-chain/src/refusal.test.ts` and `mcp/test/refusal.test.ts`: how a
+  refusal is named when the devnet run does not reach it: a frozen fleet, an
+  expired key, a payee on another network, and errors that are no refusal (a
+  provider fault, a submission whose outcome is unknown).
 
 ## Upgrade path
 

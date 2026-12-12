@@ -177,8 +177,8 @@ describe.runIf(indexerUrl !== "" && hasBundledBlueprint())("agent vault MCP serv
     });
 
     // A purchase whose refill passes the budget left is refused by the
-    // client, before anything is built, and nothing moves. The refusal names
-    // the rule beside the error text.
+    // client before any refill is built or sent, and nothing moves. The
+    // refusal names the rule beside the error text.
     const over = await call("vault_pay", { to: seller.address, amount: (60n * ADA).toString() });
     expect(over.isError).toBe(true);
     expect(over.body.error).toMatch(/exceeds the budget left this period/);
@@ -189,6 +189,8 @@ describe.runIf(indexerUrl !== "" && hasBundledBlueprint())("agent vault MCP serv
     // transaction is evaluated, and nothing moves or is queued for the owner.
     const overRefill = await call("vault_refill", { amount: (45n * ADA).toString() });
     expect(overRefill.isError).toBe(true);
+    // The builder's own words: the evaluator ran the scripts and one failed.
+    expect(overRefill.body.error).toMatch(/^script evaluation failed/);
     expect(overRefill.body.refusal).toMatchObject({ rule: "budget-per-period", by: "chain", tryInstead: expect.any(String) });
     expect(overRefill.body.refusal).toHaveProperty("why", expect.stringContaining((50n * ADA - 5n * ADA - protocolFee).toString()));
     expect(queued).toHaveLength(1);

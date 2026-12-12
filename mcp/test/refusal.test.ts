@@ -2,21 +2,17 @@
 // try instead, beside the error text they always had (the ask: structured
 // refusal reasons from the MCP tools, changing only the shape of a refusal,
 // never what is refused). The over-budget refill and payment are sent to a
-// devnet in mcp.integration.test.ts; these are the refusals a devnet run does
-// not reach.
+// devnet in mcp.integration.test.ts and the chain's rules are named in
+// off-chain's refusal.test.ts; these are what a devnet run does not reach.
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { ScriptEvaluationError } from "@meshsdk/core";
+import { TxPlanError } from "@meshsdk/core";
 import { AgentClient } from "agentic-defi-off-chain";
 import { describe, expect, it } from "vitest";
 
 import { vaultServer } from "../src/server.js";
 
-// A preprod vault's agent, as the hosted demo runs it: a 50 ADA daily budget,
-// a 10 ADA co-sign amount, a key valid for seven days.
-const DAY = 86_400_000;
-const NOW = Date.parse("2026-12-12T15:00:00Z");
 // The CIP-19 mainnet base address test vector.
 const MAINNET_SELLER = "addr1qx2fxv2umyhttkxyxp8x0dlpdt3k6cwng5pxj3jhsydzer3n0d3vllmyqwsx5wktcd8cc3sq835lu7drv2xwl2wywfgse35a3x";
 
@@ -49,58 +45,29 @@ describe("vault_pay refused by the client", () => {
   });
 });
 
-describe("vault_refill refused by the chain", () => {
-  // What the evaluator raises when the vault's scripts refuse a refill: the
-  // scripts are built without traces, so nothing in it names the check.
-  const refused = new ScriptEvaluationError("Script evaluation failed", [
-    { tag: "REWARD", index: 0, message: "the validator crashed / exited prematurely", logs: [] },
-  ]);
-  const standIn = (state: { frozen?: boolean; expiresAt?: number; budgetLeft?: bigint }, fail: unknown = refused) =>
+describe("errors that are not refusals", () => {
+  const failing = (fail: unknown) =>
     ({
-      vault: {
-        deployment: { name: "agent-1", cosignAbove: 10_000_000n },
-        input: { provider: { get: async () => ({ time: NOW / 1000 }) } },
-      },
+      vault: { deployment: { name: "agent-1", cosignAbove: 10_000_000n } },
       requestRefill: async () => {
         throw fail;
       },
-      // The fee a 2 ADA refill paid on preprod, at the 1% rate above the floor.
-      refillCost: async (amount: bigint) => ({ outflow: amount + 1_137_840n }),
-      status: async () => ({
-        vault: "agent-1",
-        unit: "lovelace",
-        budgetLeft: state.budgetLeft ?? 50_000_000n,
-        expiresAt: state.expiresAt ?? NOW + 7 * DAY,
-        frozen: state.frozen ?? false,
-      }),
     }) as unknown as AgentClient;
 
-  it("names the fleet freeze when the fleet is frozen", async () => {
-    const r = await (await connect(standIn({ frozen: true })))("vault_refill", { amount: "2000000" });
+  it("gives a submission whose outcome is unknown its receipt and no refusal", async () => {
+    // As BuiltTx.submit throws a rate-limited submit: the provider's JSON text
+    // kept as the cause of Mesh's wrapper (see providers-pace.test.ts).
+    const tx = "0b15b95efadb18b6ed835f11483d0e7e30ce05684b4670274f0699a246da1d0c";
+    const unknown = new TxPlanError("SUBMIT_FAILED", "the outcome of the delivery is unknown", {
+      cause: JSON.stringify({ outcome: "unknown", txHash: tx }),
+    });
+    const r = await (await connect(failing(unknown)))("vault_refill", { amount: "2000000" });
     expect(r.isError).toBe(true);
-    expect(r.body.error).toBe("Script evaluation failed");
-    expect(r.body.refusal).toMatchObject({ rule: "fleet-freeze", by: "chain" });
-  });
-
-  it("names the key expiry once the key has expired", async () => {
-    const r = await (await connect(standIn({ expiresAt: NOW - DAY })))("vault_refill", { amount: "2000000" });
-    expect(r.body.refusal).toMatchObject({ rule: "key-expiry", by: "chain", why: expect.stringContaining("2026-12-11T15:00:00.000Z") });
-  });
-
-  it("names the budget when the refill with its fee is more than the budget left", async () => {
-    // 2 ADA plus the 1.13784 ADA fee is 3.13784 ADA, over the 3 ADA left.
-    const r = await (await connect(standIn({ budgetLeft: 3_000_000n })))("vault_refill", { amount: "2000000" });
-    expect(r.body.refusal).toMatchObject({ rule: "budget-per-period", by: "chain", why: expect.stringContaining("3137840") });
-  });
-
-  it("calls a script failure the state does not explain an unnamed on-chain refusal", async () => {
-    // 3.13784 ADA fits the 3.2 ADA left: the budget is not what refused it.
-    const r = await (await connect(standIn({ budgetLeft: 3_200_000n })))("vault_refill", { amount: "2000000" });
-    expect(r.body.refusal).toMatchObject({ rule: "on-chain", by: "chain" });
+    expect(r.body).toEqual({ error: `the provider answered 429 to the submit and could not confirm transaction ${tx}; its outcome is unknown` });
   });
 
   it("gives a provider fault no refusal", async () => {
-    const r = await (await connect(standIn({}, new Error("Request failed with status code 502"))))("vault_refill", { amount: "2000000" });
+    const r = await (await connect(failing(new Error("Request failed with status code 502"))))("vault_refill", { amount: "2000000" });
     expect(r.isError).toBe(true);
     expect(r.body).toEqual({ error: "Request failed with status code 502" });
   });

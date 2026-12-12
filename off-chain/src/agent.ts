@@ -245,8 +245,9 @@ export class AgentClient {
         await builder().build(payParts, { payer: { changeAddress: payer.changeAddress, utxos } });
         return null;
       } catch (err) {
-        const e = err as { code?: string; details?: InsufficientFundsDetails };
+        const e = err as { code?: string; message?: string; details?: InsufficientFundsDetails };
         if (e.code === "INSUFFICIENT_FUNDS" && e.details) return e.details;
+        if (e.code === "OUTPUT_BELOW_MIN_COIN") throw new ClientRefusal("payment-minimum", String(e.message), { cause: err });
         throw err;
       }
     };
@@ -276,19 +277,20 @@ export class AgentClient {
           : 0n;
       const spendable = v.balance - keep;
       const outflow = async (want: bigint) => (await this.vault.quote(want, {}, fees)).outflow;
-      const fits = async (want: bigint) => {
-        const o = await outflow(want);
-        return o <= left && o <= spendable;
-      };
       const float = (await this.floatHoldings()).budget;
       const target = this.opts.floatTarget !== undefined && this.opts.floatTarget > float ? this.opts.floatTarget - float : 0n;
-      let want = target > missing && (await fits(target)) ? target : missing;
+      let want = missing;
+      if (target > missing) {
+        const o = await outflow(target);
+        if (o <= left && o <= spendable) want = target;
+      }
       // The refill's own network fee comes out of the float too, so the first
       // try can fall short by about that much: add what is still lacking.
       for (let attempt = 0; ; attempt++) {
-        if (!(await fits(want))) {
+        const o = await outflow(want);
+        if (o > left || o > spendable) {
           throw new ClientRefusal(
-            (await outflow(want)) > left ? "budget-per-period" : "vault-balance",
+            o > left ? "budget-per-period" : "vault-balance",
             `A refill of ${want} ${this.unit} with its fee exceeds the budget left this period (${left}) or what the vault can pay (${spendable})`,
           );
         }
@@ -299,7 +301,7 @@ export class AgentClient {
           refill = await this.sendRefill(want, prepared);
           break;
         }
-        if (attempt === 2) throw new Error(`After a refill of ${want} the float would still lack ${still.missing} ${still.unit}`);
+        if (attempt === 2) throw new ClientRefusal("float-shortfall", `After a refill of ${want} the float would still lack ${still.missing} ${still.unit}`);
         want += refillable(still);
       }
       if (refill.status === "needs-cosign") return { status: "needs-cosign", pending: refill.pending };

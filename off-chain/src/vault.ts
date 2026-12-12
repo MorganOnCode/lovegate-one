@@ -52,7 +52,7 @@ import {
 } from "@contracts-library/meshjs";
 
 import { readAddressUTxOs } from "./providers.js";
-import { ClientRefusal } from "./refusal.js";
+import { chainRefusal, ClientRefusal, type SpendFacts } from "./refusal.js";
 import { bundledBlueprint, findValidator } from "./blueprint.js";
 
 // The agent vault (devex-hackathon): one ContractsLibrary smart wallet per
@@ -567,9 +567,9 @@ function subtract(amount: Asset[], minus: Asset[]): Asset[] {
   const result = amount.map((a) => ({ ...a }));
   for (const m of minus) {
     const r = result.find((a) => a.unit === m.unit);
-    if (!r) throw new Error(`Vault holds no ${m.unit}`);
+    if (!r) throw new ClientRefusal("vault-balance", `Vault holds no ${m.unit}`);
     r.quantity = (BigInt(r.quantity) - BigInt(m.quantity)).toString();
-    if (BigInt(r.quantity) < 0n) throw new Error(`Vault holds too little ${m.unit}`);
+    if (BigInt(r.quantity) < 0n) throw new ClientRefusal("vault-balance", `Vault holds too little ${m.unit}`);
   }
   return result.filter((a) => BigInt(a.quantity) !== 0n || a.unit === "lovelace");
 }
@@ -1161,14 +1161,25 @@ export class Vault {
     return (await this.prepareSpend(agentWallet, amount, opts)).built;
   }
 
-  /** `spend`, with the quote and validity the transaction was built from. */
+  /**
+   * `spend`, with the quote and validity the transaction was built from. A
+   * build the vault's scripts refuse rethrows the builder's own error with
+   * `chainRefusal` set, named from this spend's inputs (see refusal.ts).
+   */
   async prepareSpend(
     agentWallet: TxWallet,
     amount: bigint,
     opts: SpendOptions = {},
   ): Promise<{ built: BuiltTx; quote: SpendQuote; validUntil: number }> {
     const plan = await this.spendPlan(amount, opts);
-    const built = await this.builder().build(plan.parts, { payer: agentWallet });
+    let built: BuiltTx;
+    try {
+      built = await this.builder().build(plan.parts, { payer: agentWallet });
+    } catch (err) {
+      const refusal = chainRefusal(plan.facts, err);
+      if (refusal && typeof err === "object" && err !== null) Object.assign(err, { chainRefusal: refusal });
+      throw err;
+    }
     return { built, quote: plan.quote, validUntil: plan.validUntil };
   }
 
@@ -1228,7 +1239,7 @@ export class Vault {
   async spendPlan(
     amount: bigint,
     opts: SpendOptions = {},
-  ): Promise<{ parts: PartEntry[]; quote: SpendQuote; validUntil: number }> {
+  ): Promise<{ parts: PartEntry[]; quote: SpendQuote; validUntil: number; facts: SpendFacts }> {
     const v = await this.mustRead();
     const now = opts.now ?? (await chainTime(this.input.provider));
     const fees = opts.fees ?? (await this.protocol.fetch());
@@ -1248,13 +1259,14 @@ export class Vault {
     const signers = opts.signers ?? [this.deployment.agent, ...(quote.needsCosign ? [this.deployment.owner] : [])];
 
     const s = this.scripts;
+    const fleet = await this.fleet.fetch();
     const validUntil = opts.validUntil ??
       Math.min(now + (this.input.spendTtlMs ?? SPEND_TTL_MS), period, this.deployment.expiresAt);
     const parts: PartEntry[] = [
       ...walletSpendParts({
         script: this.walletScript,
         walletUtxo: v.utxo,
-        settingsUtxo: (await this.fleet.fetch()).utxo,
+        settingsUtxo: fleet.utxo,
         datum: vaultDatum(this.deployment, this.ctx, next),
         payoutAddress: opts.to ?? this.deployment.float,
         payoutAmount: payout,
@@ -1275,6 +1287,14 @@ export class Vault {
       parts: this.deployment.refs ? withReferenceScripts(parts, this.deployment.refs) : parts,
       quote,
       validUntil,
+      facts: {
+        unit,
+        frozen: (await this.fleet.read(fleet)).frozen,
+        now,
+        expiresAt: this.deployment.expiresAt,
+        outflow: quote.outflow,
+        budgetLeft: this.deployment.maxSpend - spentBefore,
+      },
     };
   }
 
