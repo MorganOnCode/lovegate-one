@@ -20,7 +20,7 @@ import {
 } from "../node.js";
 import { chainTime, Vault } from "../vault.js";
 import { unknownSubmitHash } from "../providers.js";
-import { fleetIdentity, requirePublicPreprod } from "./live-boundary.js";
+import { recordOffOriginal, requirePublicPreprod } from "./live-boundary.js";
 import { chainSlot, inputSpender, paymentSeen, refillSeen, sendCallPayment } from "./live-call.js";
 import {
   ADA,
@@ -165,9 +165,8 @@ async function waitingRequest(d: ReturnType<typeof client>["d"], vault: Vault): 
     return seen === "failed" ? false : seen;
   });
   for (const { id, landed } of q.retire) {
-    // The queue is the network's, not the fleet's: a record replaced while
-    // the chain was read is another fleet's, whose request this is not.
-    if (fleetIdentity(loadDeployment(record)) !== fleetIdentity(d)) {
+    // A record replaced while the chain was read is another fleet's, whose request this is not.
+    if (recordOffOriginal(loadDeployment(record), d, {})) {
       log(`the deployment record changed while my co-sign request ${id} was checked; spending nothing until the next round`);
       return id;
     }

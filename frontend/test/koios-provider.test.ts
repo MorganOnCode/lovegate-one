@@ -30,9 +30,11 @@ describe("a Koios provider the console made", () => {
   it("is read with Koios's calls by the off-chain package's refill wait", async () => {
     const paths: string[] = [];
     const koios = Object.assign(Object.create(KoiosProvider.prototype) as KoiosProvider, {
-      post: async (url: string, body: { _tx_hashes?: string[] }) => {
+      post: async (url: string, body: { _tx_hashes?: string[]; _utxo_refs?: string[] }) => {
         paths.push(url.split("?")[0]!);
         if (url === "tx_info") return (body._tx_hashes ?? []).map((h) => info[h]).filter(Boolean);
+        // Koios's own answer for whether listed outputs were spent since.
+        if (url === "utxo_info") return (body._utxo_refs ?? []).map((ref) => ({ tx_hash: ref.slice(0, 64), tx_index: Number(ref.slice(65)), is_spent: false }));
         if (url.startsWith("address_txs?")) return [H, LIMITS].map((tx_hash) => ({ tx_hash, block_height: (info[tx_hash] as { block_height: number }).block_height }));
         throw new Error(`unexpected Koios call ${url}`);
       },
@@ -43,6 +45,6 @@ describe("a Koios provider the console made", () => {
       fetchAddressUTxOs: async () => [{ input: { txHash: LIMITS, outputIndex: 0 } }],
     });
     expect(await addressReflects(koios, VAULT, H)).toBe(true);
-    expect(paths.every((p) => p === "tx_info" || p === "address_txs")).toBe(true);
+    expect(paths.every((p) => p === "tx_info" || p === "address_txs" || p === "utxo_info")).toBe(true);
   });
 });

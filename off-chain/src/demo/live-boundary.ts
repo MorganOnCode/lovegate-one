@@ -68,6 +68,16 @@ export function recordOffTarget(d: DeploymentRecord, expect: { fleet?: string; v
   return null;
 }
 
+/**
+ * As recordOffTarget, and, for a command with no press's target, whether the
+ * record `current` is still the fleet of `original`, the record the command
+ * read: the co-sign queue folder is the network's, shared by every fleet on
+ * it, so its cleanup is only for the fleet that was read.
+ */
+export function recordOffOriginal(current: DeploymentRecord | null, original: DeploymentRecord, expect: { fleet?: string; vault?: string }): string | null {
+  return recordOffTarget(current, expect) ?? (fleetIdentity(current) !== fleetIdentity(original) ? "The deployment record is no longer the fleet this command read" : null);
+}
+
 /** The fleet a deployment record belongs to, as the page and the signer compare it. */
 export function fleetIdentity(d: DeploymentRecord | null): string | null {
   const seed = d?.fleet?.seedUtxo;

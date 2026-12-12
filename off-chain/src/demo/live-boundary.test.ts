@@ -5,7 +5,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 
 import { blockfrostAt } from "../providers.js";
-import { genesisFailure, type GenesisReader, recordOffTarget, requirePublicPreprod } from "./live-boundary.js";
+import { genesisFailure, type GenesisReader, recordOffOriginal, recordOffTarget, requirePublicPreprod } from "./live-boundary.js";
 import type { DeploymentRecord } from "../deployment.js";
 
 // The live demo signs on public preprod only (the brief: preprod only). A Yaci
@@ -168,5 +168,23 @@ describe("the record an owner press was made for", () => {
   it("refuses another fleet, and a vault of the same name created from another output", () => {
     expect(recordOffTarget(record, { fleet: `preprod:${"b".repeat(64)}#1` })).toMatch(/no longer the fleet/);
     expect(recordOffTarget(record, { fleet, vault: `agent-3@${"c".repeat(64)}#0` })).toMatch(/no longer holds the vault/);
+  });
+
+  // A confirmed owner transaction is not written into a record made anew
+  // after the one it was checked against was removed.
+  it("refuses a missing record when a fleet is named, and allows it when none is", () => {
+    expect(recordOffTarget(null, { fleet, vault })).toMatch(/is gone/);
+    expect(recordOffTarget(null, {})).toBeNull();
+  });
+
+  // Review finding: a command run with no press's target (the CLI by hand,
+  // or the buyer's own queue cleanup) still cleans the network's shared
+  // queue only for the fleet it read.
+  it("refuses queue cleanup when the record became another fleet or went away since the command read it", () => {
+    const other = { ...record, fleet: { ...record.fleet!, seedUtxo: { txHash: "b".repeat(64), outputIndex: 1 } } } as DeploymentRecord;
+    expect(recordOffOriginal(record, record, {})).toBeNull();
+    expect(recordOffOriginal(other, record, {})).toMatch(/no longer the fleet this command read/);
+    expect(recordOffOriginal(null, record, {})).toMatch(/no longer the fleet this command read/);
+    expect(recordOffOriginal(other, record, { fleet })).toMatch(/no longer the fleet this press was made for/);
   });
 });

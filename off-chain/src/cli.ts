@@ -7,7 +7,7 @@ import { hasBundledBlueprint } from "./blueprint.js";
 import { Drip, dripSummary, releasable } from "./drip.js";
 import { trailFileName, trailFiles, vaultHistory } from "./history.js";
 import { contextOf, type DeploymentRecord, fleetOf } from "./deployment.js";
-import { fleetIdentity, recordOffTarget } from "./demo/live-boundary.js";
+import { recordOffOriginal, recordOffTarget } from "./demo/live-boundary.js";
 import {
   type ChainProvider,
   createProvider,
@@ -531,10 +531,8 @@ const commands: Record<string, (c: Ctx, args: string[]) => Promise<void>> = {
         // Removed from the queue of the record as it is now, only while that
         // is still the fleet (and vault) the command was checked for; the
         // confirmed hash is already printed either way.
-        // Without a press's target, the fleet this command read is the one:
-        // the queue folder is the network's, shared by every fleet on it.
         const current = loadDeployment(deploymentName(c.env));
-        const off = offTarget(current) ?? (fleetIdentity(current) !== fleetIdentity(d) ? "The deployment record is no longer the fleet this command read" : null);
+        const off = recordOffOriginal(current, d, { fleet: process.env.CARDANO_INIT_EXPECT_FLEET, vault: process.env.CARDANO_INIT_EXPECT_VAULT });
         if (off) throw new Error(`${off}; the confirmed refill ${id} stays in its queue`);
         rmSync(pendingPath(current!, id!), { force: true });
       },
