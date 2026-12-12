@@ -16,7 +16,7 @@ So give the agent a budget, not the treasury.
 
 5
 00:00:16,000 --> 00:00:20,000
-Thirty ADA a day out of its vault, enforced by the chain.
+Its 6.22 test ADA wallet plus 30 test ADA an hour, until you freeze it, enforced by the chain.
 
 6
 00:00:20,000 --> 00:00:25,500
