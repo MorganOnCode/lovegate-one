@@ -10,6 +10,13 @@ import { z } from "zod";
 /** Amounts cross the protocol as decimal strings of the budget asset's smallest unit. */
 const units = z.string().regex(/^[0-9]+$/, "a whole number of the budget asset's smallest unit (lovelace for ADA)");
 
+/**
+ * A tool's arguments. Unknown keys are dropped, not refused. zod 4 leaves
+ * additionalProperties out of the JSON Schema of such an object, where zod 3
+ * gave false; declaring it keeps the tool list agents' clients have received.
+ */
+const args = <S extends z.ZodRawShape>(shape: S) => z.object(shape).meta({ additionalProperties: false });
+
 const text = (value: unknown) => ({
   content: [{ type: "text" as const, text: JSON.stringify(value, (_k, v) => (typeof v === "bigint" ? v.toString() : v), 2) }],
 });
@@ -89,7 +96,7 @@ export function vaultServer(
         "Move an amount of the budget asset from the vault to the agent's float, paying the protocol fee. The vault " +
         "refuses more than the budget left; above the co-sign amount the refill waits for the owner's approval. A " +
         "refill sent returns once it is in a block.",
-      inputSchema: { amount: units },
+      inputSchema: args({ amount: units }),
     },
     async ({ amount }) =>
       guarded(async () => {
@@ -115,7 +122,7 @@ export function vaultServer(
       description:
         "Pay an address an amount of the budget asset from the float, refilling the float from the vault first when " +
         "it holds too little. A payment the budget left cannot cover is refused before any refill.",
-      inputSchema: { to: z.string().min(1).describe("The seller's address on this network"), amount: units },
+      inputSchema: args({ to: z.string().min(1).describe("The seller's address on this network"), amount: units }),
     },
     async ({ to, amount }) => guarded(async () => payView(await client.pay(to, BigInt(amount), wait))),
   );
