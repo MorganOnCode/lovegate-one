@@ -429,12 +429,11 @@ async function readSigner(d: DeploymentRecord): Promise<void> {
       // only for this browser's own press when it ran as that very job.
       const id = S.unresolvedJob;
       const gen = S.lockGen;
+      const saved = remembered()?.requestId ?? null;
       S.unresolvedSeen = false;
-      void pressEndsWith(id).then((ends) => {
+      void pressEndsWith(id, saved).then((ends) => {
         if (!ends || S.lockGen !== gen || !S.unresolved) return;
-        remember(null);
-        S.unresolved = null;
-        S.unresolvedJob = null;
+        endPress(saved);
         $("#notice").hidden = true;
         draw();
       });
@@ -577,17 +576,18 @@ async function runOwner(place: OwnerPlace, kind: string, path: string, body?: un
   }
   if (res.status >= 400 && res.status < 500 && job.error) {
     // Refused before anything ran: nothing to reconcile.
-    remember(null);
+    forget(requestId);
     S.job = null;
     S.receipts[place] = { ok: false, text: `Not started: ${job.error}.`, at: Date.now() };
     draw();
     return;
   }
   if (!res.ok || !job.id) return recoverRequest({ requestId, kind, place, path, target });
-  await followJob({ ...job, place, kind, path, target });
+  S.signerLatest = job.id;
+  await followJob({ ...job, place, kind, path, target, requestId });
 }
 
-type PageJob = Job & { place: OwnerPlace; kind: string; path?: string; target?: Target };
+type PageJob = Job & { place: OwnerPlace; kind: string; path?: string; target?: Target; requestId: string };
 async function followJob(job: PageJob): Promise<void> {
   let done = job;
   S.job = done;
@@ -601,7 +601,7 @@ async function followJob(job: PageJob): Promise<void> {
         return lockUnknown(`"${job.action}"`, true, () => void followJob(job), "", job.target?.fleet ?? null);
       }
       if (!res.ok) throw new Error(`status ${res.status}`);
-      done = { ...(await res.json()), place: job.place, kind: job.kind, path: job.path, target: job.target };
+      done = { ...(await res.json()), place: job.place, kind: job.kind, path: job.path, target: job.target, requestId: job.requestId };
       S.job = done;
       draw();
     } catch {
@@ -619,9 +619,7 @@ async function followJob(job: PageJob): Promise<void> {
   const here = onTarget(job.target);
   const elsewhere = here ? "" : " (for the fleet or vault shown when it was pressed, which this page no longer shows)";
   if (done.state === "done") {
-    remember(null);
-    S.unresolved = null;
-    S.unresolvedJob = null;
+    endPress(job.requestId);
     if (here) settled(job.kind, job.path);
     S.receipts[job.place] = { ok: true, text: `${DONE_TEXT[job.kind] ?? "Done"}${elsewhere}`, hashes, at: Date.now() };
     if (here) ownerLanded(done, hashes);
@@ -629,9 +627,7 @@ async function followJob(job: PageJob): Promise<void> {
     // Every transaction the action needed is on chain; only the server's own
     // bookkeeping after it failed. Nothing is left to sign, so owner actions
     // come back, but the receipt says what failed instead of claiming success.
-    remember(null);
-    S.unresolved = null;
-    S.unresolvedJob = null;
+    endPress(job.requestId);
     if (here) settled(job.kind, job.path);
     S.receipts[job.place] = { ok: false, text: `${DONE_TEXT[job.kind] ?? "Done"}${elsewhere}: on chain, but the server's own records were not all updated afterwards`, hashes, at: Date.now() };
     const changed = hashes.filter((x) => x.onChain).at(-1);
@@ -641,9 +637,7 @@ async function followJob(job: PageJob): Promise<void> {
     }
     if (here) ownerLanded(done, hashes);
   } else if (failure.startsWith("refused before signing")) {
-    remember(null);
-    S.unresolved = null;
-    S.unresolvedJob = null;
+    endPress(job.requestId);
     S.receipts[job.place] = { ok: false, text: `Not signed: ${failure.replace(/^refused before signing: /, "")}.`, at: Date.now() };
   } else {
     // It may have sent a transaction: owner actions stay off until the
@@ -675,17 +669,40 @@ function settled(kind: string, path: string | undefined): void {
 }
 
 /**
- * Whether ending the hold on job `id` also ends this browser's saved press.
+ * Whether ending the hold on job `id` also ends this browser's saved press,
+ * `saved` being the press saved when that hold was checked (null for none).
  * A press ends only with its own job, or with the operator's check while the
  * notice names the press itself (`id` null); checking another job, such as a
  * replacement fleet's acknowledged on any page, re-locks it under its own record.
+ * A press saved since then is a later one this answer says nothing about: it
+ * is neither ended nor re-locked here.
  */
-async function pressEndsWith(id: string | null): Promise<boolean> {
+async function pressEndsWith(id: string | null, saved: string | null): Promise<boolean> {
+  const still = () => (remembered()?.requestId ?? null) === saved;
+  if (!still()) return false;
   const p = remembered();
-  if (!p || id === null || (await pressRanAs(p, id))) return true;
+  const ends = !p || id === null || (await pressRanAs(p, id));
+  if (!still()) return false;
+  if (ends) return true;
   S.unresolvedJob = null;
   lockUnknown(`the "${p.kind}" press`, true, () => void recoverRequest(p), "", p.target?.fleet ?? null);
   return false;
+}
+
+/** Forget the saved press only if it is press `requestId`, never a later one. */
+function forget(requestId: string): void {
+  if (remembered()?.requestId === requestId) remember(null);
+}
+
+/**
+ * The notice is over: press `requestId` (when it names one) is forgotten, and
+ * the notice is retired, so an answer still on its way about it changes nothing.
+ */
+function endPress(requestId: string | null): void {
+  if (requestId !== null) forget(requestId);
+  S.unresolved = null;
+  S.unresolvedJob = null;
+  S.lockGen++;
 }
 
 /** Whether the signer's record of press `p` is job `id`; false when it cannot say. */
@@ -706,7 +723,11 @@ async function recoverRequest(p: Pressed): Promise<void> {
       return lockUnknown(`the "${p.kind}" press`, true, () => void recoverRequest(p), "", p.target?.fleet ?? null);
     }
     if (!res.ok) throw new Error(`status ${res.status}`);
-    return await followJob({ ...(await res.json()), place: p.place, kind: p.kind, path: p.path, target: p.target });
+    const job = (await res.json()) as Job & { fleet?: string; vault?: string | null };
+    // A press kept by an older page names no target: the signer's job says
+    // which fleet and vault it ran for.
+    const target = p.target ?? (typeof job.fleet === "string" ? { fleet: job.fleet, vault: job.vault ?? null, name: null } : undefined);
+    return await followJob({ ...job, place: p.place, kind: p.kind, path: p.path, target, requestId: p.requestId });
   } catch {
     S.unresolvedJob = null;
     lockUnknown(`the "${p.kind}" press`, false, () => void recoverRequest(p), "", p.target?.fleet ?? null);
@@ -764,6 +785,7 @@ async function acknowledge(box: HTMLElement): Promise<void> {
   // back after another notice replaced it says nothing about that one.
   const gen = S.lockGen;
   const checked = S.unresolvedJob;
+  const saved = remembered()?.requestId ?? null;
   const superseded = () => S.lockGen !== gen;
   if (S.d) await readSignerShared(S.d);
   if (superseded()) return;
@@ -808,10 +830,8 @@ async function acknowledge(box: HTMLElement): Promise<void> {
     }
     S.signerUnresolved = null;
   }
-  if (!(await pressEndsWith(checked)) || superseded()) return;
-  remember(null);
-  S.unresolved = null;
-  S.unresolvedJob = null;
+  if (!(await pressEndsWith(checked, saved)) || superseded()) return;
+  endPress(saved);
   box.hidden = true;
   draw();
   void refreshAfterOwner();
