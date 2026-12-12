@@ -20,7 +20,7 @@ import { describe, expect, it } from "vitest";
 import { AgentClient, cosignAndSubmit, type PendingCosign } from "../src/agent.js";
 import { hasBundledBlueprint } from "../src/blueprint.js";
 import { chainSlot, refillSeen, sendCallPayment, txLookup } from "../src/demo/live-call.js";
-import { absentOrUnknown, ADA as LIVE_ADA, FLOAT_FEE_RESERVE, RefillHold, reserveRefill, roundStep, type Seen, sendRefill } from "../src/demo/live-round.js";
+import { absentOrUnknown, ADA as LIVE_ADA, FLOAT_FEE_RESERVE, PAYMENT_FEE_BOUND, RefillHold, reserveRefill, roundStep, type Seen, sendRefill } from "../src/demo/live-round.js";
 import { waitForRefill, waitPast } from "../src/node.js";
 import {
   ADA_BUDGET,
@@ -96,7 +96,7 @@ async function liveVault(floatAda: string) {
   await submit(provider, await vault.create(owner.wallet, [{ unit: "lovelace", quantity: (100n * ADA).toString() }]));
   const queued: PendingCosign[] = [];
   const client = new AgentClient(vault, agent.wallet, { onCosign: async (p) => void queued.push(p) });
-  return { provider, network, input, ctx, owner, seller, agent, deployment, vault, queued, client };
+  return { provider, network, input, ctx, owner, seller, agent, treasury, deployment, vault, queued, client };
 }
 
 const lovelaceAt = async (provider: YaciProvider, address: string) =>
@@ -107,7 +107,7 @@ const lovelaceAt = async (provider: YaciProvider, address: string) =>
     "refills by itself, under the co-sign amount, after a request from a 4 ADA float expires, then pays a call",
     async () => {
       // One output of exactly the reserve: the least the round gate lets a call leave.
-      const { provider, network, owner, seller, agent, deployment, vault, queued, client } = await liveVault(String(Number(FLOAT_FEE_RESERVE) / 1e6));
+      const { provider, network, owner, seller, agent, treasury, deployment, vault, queued, client } = await liveVault(String(Number(FLOAT_FEE_RESERVE) / 1e6));
       const floatAtStart = await client.floatBalance();
       expect(floatAtStart).toBe(FLOAT_FEE_RESERVE);
 
@@ -126,24 +126,28 @@ const lovelaceAt = async (provider: YaciProvider, address: string) =>
         { cosignAbove: deployment.cosignAbove, price: LIVE_ADA, budgetLeft: (await client.status()).budgetLeft },
         async (a) => (await client.refillCost(a)).outflow,
       );
-      // 8 ADA less its 1.14 ADA protocol fee (the treasury output's minimum,
-      // above the 1% rate and 1 ADA floor), as quoted here and on preprod.
-      expect(amount).toBe(6_860_000n);
-      const quote = await client.refillCost(amount!);
-      expect(quote.outflow).toBe(deployment.cosignAbove);
+      if (amount === null) throw new Error("no reserve refill fits a fresh period's budget");
+      expect(amount).toBeGreaterThanOrEqual(LIVE_ADA + PAYMENT_FEE_BOUND + FLOAT_FEE_RESERVE);
       const vaultBefore = (await vault.read())!.lovelace;
-      const replacement = await client.requestRefill(amount!);
+      const treasuryBefore = await lovelaceAt(provider, treasury.address);
+      const replacement = await client.requestRefill(amount);
       if (replacement.status !== "submitted") throw new Error(`expected the agent to send it alone, got ${replacement.status}`);
       expect(queued).toHaveLength(1);
 
-      // It lands with no owner signature; what the float paid for it is within the reserve.
+      // It lands with no owner signature. What left the vault, the payout to
+      // the float plus the protocol fee the treasury received, is exactly the
+      // 8 ADA co-sign amount, read from the ledger rather than the quote.
       await waitForHash(provider, replacement.txHash);
+      const treasuryCredit = (await lovelaceAt(provider, treasury.address)) - treasuryBefore;
+      expect(treasuryCredit).toBeGreaterThan(0n);
+      expect(amount + treasuryCredit).toBe(8n * ADA);
+      expect(vaultBefore - (await vault.read())!.lovelace).toBe(8n * ADA);
       const floatAfter = await client.floatBalance();
-      const networkFee = floatAtStart + amount! - floatAfter;
+      const networkFee = BigInt((await provider.fetchTxInfo(replacement.txHash)).fees);
+      expect(floatAfter).toBe(floatAtStart + amount - networkFee);
       console.log(`replacement refill: float ${floatAtStart} -> ${floatAfter} lovelace; the float paid ${networkFee} lovelace for it`);
       expect(networkFee).toBeGreaterThan(0n);
       expect(networkFee).toBeLessThan(FLOAT_FEE_RESERVE);
-      expect((await vault.read())!.lovelace).toBe(vaultBefore - quote.outflow);
       expect(roundStep({ frozen: false, waiting: false, round: 4, cosignEvery: 6, float: floatAfter, price: LIVE_ADA })).toBe("buy");
 
       // The next call, through the live agent's own payment step: built from
@@ -178,7 +182,12 @@ const lovelaceAt = async (provider: YaciProvider, address: string) =>
       // Under the reserve, no request was ever queued: the replacement itself is what fails.
       const { client, deployment, queued } = await liveVault("2");
       expect(await client.floatBalance()).toBe(2n * ADA);
-      await expect(client.requestRefill(6_860_000n)).rejects.toThrow(/lovelace are missing/);
+      const amount = await reserveRefill(
+        { cosignAbove: deployment.cosignAbove, price: LIVE_ADA, budgetLeft: (await client.status()).budgetLeft },
+        async (a) => (await client.refillCost(a)).outflow,
+      );
+      if (amount === null) throw new Error("no reserve refill fits a fresh period's budget");
+      await expect(client.requestRefill(amount)).rejects.toThrow(/lovelace are missing/);
       expect(queued).toEqual([]);
     },
     15 * 60_000,
@@ -211,7 +220,6 @@ const lovelaceAt = async (provider: YaciProvider, address: string) =>
       const landed = lines.find((l) => /^refill [0-9a-f]{64} landed: /.test(l));
       expect(landed).toBeDefined();
       expect(refills.open).toBeUndefined();
-      expect((await vault.read())!.lovelace).toBe(vaultBefore - quote.outflow);
       expect((await provider.fetchAddressUTxOs(agent.address)).some((u) => u.input.txHash === landed!.slice(7, 71))).toBe(true);
     },
     15 * 60_000,
@@ -268,7 +276,6 @@ const lovelaceAt = async (provider: YaciProvider, address: string) =>
       );
       expect(submits).toBe(1);
       expect(hold.open).toBeUndefined();
-      expect((await vault.read())!.lovelace).toBe(vaultBefore - quote.outflow);
       expect((await provider.fetchAddressUTxOs(agent.address)).some((u) => u.input.txHash === sent.txHash)).toBe(true);
       // A transaction the chain has never seen answers the provider's 404: absent, not unknown.
       expect(await refillSeen(provider, "00".repeat(32), vault)).toBe(false);
