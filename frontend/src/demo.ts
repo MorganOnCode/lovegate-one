@@ -366,6 +366,9 @@ function skeleton(): void {
 /** Owner actions go to the server's signer only, and only while it acts on this page's deployment. */
 function ownerOff(): string {
   if (S.unresolved) return `Owner actions are off until the outcome of ${S.unresolved} is known.`;
+  // A press another tab of this browser sent is open until it is settled,
+  // whatever the signer says: a restarted signer reports idle without it.
+  if (!S.job && remembered()) return "Owner actions are off until the outcome of an earlier press in this browser is known.";
   if (S.declining) return "Declining the waiting request…";
   if (S.signerRunning && !S.job) return "Another owner action is running on this server; owner actions wait until it ends.";
   if (S.remoteRefresh) return "Reading what another owner action changed; owner actions wait until then.";
@@ -488,6 +491,9 @@ async function readSigner(d: DeploymentRecord): Promise<void> {
     : info
       ? "This server's owner signer acts on another deployment or network than this page shows, so owner actions are off."
       : "This server's owner signer is not answering, so owner actions are off until it does.";
+  // An open press this tab is not yet following, such as one another tab
+  // sent, is followed here by its own record; nothing is sent again.
+  if (!S.unresolved && !S.job && remembered()) recoverNext();
 }
 
 const randomId = () => [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -603,6 +609,9 @@ async function runOwner(place: OwnerPlace, kind: string, path: string, body?: un
     S.job = null;
     S.receipts[place] = { ok: false, text: `Not started: ${job.error}.`, at: Date.now() };
     draw();
+    // Refused because another press, perhaps from another tab, came first:
+    // that press is followed now, never pressed again.
+    recoverNext();
     return;
   }
   if (!res.ok || !job.id) return recoverRequest({ requestId, kind, place, path, target });
@@ -2322,6 +2331,10 @@ function clock(): void {
 let dialogFleet: string | null = null;
 
 function wire(): void {
+  // Another tab's press, saved or settled, changes what may be pressed here at once.
+  window.addEventListener("storage", (e) => {
+    if (e.key === null || e.key.startsWith(PRESSED)) draw();
+  });
   document.addEventListener("click", (e) => {
     const t = (e.target as HTMLElement).closest("button");
     if (!t) return;
