@@ -78,6 +78,12 @@ echo "Waiting for the devnet node, indexer and faucet (up to ${READY_TIMEOUT}s) 
 # Nothing is sent until scripts/devnet-owner.mjs finds this launch serving
 # both ports; it is asked again before every request round. The URLs, the
 # wait in seconds and owner_check's arguments are passed as data, not code.
+# Exit 75 means the node forged blocks but the indexer never caught up: Yaci
+# Store can wedge at start-up, its first local query unanswered until the
+# node's 97 s keep-alive timeout, and its block sync then stays at height -1
+# or barely past it. devnet-test.sh then starts a fresh devnet (see STALLED
+# below).
+ready=0
 node -e "
 const { spawnSync } = require('node:child_process');
 const [apiUrl, adminBase, readySeconds, ...ownerArgs] = process.argv.slice(1);
@@ -91,8 +97,7 @@ const owned = () => {
     killSignal: 'SIGKILL',
   });
   if (r.error?.code === 'ETIMEDOUT') {
-    console.error('timed out checking which processes serve the devnet ports (last ownership check: ' + waitingFor + ')');
-    process.exit(1);
+    timedOut('timed out checking which processes serve the devnet ports (last ownership check: ' + waitingFor + ')');
   }
   if (r.status === 0) return true;
   if (r.status === 3) {
@@ -111,26 +116,46 @@ const deadline = Date.now() + Number(readySeconds) * 1000;
 let firstHeight;
 let chainReady = false;
 let lastFaucet = 'no response';
+// The node's tip, read even while the indexer does not answer, so a timeout
+// can tell a node that never forged from an indexer that never caught up.
+let nodeFirst;
+let nodeLast;
+let indexerLast = 'no answer';
+// At the deadline, whichever check it cut short: a node that forged while the
+// indexer never caught up is a stall (exit 75); anything else fails with the
+// given reason.
+function timedOut(reason) {
+  if (!chainReady && nodeLast > nodeFirst) {
+    console.error('timed out waiting for the devnet indexer: the node forged blocks ' + nodeFirst +
+      ' to ' + nodeLast + ', but the indexer did not catch up (its last block height: ' + indexerLast + ')');
+    process.exit(75);
+  }
+  console.error(reason);
+  process.exit(1);
+}
+// A read that fails or answers non-2xx counts as no answer.
+const read = (from) => fetch(from, { signal: AbortSignal.timeout(5000) })
+  .then((res) => (res.ok ? res.json() : undefined))
+  .catch(() => undefined);
 const probe = async () => {
   try {
     // Ownership is checked before each request: once before the two reads,
     // and again right before the top-up, since the reads take time.
     if (!chainReady && owned()) {
-      const [res, admin] = await Promise.all([
-        fetch(url, { signal: AbortSignal.timeout(5000) }),
-        fetch(adminUrl, { signal: AbortSignal.timeout(5000) }),
-      ]);
-      if (res.ok && admin.ok) {
-        const block = await res.json();
-        const { tips } = await admin.json();
-        const tip = tips?.find((value) => value.nodeName === 'node-1');
-        if (Number.isInteger(tip?.blockNumber) && tip.blockNumber >= 0 &&
-            Number.isInteger(block.height) && block.height >= 0) {
-          firstHeight ??= tip.blockNumber;
-          // HTTP 200 (including a genesis/bootstrapped tip) is not readiness:
-          // wait for the live node to forge and the indexer to catch up.
-          chainReady = tip.blockNumber > firstHeight && block.height >= firstHeight;
-        }
+      const [block, admin] = await Promise.all([read(url), read(adminUrl)]);
+      const tip = admin?.tips?.find((value) => value.nodeName === 'node-1');
+      const nodeHeight = Number.isInteger(tip?.blockNumber) && tip.blockNumber >= 0
+        ? tip.blockNumber : undefined;
+      if (nodeHeight !== undefined) {
+        nodeFirst ??= nodeHeight;
+        nodeLast = nodeHeight;
+      }
+      if (block !== undefined) indexerLast = String(block.height);
+      if (nodeHeight !== undefined && Number.isInteger(block?.height) && block.height >= 0) {
+        firstHeight ??= nodeHeight;
+        // HTTP 200 (including a genesis/bootstrapped tip) is not readiness:
+        // wait for the live node to forge and the indexer to catch up.
+        chainReady = nodeHeight > firstHeight && block.height >= firstHeight;
       }
     }
     // A moving chain doesn't mean the faucet can submit yet: on slow machines
@@ -150,16 +175,25 @@ const probe = async () => {
     if (chainReady) lastFaucet = String(err);
   }
   if (Date.now() > deadline) {
-    console.error(chainReady
+    timedOut(chainReady
       ? 'timed out waiting for the devnet faucet (last response: ' + lastFaucet + ')'
       : 'timed out waiting for the devnet node and indexer (last ownership check: ' + waitingFor + ')');
-    process.exit(1);
   }
   setTimeout(probe, 3000);
 };
 probe();
 " "$API_URL" "$ADMIN_URL" "$READY_TIMEOUT" "$LAUNCH_PGID" "$LAUNCH_STARTED" --via "$PROXY_STATE" "$PROXY_API" "$PROXY_ADMIN" "$PROXY_PID" "$PROXY_STARTED" ||
-  { echo "✗ Devnet did not become ready."; exit 1; }
+  ready=$?
+# The marker, in the launch's own folder, tells devnet-test.sh that this
+# devnet's indexer stalled; nothing else writes it, so no other failure is
+# mistaken for one.
+STALLED=".devnet-home/$LAUNCH_ID/devnet-indexer-stalled"
+if [ "$ready" -eq 75 ]; then
+  : > "$STALLED" || true
+  echo "✗ The devnet's indexer did not catch up with its node."
+  exit 1
+fi
+[ "$ready" -eq 0 ] || { echo "✗ Devnet did not become ready."; exit 1; }
 
 # Before and after each suite, this launch must still be the one serving the
 # ports; a suite that ran while they changed hands does not count as a pass.

@@ -16,6 +16,11 @@
 # ready (default 150). The project's CI workflow (.github/workflows/ci.yml)
 # sets both variables.
 #
+# If the devnet's node forges blocks but its Yaci Store indexer never catches
+# up within that wait, the test tears the devnet down and starts one fresh
+# devnet, which gets the whole wait again (see devnet-clients.sh for the
+# stall). Any other start failure, or a second stall, fails the test.
+#
 # Invoked via `sh scripts/devnet-test.sh` (no exec bit; see the interface
 # contract). Yaci DevKit supports Linux x64 and macOS arm64 (not Windows).
 set -eu
@@ -109,6 +114,13 @@ stop_devnet() {
   return 1
 }
 
+show_log() {
+  echo "Recent devnet log:"
+  # Drop any line naming key material: the devkit can print the keys of
+  # the wallets it generates, and this output ends up in CI logs.
+  tail -n 80 "$LOG" 2>/dev/null | grep -v -i -E 'skey|signing ?key|payment key|staking key|_sk1|private|mnemonic|xprv|cborhex' || true
+}
+
 # The exit status: the script's own, or the signal's 128+n (a trap's `$?` is
 # the interrupted command's, so Ctrl-C would otherwise exit 0).
 teardown() {
@@ -137,10 +149,7 @@ teardown() {
   # The log is this launch's only once it started; before that it is a
   # previous run's.
   if [ "$status" -ne 0 ] && [ -n "$LAUNCH_ID" ]; then
-    echo "Recent devnet log:"
-    # Drop any line naming key material: the devkit can print the keys of
-    # the wallets it generates, and this output ends up in CI logs.
-    tail -n 80 "$LOG" 2>/dev/null | grep -v -i -E 'skey|signing ?key|payment key|staking key|_sk1|private|mnemonic|xprv|cborhex' || true
+    show_log
   fi
   echo "Tearing down the ephemeral devnet ..."
   if ! stop_devnet; then
@@ -158,81 +167,99 @@ if ! command -v lsof >/dev/null 2>&1; then
   exit 1
 fi
 
-# Never test against a devnet this test did not start: nothing may listen on
-# the devnet's API or admin port before the launch (checked without HTTP).
-if ! node scripts/devnet-owner.mjs --free; then
-  echo "✗ Could not confirm the devnet's ports (8080 and 10000) are free (reason above); not starting a devnet."
-  exit 1
-fi
+# Start a devnet and run the clients against it; RUN_STATUS is theirs.
+run_devnet() {
+  # Never test against a devnet this test did not start: nothing may listen on
+  # the devnet's API or admin port before the launch (checked without HTTP).
+  if ! node scripts/devnet-owner.mjs --free; then
+    echo "✗ Could not confirm the devnet's ports (8080 and 10000) are free (reason above); not starting a devnet."
+    exit 1
+  fi
 
-echo "Starting ephemeral Yaci devnet (logs: $LOG) ..."
-# Start the devnet as a recorded launch leading its own process group
-# (scripts/devnet-launch.sh), so teardown, or a later `just clean` if this
-# script is killed outright, stops this devnet and checks it before every
-# signal (see scripts/devnet-stop.sh). `setsid` gives it the
-# group on Linux; job control does elsewhere (macOS). Without one,
-# devnet-launch.sh refuses to start, and this fails before probing anything.
-LAUNCH_ID="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
-[ "${#LAUNCH_ID}" -eq 32 ] || { LAUNCH_ID=""; echo "✗ Could not make a launch id."; exit 1; }
-mkdir -p .devnet-launches
-if command -v setsid >/dev/null 2>&1; then
-  nohup setsid sh scripts/devnet-launch.sh "$LAUNCH_ID" >"$LOG" 2>&1 &
-else
-  set -m 2>/dev/null
-  nohup sh scripts/devnet-launch.sh "$LAUNCH_ID" >"$LOG" 2>&1 &
-  set +m
-fi
+  echo "Starting ephemeral Yaci devnet (logs: $LOG) ..."
+  # Start the devnet as a recorded launch leading its own process group
+  # (scripts/devnet-launch.sh), so teardown, or a later `just clean` if this
+  # script is killed outright, stops this devnet and checks it before every
+  # signal (see scripts/devnet-stop.sh). `setsid` gives it the
+  # group on Linux; job control does elsewhere (macOS). Without one,
+  # devnet-launch.sh refuses to start, and this fails before probing anything.
+  LAUNCH_ID="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+  [ "${#LAUNCH_ID}" -eq 32 ] || { LAUNCH_ID=""; echo "✗ Could not make a launch id."; exit 1; }
+  mkdir -p .devnet-launches
+  if command -v setsid >/dev/null 2>&1; then
+    nohup setsid sh scripts/devnet-launch.sh "$LAUNCH_ID" >"$LOG" 2>&1 &
+  else
+    set -m 2>/dev/null
+    nohup sh scripts/devnet-launch.sh "$LAUNCH_ID" >"$LOG" 2>&1 &
+    set +m
+  fi
 
-# The launch records itself, under the id this test chose, before it starts
-# anything, or leaves a .refused file. Wait for either.
-waited=0
-until [ -e ".devnet-launches/$LAUNCH_ID" ]; do
-  [ ! -e ".devnet-launches/$LAUNCH_ID.refused" ] || { echo "✗ The devnet launch refused to start."; exit 1; }
-  [ "$waited" -lt 30 ] || { echo "✗ The devnet launch did not register within 30s."; exit 1; }
-  sleep 1
-  waited=$((waited + 1))
-done
-LAUNCH_PGID="$(sed -n 1p ".devnet-launches/$LAUNCH_ID")" || LAUNCH_PGID=""
-LAUNCH_STARTED="$(sed -n 2p ".devnet-launches/$LAUNCH_ID")" || LAUNCH_STARTED=""
-REGISTERED=1
-case "$LAUNCH_PGID" in
-  '' | 0* | *[!0-9]*) echo "✗ Cannot read the devnet launch's record."; exit 1 ;;
-esac
-[ -n "$LAUNCH_STARTED" ] || { echo "✗ Cannot read the devnet launch's record."; exit 1; }
+  # The launch records itself, under the id this test chose, before it starts
+  # anything, or leaves a .refused file. Wait for either.
+  waited=0
+  until [ -e ".devnet-launches/$LAUNCH_ID" ]; do
+    [ ! -e ".devnet-launches/$LAUNCH_ID.refused" ] || { echo "✗ The devnet launch refused to start."; exit 1; }
+    [ "$waited" -lt 30 ] || { echo "✗ The devnet launch did not register within 30s."; exit 1; }
+    sleep 1
+    waited=$((waited + 1))
+  done
+  LAUNCH_PGID="$(sed -n 1p ".devnet-launches/$LAUNCH_ID")" || LAUNCH_PGID=""
+  LAUNCH_STARTED="$(sed -n 2p ".devnet-launches/$LAUNCH_ID")" || LAUNCH_STARTED=""
+  REGISTERED=1
+  case "$LAUNCH_PGID" in
+    '' | 0* | *[!0-9]*) echo "✗ Cannot read the devnet launch's record."; exit 1 ;;
+  esac
+  [ -n "$LAUNCH_STARTED" ] || { echo "✗ Cannot read the devnet launch's record."; exit 1; }
 
-# The proxy, the readiness probe, the smoke test and the suites run in
-# scripts/devnet-clients.sh, as this script's child leading a process group of
-# its own (setsid on Linux, job control elsewhere, as for the launch), so the
-# group the proxy follows holds this test's clients and nothing of the
-# caller's. A child that does not lead its own group, or is not this script's
-# child, refuses to run.
-#
-# An interrupt while this starts the child and reads its identity is held
-# until both are known, so teardown never runs knowing only part of it. The
-# start counts only if the process still has this script as its parent
-# after the start was read: it stops being this script's child only when
-# this script reaps it, and no other process takes its number as this
-# script's child meanwhile, so the start read was the child's. Once the
-# child has been waited for, its number is forgotten and teardown signals
-# nothing.
-pending=""
-trap 'pending=130' INT
-trap 'pending=143' TERM
-if command -v setsid >/dev/null 2>&1; then
-  setsid sh scripts/devnet-clients.sh "$LAUNCH_ID" "$LAUNCH_PGID" "$LAUNCH_STARTED" "$$" &
-else
-  set -m 2>/dev/null
-  sh scripts/devnet-clients.sh "$LAUNCH_ID" "$LAUNCH_PGID" "$LAUNCH_STARTED" "$$" &
-  set +m
-fi
-CLIENTS_PID=$!
-CLIENTS_STARTED="$(s="$(start_of "$CLIENTS_PID")" &&
-  [ "$(ps -o ppid= -p "$CLIENTS_PID" 2>/dev/null | tr -d ' ')" = "$$" ] && printf '%s\n' "$s")" ||
+  # The proxy, the readiness probe, the smoke test and the suites run in
+  # scripts/devnet-clients.sh, as this script's child leading a process group of
+  # its own (setsid on Linux, job control elsewhere, as for the launch), so the
+  # group the proxy follows holds this test's clients and nothing of the
+  # caller's. A child that does not lead its own group, or is not this script's
+  # child, refuses to run.
+  #
+  # An interrupt while this starts the child and reads its identity is held
+  # until both are known, so teardown never runs knowing only part of it. The
+  # start counts only if the process still has this script as its parent
+  # after the start was read: it stops being this script's child only when
+  # this script reaps it, and no other process takes its number as this
+  # script's child meanwhile, so the start read was the child's. Once the
+  # child has been waited for, its number is forgotten and teardown signals
+  # nothing.
+  pending=""
+  trap 'pending=130' INT
+  trap 'pending=143' TERM
+  if command -v setsid >/dev/null 2>&1; then
+    setsid sh scripts/devnet-clients.sh "$LAUNCH_ID" "$LAUNCH_PGID" "$LAUNCH_STARTED" "$$" &
+  else
+    set -m 2>/dev/null
+    sh scripts/devnet-clients.sh "$LAUNCH_ID" "$LAUNCH_PGID" "$LAUNCH_STARTED" "$$" &
+    set +m
+  fi
+  CLIENTS_PID=$!
+  CLIENTS_STARTED="$(s="$(start_of "$CLIENTS_PID")" &&
+    [ "$(ps -o ppid= -p "$CLIENTS_PID" 2>/dev/null | tr -d ' ')" = "$$" ] && printf '%s\n' "$s")" ||
+    CLIENTS_STARTED=""
+  trap 'teardown 130' INT
+  trap 'teardown 143' TERM
+  [ -z "$pending" ] || teardown "$pending"
+  RUN_STATUS=0
+  wait "$CLIENTS_PID" || RUN_STATUS=$?
+  CLIENTS_PID=""
   CLIENTS_STARTED=""
-trap 'teardown 130' INT
-trap 'teardown 143' TERM
-[ -z "$pending" ] || teardown "$pending"
-r=0
-wait "$CLIENTS_PID" || r=$?
-CLIENTS_PID=""
-exit "$r"
+}
+
+# A devnet whose indexer never caught up with its node (devnet-clients.sh
+# leaves the marker below) is torn down and replaced by one fresh devnet, which
+# gets the whole wait again; any other failure, or a second stall, fails the
+# test.
+run_devnet
+if [ "$RUN_STATUS" -ne 0 ] && [ -e ".devnet-home/$LAUNCH_ID/devnet-indexer-stalled" ]; then
+  show_log
+  echo "Yaci Store did not index this devnet's blocks. Tearing it down and starting a fresh devnet ..."
+  stop_devnet || exit 1
+  LAUNCH_ID=""
+  REGISTERED=""
+  run_devnet
+fi
+exit "$RUN_STATUS"

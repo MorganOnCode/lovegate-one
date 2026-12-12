@@ -21,13 +21,19 @@ It is a development/testing tool, never deployed, which is why it fills the
 `just test` drives the devnet lifecycle in `scripts/devnet-test.sh` (start →
 wait until the chain is advancing and the faucet can fund an address → run
 `integration.test.mjs` → always tear down); the waiting and the tests run in
-`scripts/devnet-clients.sh`. `just dev` is only for interactive
+`scripts/devnet-clients.sh`. Yaci Store can occasionally stall at start-up and
+never index the new chain (the devkit then prints `Yaci Store syncing to chain
+tip: 0% (height -1 / …)`). When the node forges blocks but the indexer has not
+caught up by the end of the wait, `just test` tears that devnet down and starts
+one fresh devnet, which gets the whole wait again; any other start failure, or a
+second stall, fails the run. `just dev` is only for interactive
 work where you want a devnet to stay up.
 
 The project's CI workflow (`.github/workflows/ci.yml`) runs the root `just test`
 with `CARDANO_INIT_REQUIRE_DEVNET=1`, so a missing or unready devnet fails the
 run instead of skipping, and sets `DEVNET_READY_TIMEOUT=600` (seconds; the
-default is 150) because a fresh runner first downloads the devnet components.
+default is 150, and a fresh devnet after a stall waits as long again) because a
+fresh runner first downloads the devnet components.
 
 ## How off-chain connects to it
 
