@@ -704,14 +704,29 @@ function settled(kind: string, path: string | undefined): void {
  * Whether the notice about press `press` (null: a notice about another job,
  * which ends no saved press) may end with the hold on job `id`. The press ends
  * only with its own job, or with the operator's check of the press itself
- * (`id` null); a press already retired, such as by another tab, ends nothing
+ * (`id` null) while the signer still has no record of it; a press already retired, such as by another tab, ends nothing
  * more. Otherwise it is locked again under its own record. Other open presses
  * are never touched here: endPress follows the next one.
  */
 async function pressEndsWith(id: string | null, press: string | null): Promise<boolean> {
   const open = () => presses().find((x) => x.requestId === press) ?? null;
   const p = open();
-  if (!p || id === null) return true;
+  if (!p) return true;
+  if (id === null) {
+    // The operator's check releases only a press the signer still has no
+    // record of: an earlier lookup may have come before the signer admitted
+    // it, so a job found now is followed, and an unreadable answer keeps it.
+    let missing = false;
+    try {
+      missing = (await fetch(`/api/owner/requests/${p.requestId}`)).status === 404;
+    } catch {
+      missing = false;
+    }
+    if (missing || !open()) return true;
+    $("#notice").textContent = `Finding what happened to the "${p.kind}" press; owner actions are off until then.`;
+    void recoverRequest(p);
+    return false;
+  }
   const ran = await pressRanAs(p, id);
   if (ran || !open()) return true;
   S.unresolvedJob = null;
