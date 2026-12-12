@@ -120,14 +120,17 @@ let lastFaucet = 'no response';
 // can tell a node that never forged from an indexer that never caught up.
 let nodeFirst;
 let nodeLast;
-let indexerLast = 'no answer';
+// The indexer's block height from the latest read, undefined unless that read
+// answered with one (a stalled Yaci Store answers -1).
+let indexerHeight;
 // At the deadline, whichever check it cut short: a node that forged while the
-// indexer never caught up is a stall (exit 75); anything else fails with the
+// indexer, still answering, reported a height behind it is a stall (exit 75);
+// anything else, an indexer that does not answer included, fails with the
 // given reason.
 function timedOut(reason) {
-  if (!chainReady && nodeLast > nodeFirst) {
+  if (!chainReady && nodeLast > nodeFirst && indexerHeight < nodeLast) {
     console.error('timed out waiting for the devnet indexer: the node forged blocks ' + nodeFirst +
-      ' to ' + nodeLast + ', but the indexer did not catch up (its last block height: ' + indexerLast + ')');
+      ' to ' + nodeLast + ', but the indexer did not catch up (its last block height: ' + indexerHeight + ')');
     process.exit(75);
   }
   console.error(reason);
@@ -150,7 +153,7 @@ const probe = async () => {
         nodeFirst ??= nodeHeight;
         nodeLast = nodeHeight;
       }
-      if (block !== undefined) indexerLast = String(block.height);
+      indexerHeight = Number.isInteger(block?.height) ? block.height : undefined;
       if (nodeHeight !== undefined && Number.isInteger(block?.height) && block.height >= 0) {
         firstHeight ??= nodeHeight;
         // HTTP 200 (including a genesis/bootstrapped tip) is not readiness:
