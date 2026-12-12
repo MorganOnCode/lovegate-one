@@ -2,10 +2,11 @@
 // call may leave it (its 4 ADA fee reserve). On preprod the agent kept paying
 // while its co-sign requests expired unanswered, until the float could not pay
 // a refill's own fee and no refill could be built again. Here a request is
-// queued from that float and left to expire; a later round's replacement must
-// still build, wait for the owner (8 ADA plus the protocol fee is above the 8
-// ADA co-sign amount), and land once the owner co-signs; the next call is then
-// paid through the agent's own payment step. A float of 2 ADA cannot build that
+// queued from that float and left to expire; a later round's reserve refill
+// must still build and land on the agent's key alone (the owner chose that the
+// agent refills its low float by itself: the 8 ADA co-sign amount less its
+// protocol fee); the next call is then paid through the agent's own payment
+// step. A float of 2 ADA cannot build that
 // replacement at all. A refill whose submit answer is lost is held, and no
 // second refill is sent for it. Runs only when a devnet is up.
 
@@ -103,7 +104,7 @@ const lovelaceAt = async (provider: YaciProvider, address: string) =>
 
 (canRun ? describe : describe.skip)("the live agent's fee reserve on a Yaci devnet", () => {
   it(
-    "builds a replacement refill for the owner after a request from a 4 ADA float expires, then pays a call",
+    "refills by itself, under the co-sign amount, after a request from a 4 ADA float expires, then pays a call",
     async () => {
       // One output of exactly the reserve: the least the round gate lets a call leave.
       const { provider, network, owner, seller, agent, deployment, vault, queued, client } = await liveVault(String(Number(FLOAT_FEE_RESERVE) / 1e6));
@@ -125,19 +126,20 @@ const lovelaceAt = async (provider: YaciProvider, address: string) =>
         { cosignAbove: deployment.cosignAbove, price: LIVE_ADA, budgetLeft: (await client.status()).budgetLeft },
         async (a) => (await client.refillCost(a)).outflow,
       );
-      expect(amount).toBe(8n * ADA);
+      // 8 ADA less its 1.14 ADA protocol fee (the treasury output's minimum,
+      // above the 1% rate and 1 ADA floor), as quoted here and on preprod.
+      expect(amount).toBe(6_860_000n);
       const quote = await client.refillCost(amount!);
-      expect(quote.outflow).toBeGreaterThan(deployment.cosignAbove);
-      const replacement = await client.requestRefill(amount!);
-      expect(replacement.status).toBe("needs-cosign");
-      const pending = queued[1]!;
-      expect(pending.amount).toBe((8n * ADA).toString());
-
-      // The owner's co-sign lands it; what the float paid for it is within the reserve.
+      expect(quote.outflow).toBe(deployment.cosignAbove);
       const vaultBefore = (await vault.read())!.lovelace;
-      await waitForHash(provider, await cosignAndSubmit(owner.wallet, vault, pending));
+      const replacement = await client.requestRefill(amount!);
+      if (replacement.status !== "submitted") throw new Error(`expected the agent to send it alone, got ${replacement.status}`);
+      expect(queued).toHaveLength(1);
+
+      // It lands with no owner signature; what the float paid for it is within the reserve.
+      await waitForHash(provider, replacement.txHash);
       const floatAfter = await client.floatBalance();
-      const networkFee = floatAtStart + 8n * ADA - floatAfter;
+      const networkFee = floatAtStart + amount! - floatAfter;
       console.log(`replacement refill: float ${floatAtStart} -> ${floatAfter} lovelace; the float paid ${networkFee} lovelace for it`);
       expect(networkFee).toBeGreaterThan(0n);
       expect(networkFee).toBeLessThan(FLOAT_FEE_RESERVE);
@@ -176,7 +178,7 @@ const lovelaceAt = async (provider: YaciProvider, address: string) =>
       // Under the reserve, no request was ever queued: the replacement itself is what fails.
       const { client, deployment, queued } = await liveVault("2");
       expect(await client.floatBalance()).toBe(2n * ADA);
-      await expect(client.requestRefill(deployment.cosignAbove)).rejects.toThrow(/lovelace are missing/);
+      await expect(client.requestRefill(6_860_000n)).rejects.toThrow(/lovelace are missing/);
       expect(queued).toEqual([]);
     },
     15 * 60_000,
