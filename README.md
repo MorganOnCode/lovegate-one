@@ -41,14 +41,14 @@ ContractsLibrary smart wallet. Testnet only; not audited.
 | Tools | First commit from cardano-init, ContractsLibrary v0.2.0, Aiken, MeshJS and Yaci DevKit: [Pre-existing and open-source components](#pre-existing-and-open-source-components) |
 
 <p align="center">
-  <img src="docs/assets/flow.gif" width="100%" alt="The lovegate.one homepage stepping through its feature menu: hand over a key with a budget, period, expiry and payees; the agent pays alone inside the policy with the protocol fee; a payment above the owner's limit waits for the owner's co-sign; a cold treasury drips into the account; every vault spend leaves a trail. Labelled testnet only, not audited.">
+  <img src="docs/assets/flow.gif" width="100%" alt="The lovegate.one homepage stepping through its feature menu: hand over a key with a budget, period, expiry and payees; the agent pays alone inside the policy with the protocol fee; a payment above the owner's limit waits for the owner's co-sign; a cold treasury drips into the account; every vault spend leaves a trail. Its figures, such as 100 tADA an hour, are the homepage's illustration, not preprod readings. Labelled testnet only, not audited.">
 </p>
 
-**The flow, step by step:** 1. the owner hands the agent a key with a budget, an
+**The flow, step by step** (the GIF is the homepage's illustration, with example figures): 1. the owner hands the agent a key with a budget, an
 expiry and a payee list; 2. inside that policy the agent pays alone, and each
 refill pays the protocol fee; 3. above the owner's limit a refill waits for the
 owner's co-sign; 4. a cold treasury drips into the vault on a schedule; 5. every
-vault spend leaves a trail. **The most a stolen agent-3 key can take is its 6.22
+vault spend leaves a trail. **On preprod, the most a stolen agent-3 key can take is its 6.22
 test ADA wallet plus 30 test ADA an hour, until you freeze it: 88 seconds in an
 earlier preprod run.** (agent-3 read on 11 Dec 2026.)
 
