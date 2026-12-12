@@ -18,6 +18,14 @@
   font-display: swap;
 }
 
+/*
+ * The float's lift and tilt are registered so a freeze can transition them to
+ * zero: a keyframe animation cannot ease to a stop by itself, but its amplitude
+ * can.
+ */
+@property --lg-float-lift { syntax: "<length>"; inherits: true; initial-value: 12px; }
+@property --lg-float-tilt { syntax: "<angle>"; inherits: true; initial-value: 3deg; }
+
 :root {
   /* Ground and panels */
   --lg-sky: #120F26;
@@ -115,17 +123,18 @@
 /*
  * capsule.png carries a stray "M" on Keeper's chest from its source image. It is
  * unreadable below about 120 px; at larger sizes wrap Keeper in .lg-keeper and
- * a small heart covers it. The badge's place is a share of the image, so it
- * tracks the mark at every size.
+ * a small heart covers it. The mark spans about x 82-105 and y 100-117 of the
+ * 180 x 175 file; the badge's place is a share of the image, so it tracks the
+ * mark at every size.
  */
 .lg-keeper { position: relative; display: inline-block; line-height: 0; }
 .lg-keeper > img { display: block; width: 100%; height: auto; }
 .lg-keeper::after {
   content: "";
   position: absolute;
-  left: 50%;
-  top: 54%;
-  width: 16%;
+  left: 43%;
+  top: 52.5%;
+  width: 18%;
   aspect-ratio: 1;
   background: no-repeat center / contain url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%23E8EAF6'/%3E%3Cpath d='M16 24c-4.6-3.2-7-5.7-7-8.4 0-2.1 1.6-3.7 3.5-3.7 1.4 0 2.7.8 3.5 2.1.8-1.3 2.1-2.1 3.5-2.1 1.9 0 3.5 1.6 3.5 3.7 0 2.7-2.4 5.2-7 8.4z' fill='%23E8507F'/%3E%3C/svg%3E");
   pointer-events: none;
@@ -178,10 +187,15 @@
 .lg-gate.lg-bounce { animation: none; }
 .lg-gate.lg-bounce .lg-gate-heart { animation: lg-flinch var(--lg-beat-2) ease-out 1; }
 
-/* Freeze: everything eases to still and the colours cool. Put it on the container that holds the fleet. */
-.lg-freeze-ready { transition: filter var(--lg-beat-3) ease-out; }
-.lg-freeze { filter: saturate(.35) brightness(.85) hue-rotate(-12deg); transition: filter var(--lg-beat-3) ease-out; }
-.lg-freeze .lg-float { animation-play-state: paused; }
+/*
+ * Freeze: everything eases to still and the colours cool. Put it on the
+ * container that holds the fleet; give that container .lg-freeze-ready too, so
+ * the thaw eases back the same way.
+ */
+.lg-freeze-ready, .lg-freeze {
+  transition: filter var(--lg-beat-3) ease-out, --lg-float-lift var(--lg-beat-3) ease-out, --lg-float-tilt var(--lg-beat-3) ease-out;
+}
+.lg-freeze { filter: saturate(.35) brightness(.85) hue-rotate(-12deg); --lg-float-lift: 0px; --lg-float-tilt: 0deg; }
 .lg-freeze .lg-gate-arch { stroke: var(--lg-ice); }
 
 /* Visitors who ask for less motion get cuts: no loops, no beats, no fades. */

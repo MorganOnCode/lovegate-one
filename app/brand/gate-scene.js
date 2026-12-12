@@ -76,25 +76,31 @@
       return;
     }
     coin.textContent = `${amount} tADA`;
-    const from = at(agent, .8, .35), mouth = at(gate, .5, .6), door = at(gate, .12, .6), to = at(payee, .5, .3);
+    const from = at(agent, .8, .35), door = at(gate, .12, .6), exit = at(gate, .88, .6), to = at(payee, .5, .3);
     const lift = Math.min(60, stage.clientHeight * .16);
     coin.style.opacity = "1";
     try {
       if (fits) {
         await move(coin, [
           { transform: place(from, .6), opacity: 0 },
-          { transform: place({ x: (from.x + mouth.x) / 2, y: Math.min(from.y, mouth.y) - lift }), opacity: 1, offset: .5 },
-          { transform: place(mouth), opacity: 1 },
+          { transform: place({ x: (from.x + door.x) / 2, y: Math.min(from.y, door.y) - lift }), opacity: 1, offset: .5 },
+          { transform: place(door), opacity: 1 },
         ], BEAT_3, "ease-in-out");
         gate.classList.add("is-pass");
+        // The pass itself: one 320 ms hop through the gate while the heart pulses.
         await Promise.all([
           beat("lg-pass", BEAT_2),
           move(coin, [
-            { transform: place(mouth), opacity: 1 },
-            { transform: place({ x: (mouth.x + to.x) / 2, y: Math.min(mouth.y, to.y) - lift }), opacity: 1, offset: .5 },
-            { transform: place(to, .5), opacity: 0 },
-          ], BEAT_3, SPRING),
+            { transform: place(door), opacity: 1 },
+            { transform: place({ x: (door.x + exit.x) / 2, y: door.y - lift * .6 }, 1.08), opacity: 1, offset: .45 },
+            { transform: place(exit), opacity: 1 },
+          ], BEAT_2, SPRING),
         ]);
+        await move(coin, [
+          { transform: place(exit), opacity: 1 },
+          { transform: place({ x: (exit.x + to.x) / 2, y: Math.min(exit.y, to.y) - lift }), opacity: 1, offset: .5 },
+          { transform: place(to, .5), opacity: 0 },
+        ], BEAT_3, "ease-out");
         left -= amount;
         speak("pass", LINES.pass());
         setTimeout(() => gate.classList.remove("is-pass"), BEAT_3);
@@ -153,6 +159,13 @@
     speak(frozen ? "freeze" : "thaw", frozen ? LINES.freeze() : LINES.thaw());
   }
 
+  const buttons = [...document.querySelectorAll("button[data-act]")];
+  // While a beat plays the buttons say so, instead of looking ready and dropping the press.
+  function setBusy(on) {
+    busy = on;
+    buttons.forEach((b) => { b.disabled = on; });
+  }
+
   async function run(act) {
     if (busy) return;
     if (act === "freeze") return toggleFreeze();
@@ -161,20 +174,21 @@
       speak("freeze", LINES.freeze(), false);
       return;
     }
-    busy = true;
+    setBusy(true);
     try {
       if (act === "pass") await pay(PASS);
       else if (act === "bounce") await pay(OVER);
       else if (act === "boo") await stranger();
     } finally {
-      busy = false;
+      setBusy(false);
     }
   }
 
   async function play(list) {
     for (const act of list) {
       await run(act);
-      await new Promise((r) => setTimeout(r, still.matches ? 0 : 1200));
+      // The pause is reading time for the caption, so it stays when motion is off.
+      await new Promise((r) => setTimeout(r, still.matches ? 2400 : 1200));
     }
   }
 

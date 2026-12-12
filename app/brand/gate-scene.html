@@ -45,6 +45,9 @@
   .acts button:hover { border-color: var(--lg-sel); }
   .acts button:focus-visible { outline: 2px solid var(--lg-link); outline-offset: 2px; }
   .acts button.go { background: var(--lg-blue); border-color: var(--lg-blue); color: #fff; }
+  .acts button:disabled { opacity: .55; cursor: default; }
+  .acts button:disabled:hover { border-color: var(--lg-edge); }
+  .scope { margin: 0 auto; max-width: 620px; text-align: center; font-size: 13px; line-height: 1.45; color: var(--lg-text-3); }
 
   .trail { list-style: none; margin: 0 auto; padding: 0; width: 100%; max-width: 640px; display: flex; flex-direction: column; gap: 6px; }
   .trail li { display: flex; gap: 10px; align-items: baseline; background: var(--lg-panel); border: 1px solid var(--lg-edge); border-radius: 14px; padding: 8px 12px; font-size: 14px; }
@@ -126,11 +129,11 @@
       <g transform="translate(16 18.2) scale(1.35) translate(-16 -17.4)"><path class="lg-gate-heart" d="M16 21.2c-2.9-2-4.4-3.6-4.4-5.3 0-1.3 1-2.3 2.2-2.3.9 0 1.7.5 2.2 1.3.5-.8 1.3-1.3 2.2-1.3 1.2 0 2.2 1 2.2 2.3 0 1.7-1.5 3.3-4.4 5.3z"/></g>
     </svg>
     <img class="lg-mascot pinch payee lg-float" src="cast/crab.png" alt="Pinch, a payee on the list">
-    <span class="lg-keeper guard lg-float"><img class="lg-mascot keeper" src="cast/capsule.png" alt="Keeper, the guardian that can only pause"></span>
+    <span class="lg-keeper guard lg-float"><img class="lg-mascot keeper" src="cast/capsule.png" alt="Keeper, the planned guardian that will only be able to pause"></span>
     <img class="lg-mascot boo" data-boo src="cast/ghost.png" alt="Boo, a stolen key">
     <span class="coin" data-coin aria-hidden="true">12 tADA</span>
     <p class="say" data-say aria-live="polite">Orbit has a key, a 100 tADA budget a day and two payees.</p>
-    <div class="bug" aria-hidden="true">LG1 <small>by Lovegate</small></div>
+    <div class="bug" aria-hidden="true">LG1 <small>by Lovegate · vault payments, sample session</small></div>
     <p class="cap" data-cap>Orbit has a key, a 100 tADA budget a day and two payees.</p>
     <div class="card" data-card hidden>
       <div class="name">LG1<small>by Lovegate</small></div>
@@ -140,11 +143,13 @@
   </div>
 
   <div class="pills">
-    <span class="lg-pill" style="background: var(--lg-tint-blue)">Budget: 100 tADA a day</span>
+    <span class="lg-pill" style="background: var(--lg-tint-blue)">Vault budget: 100 tADA a day</span>
     <span class="lg-pill" style="background: var(--lg-tint-sun)">Key expires in 7 days</span>
     <span class="lg-pill" style="background: var(--lg-tint-mint)">2 payees</span>
     <span class="lg-pill" style="background: var(--lg-tint-rose)">One freeze stops every agent</span>
   </div>
+
+  <p class="scope">The scene shows payments from Orbit's vault, which the chain checks. Orbit's small float, its pocket money, sits outside the gate.</p>
 
   <div class="acts">
     <button type="button" class="go" data-act="pass">Pay Pinch 12 tADA</button>
@@ -158,15 +163,15 @@
   <h2>The cast</h2>
   <div class="cast">
     <figure><div class="pic"><img class="lg-mascot orbit" src="cast/hero.png" alt=""></div><b>Orbit</b><span>The agent. Holds the key and spends inside its budget.</span></figure>
-    <figure><div class="pic"><span class="lg-keeper"><img class="lg-mascot keeper" src="cast/capsule.png" alt=""></span></div><b>Keeper</b><span>The guardian. Can only pause, never spend.</span></figure>
+    <figure><div class="pic"><span class="lg-keeper"><img class="lg-mascot keeper" src="cast/capsule.png" alt=""></span></div><b>Keeper</b><span>The guardian, still being built. Will only pause, never spend. Today you freeze the fleet.</span></figure>
     <figure><div class="pic"><img class="lg-mascot nest" src="cast/planet.png" alt=""></div><b>Nest</b><span>The cold treasury. Stays offline.</span></figure>
     <figure><div class="pic"><img class="lg-mascot dash" src="cast/rocket.png" alt=""></div><b>Dash</b><span>The drip. Carries vested funds from Nest to the vault.</span></figure>
-    <figure><div class="pic"><img class="lg-mascot pinch" src="cast/crab.png" alt=""></div><b>Pinch</b><span>A payee on the list. Gets paid.</span></figure>
-    <figure><div class="pic"><img class="lg-mascot boo" src="cast/ghost.png" alt=""></div><b>Boo</b><span>A stolen key. Bounces off the gate for anyone off the list.</span></figure>
+    <figure><div class="pic"><img class="lg-mascot pinch" src="cast/crab.png" alt=""></div><b>Pinch</b><span>A payee on the vault's list. Gets paid.</span></figure>
+    <figure><div class="pic"><img class="lg-mascot boo" src="cast/ghost.png" alt=""></div><b>Boo</b><span>A stolen key. Its vault payments bounce off the gate for anyone off the list.</span></figure>
     <figure><div class="pic"><img class="lg-mascot scout" src="cast/scout.png" alt=""></div><b>Scout</b><span>A fleet agent with its own key and budget.</span></figure>
     <figure><div class="pic"><img class="lg-mascot fluff" src="cast/fluff.png" alt=""></div><b>Fluff</b><span>A fleet agent with its own key and budget.</span></figure>
     <figure><div class="pic"><img class="lg-mascot astro" src="cast/astro.png" alt=""></div><b>Astro</b><span>A fleet agent with its own key and budget.</span></figure>
-    <figure><div class="pic"><img class="lg-mascot snap" src="cast/camera.png" alt=""></div><b>Snap</b><span>A fleet agent. One freeze stops all four.</span></figure>
+    <figure><div class="pic"><img class="lg-mascot snap" src="cast/camera.png" alt=""></div><b>Snap</b><span>A fleet agent. One freeze stops all four vaults paying.</span></figure>
   </div>
 
   <p class="signoff">Love your agents. <span>Gate their spending.</span></p>

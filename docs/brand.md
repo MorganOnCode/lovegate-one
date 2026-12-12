@@ -9,7 +9,7 @@ The kit is three files and two folders in [`app/brand/`](../app/brand/):
 | [`lovegate.css`](../app/brand/lovegate.css) | Colour, type, shape and motion tokens, the night-sky ground, the mascot size caps, Keeper's cover, the gate drawing and the four motion classes. Every name starts with `lg-`. |
 | [`gate-scene.html`](../app/brand/gate-scene.html) and [`gate-scene.js`](../app/brand/gate-scene.js) | The gate scene: Orbit pays through the gate, an over-budget payment waits for you, a stolen key bounces off, and one freeze stops the fleet. It runs from disk with no build step. |
 | `cast/` | The ten mascot files. |
-| `fonts/` | Space Grotesk and Inter, self-hosted, both under the SIL Open Font License 1.1 (their licence and copyright travel in each file's metadata). |
+| `fonts/` | Space Grotesk and Inter, self-hosted. Both are under the SIL Open Font License 1.1; the upstream licence and copyright notice sit beside each font as `space-grotesk-OFL.txt` and `inter-OFL.txt`, and travel with any copy of the fonts. |
 
 The pitch builds on its own, so `pitch/` keeps its own copy of the tokens. Keep that copy equal to this page.
 
@@ -23,18 +23,20 @@ The pitch builds on its own, so `pitch/` keeps its own copy of the tokens. Keep 
 
 Every character has one job, and each job is one rule LG1 enforces. A person who remembers a mascot also remembers the rule. The cast goes by name on public pages.
 
+The gate stands for the vault rules. The chain checks every payment from an agent's vault; the agent's small float, its pocket money, is outside the gate and the agent spends it freely. So a stolen key can still spend the float, even off the list and after a freeze, up to the loss limit in [`spec/agent-vault.md`](../spec/agent-vault.md). Say "vault payments" wherever the gate refuses something, and never promise that nothing at all can leave.
+
 | Name | File | Job | The rule it stands for |
 |---|---|---|---|
 | Orbit | `hero.png` | The agent. Holds the key and spends inside its budget. | An agent's key pays alone only inside its budget per period, before its expiry. |
-| Keeper | `capsule.png` | The guardian. Can only pause, never spend. | The guardian key can freeze the fleet and do nothing else. |
+| Keeper | `capsule.png` | The guardian, still being built. Will only pause, never spend. | A guardian key that can freeze the fleet and do nothing else (planned; today the owner freezes). |
 | Nest | `planet.png` | The cold treasury. Stays offline. | The treasury key never sits with the agent. |
 | Dash | `rocket.png` | The drip. Carries vested funds from Nest to the vault. | A vesting lock releases funds on a schedule, and only into the vault. |
-| Pinch | `crab.png` | A payee on the list. Gets paid. | The agent pays only addresses on the allow-list. |
-| Boo | `ghost.png` | A stolen key. Bounces off the gate for anyone off the list. | A stolen agent key still cannot pay an address off the list or past the budget. |
+| Pinch | `crab.png` | A payee on the list. Gets paid. | The vault pays only addresses on the allow-list. |
+| Boo | `ghost.png` | A stolen key. Its vault payments bounce off the gate for anyone off the list. | A stolen agent key still cannot make the vault pay an address off the list or past the budget. It can spend the float. |
 | Scout | `scout.png` | A fleet agent with its own key and budget. | Each agent in a fleet has its own limits. |
 | Fluff | `fluff.png` | A fleet agent with its own key and budget. | Each agent in a fleet has its own limits. |
 | Astro | `astro.png` | A fleet agent with its own key and budget. | Each agent in a fleet has its own limits. |
-| Snap | `camera.png` | A fleet agent. One freeze stops all four. | One fleet freeze stops every agent at once. |
+| Snap | `camera.png` | A fleet agent. One freeze stops all four vaults paying. | One fleet freeze stops every agent's vault payments at once. Floats are not frozen. |
 
 Keeper's freeze-only guardian key is still being built. Until it lands, a public page says that you, the owner, freeze the fleet, and does not claim Keeper can do it yet. The gate scene's pill says "One freeze stops every agent" for that reason.
 
@@ -121,11 +123,13 @@ One spring curve and three beats. Everything that moves uses them.
 | Class | Length | What happens | Where it goes |
 |---|---|---|---|
 | `lg-float` | 9 s loop | Rises 12 px and tilts ±3°, ease-in-out, forever. Desync with negative delays. | Each idle mascot |
-| `lg-pass` | 320 ms | A hop through the gate with the spring; the heart pulses once. | The thing that passed, or the gate (`.lg-gate.lg-pass` pulses the heart only) |
+| `lg-pass` | 320 ms | A hop through the gate with the spring; the heart pulses once. In the scene, the coin flies to the gate and on to the payee at beat 3, and only the hop through is 320 ms. | The thing that passed, or the gate (`.lg-gate.lg-pass` pulses the heart only) |
 | `lg-bounce` | 480 ms | A nudge forward 8 px, then a spring back 24 px. | The refused thing, or the gate (`.lg-gate.lg-bounce` makes the heart flinch only) |
-| `lg-freeze` | 640 ms | Eases to still: floats pause and the colours cool. | The container that holds the fleet |
+| `lg-freeze` | 640 ms | Eases to still: the float's lift and tilt ease to zero and the colours cool, both over 640 ms. Unfreezing eases back. | The container that holds the fleet, which also carries `lg-freeze-ready` |
 
-Under `prefers-reduced-motion: reduce`, every loop and beat is off and each change is a cut: the same end state, the same words, no movement. The gate scene's script follows the same setting.
+Under `prefers-reduced-motion: reduce`, every loop and beat is off and each change is a cut: the same end state, the same words, no movement. The gate scene's script follows the same setting, and its autoplay still waits between moments so each caption can be read.
+
+While a beat plays, the scene's buttons are disabled, so a press is never silently dropped.
 
 ## The gate scene
 
@@ -139,6 +143,6 @@ Under `prefers-reduced-motion: reduce`, every loop and beat is off and each chan
 | `gate-scene.html?frame=video&card=title` and `&card=end` | The title and end cards over the scene | The video's first and last frames |
 | `...&play=pass,bounce,boo,freeze` | Plays those beats once, in order, after load | Recording the beats without clicks |
 
-A page that frames the scene can call `window.LovegateScene.run("pass")` (or `"bounce"`, `"boo"`, `"freeze"`). The lines it says are the ones in the voice tables above; change both together.
+A page on the same origin that frames the scene can call `frame.contentWindow.LovegateScene.run("pass")` (or `"bounce"`, `"boo"`, `"freeze"`). The lines it says are the ones in the voice tables above; change both together.
 
-The pills in the scene (100 tADA a day, 7 days, 2 payees) are a sample session, not a promise. A surface that shows a real vault shows its real numbers.
+The pills in the scene (100 tADA a day, 7 days, 2 payees) are a sample session, not a promise. A surface that shows a real vault shows its real numbers. The scene shows vault payments only: its page and embed say so under the pills, and the video frame says so beside the name in its corner.
