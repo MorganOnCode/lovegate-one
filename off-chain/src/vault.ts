@@ -52,6 +52,7 @@ import {
 } from "@contracts-library/meshjs";
 
 import { readAddressUTxOs } from "./providers.js";
+import { ClientRefusal } from "./refusal.js";
 import { bundledBlueprint, findValidator } from "./blueprint.js";
 
 // The agent vault (devex-hackathon): one ContractsLibrary smart wallet per
@@ -1146,7 +1147,7 @@ export class Vault {
 
   private async mustRead(): Promise<VaultState> {
     const v = await this.read();
-    if (!v) throw new Error(`Vault ${this.deployment.name} not found at ${this.address}`);
+    if (!v) throw new ClientRefusal("vault-closed", `Vault ${this.deployment.name} not found at ${this.address}`);
     return v;
   }
 

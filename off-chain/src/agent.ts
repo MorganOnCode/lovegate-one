@@ -15,6 +15,7 @@ import {
 } from "@meshsdk/core";
 
 import { readAddressUTxOs } from "./providers.js";
+import { ClientRefusal } from "./refusal.js";
 import {
   budgetLeft,
   type SpendQuote,
@@ -158,7 +159,7 @@ export class AgentClient {
   async status(): Promise<AgentStatus> {
     const now = await chainTime(this.vault.input.provider);
     const v = await this.vault.read();
-    if (!v) throw new Error(`Vault ${this.vault.deployment.name} is closed or not created`);
+    if (!v) throw new ClientRefusal("vault-closed", `Vault ${this.vault.deployment.name} is closed or not created`);
     const float = await this.floatHoldings();
     const left = budgetLeft(this.vault.deployment, v.state, now);
     const fleet = await this.vault.fleet.read();
@@ -234,7 +235,7 @@ export class AgentClient {
   async pay(to: string, amount: bigint, wait: (txHash: string) => Promise<void>): Promise<PayResult> {
     const d = this.vault.deployment;
     const net = networkConfig(this.vault.input.network);
-    if (!to.startsWith(net.networkId === 0 ? "addr_test1" : "addr1")) throw new Error(`${to} is not an address on this network`);
+    if (!to.startsWith(net.networkId === 0 ? "addr_test1" : "addr1")) throw new ClientRefusal("network", `${to} is not an address on this network`);
     const builder = () => new TxBuilder({ network: this.vault.input.network, provider: this.vault.input.provider });
     const payParts = [output({ address: to, value: [{ unit: this.unit, quantity: amount.toString() }] })];
     const payer = await builder().readPayer(this.wallet);
@@ -251,7 +252,7 @@ export class AgentClient {
     };
     const refillable = (l: InsufficientFundsDetails) => {
       if (l.unit !== this.unit) {
-        throw new Error(`The float lacks ${l.missing} ${l.unit} for this payment, which a refill of ${this.unit} cannot add`);
+        throw new ClientRefusal("float-asset", `The float lacks ${l.missing} ${l.unit} for this payment, which a refill of ${this.unit} cannot add`);
       }
       return l.missing;
     };
@@ -263,7 +264,7 @@ export class AgentClient {
       const params = await this.vault.input.provider.fetchProtocolParameters(Number.NaN);
       const now = await chainTime(this.vault.input.provider);
       const v = await this.vault.read();
-      if (!v) throw new Error(`Vault ${d.name} is closed or not created`);
+      if (!v) throw new ClientRefusal("vault-closed", `Vault ${d.name} is closed or not created`);
       const left = budgetLeft(d, v.state, now);
       // An ADA vault keeps its continuation's minimum ADA; a token vault's ADA
       // never moves on a spend.
@@ -274,9 +275,10 @@ export class AgentClient {
             })
           : 0n;
       const spendable = v.balance - keep;
+      const outflow = async (want: bigint) => (await this.vault.quote(want, {}, fees)).outflow;
       const fits = async (want: bigint) => {
-        const q = await this.vault.quote(want, {}, fees);
-        return q.outflow <= left && q.outflow <= spendable;
+        const o = await outflow(want);
+        return o <= left && o <= spendable;
       };
       const float = (await this.floatHoldings()).budget;
       const target = this.opts.floatTarget !== undefined && this.opts.floatTarget > float ? this.opts.floatTarget - float : 0n;
@@ -285,7 +287,10 @@ export class AgentClient {
       // try can fall short by about that much: add what is still lacking.
       for (let attempt = 0; ; attempt++) {
         if (!(await fits(want))) {
-          throw new Error(`A refill of ${want} ${this.unit} with its fee exceeds the budget left this period (${left}) or what the vault can pay (${spendable})`);
+          throw new ClientRefusal(
+            (await outflow(want)) > left ? "budget-per-period" : "vault-balance",
+            `A refill of ${want} ${this.unit} with its fee exceeds the budget left this period (${left}) or what the vault can pay (${spendable})`,
+          );
         }
         const prepared = await this.vault.prepareSpend(this.wallet, want, { fees });
         const after = utxosAfter(payer.utxos, prepared.built, (o) => o.address === payer.changeAddress);

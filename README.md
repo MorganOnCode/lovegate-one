@@ -379,8 +379,11 @@ vault to the float; above the co-sign amount it waits for the owner),
 `vault_pay` (pay a seller from the float, refilling first when needed) and
 `vault_pending` (its refills waiting for the owner, and until when). Amounts
 are in the budget asset's smallest unit. The vault enforces every limit on
-chain, so a model calling the tools can spend no more than the key may. Point
-an MCP client's server command at:
+chain, so a model calling the tools can spend no more than the key may. A
+refused call answers with its error and a `refusal`: the `rule` that refused
+it (such as `budget-per-period`, `fleet-freeze` or `key-expiry`), whether the
+client or the chain refused it (`by`), `why`, and what to try instead
+(`tryInstead`). Point an MCP client's server command at:
 
 ```bash
 just -f mcp/Justfile serve agent-1
@@ -423,8 +426,11 @@ protocol's.
   on the devnet a third party cranks, and the node refuses the diversions.
 - `mcp/test/mcp.integration.test.ts`: an MCP client calls the four tools
   against a vault on the devnet: budget, a refill, a payment, a refill that
-  waits for the co-sign and shows in the pending list, and a payment refused
-  past the budget.
+  waits for the co-sign and shows in the pending list, and a payment and a
+  refill refused past the budget, each naming the rule that refused it.
+- `mcp/test/refusal.test.ts`: the refusals a devnet run does not reach: a
+  payee on another network, a frozen fleet, an expired key, and a provider
+  fault that is no refusal.
 
 ## Upgrade path
 

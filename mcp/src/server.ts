@@ -2,6 +2,8 @@ import { type AgentClient, chainTime, failureText, type PayResult, type QueueRow
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
+import { chainRefusal, clientRefusal, type Refusal } from "./refusal.js";
+
 // The vault's agent side as MCP tools. The server holds only the agent's key:
 // every limit is enforced on chain by the vault, so a model that calls these
 // tools can spend no more than the vault lets the key spend, and a refill
@@ -21,11 +23,17 @@ const text = (value: unknown) => ({
   content: [{ type: "text" as const, text: JSON.stringify(value, (_k, v) => (typeof v === "bigint" ? v.toString() : v), 2) }],
 });
 
-async function guarded(run: () => Promise<unknown>) {
+/**
+ * A tool's answer, or its error. A refused call also carries `refusal`
+ * (see refusal.ts) beside the error text; `diagnose` names a refusal the
+ * client's own checks did not.
+ */
+async function guarded(run: () => Promise<unknown>, diagnose?: (e: unknown) => Promise<Refusal | null>) {
   try {
     return text(await run());
   } catch (e) {
-    return { ...text({ error: failureText(e) }), isError: true };
+    const refusal = clientRefusal(e) ?? (diagnose ? await diagnose(e) : null);
+    return { ...text({ error: failureText(e), ...(refusal ? { refusal } : {}) }), isError: true };
   }
 }
 
@@ -112,7 +120,7 @@ export function vaultServer(
           }
         }
         return refillView(r);
-      }),
+      }, (e) => chainRefusal(client, e, BigInt(amount))),
   );
 
   server.registerTool(
@@ -124,7 +132,8 @@ export function vaultServer(
         "it holds too little. A payment the budget left cannot cover is refused before any refill.",
       inputSchema: args({ to: z.string().min(1).describe("The seller's address on this network"), amount: units }),
     },
-    async ({ to, amount }) => guarded(async () => payView(await client.pay(to, BigInt(amount), wait))),
+    async ({ to, amount }) =>
+      guarded(async () => payView(await client.pay(to, BigInt(amount), wait)), (e) => chainRefusal(client, e)),
   );
 
   server.registerTool(

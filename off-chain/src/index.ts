@@ -7,4 +7,5 @@ export * from "./deployment.js";
 export * from "./drip.js";
 export * from "./history.js";
 export * from "./providers.js";
+export * from "./refusal.js";
 export * from "./vault.js";

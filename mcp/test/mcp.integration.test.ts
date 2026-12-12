@@ -47,7 +47,7 @@ async function poll<T>(fn: () => Promise<T>, ok: (v: T) => boolean): Promise<T> 
 }
 
 describe.runIf(indexerUrl !== "" && hasBundledBlueprint())("agent vault MCP server on a Yaci devnet", () => {
-  it("checks the budget, refills, pays, waits for a co-sign and refuses past the budget", async () => {
+  it("checks the budget, refills, pays, waits for a co-sign and refuses past the budget, naming the rule", async () => {
     // Provider and wallets from the off-chain package, so they share its Mesh
     // copy: a wallet's UTxO cache is cleared on a submit only through the
     // provider object of the same copy, and a stale cache spends spent inputs.
@@ -176,10 +176,22 @@ describe.runIf(indexerUrl !== "" && hasBundledBlueprint())("agent vault MCP serv
       ],
     });
 
-    // A purchase whose refill passes the budget left is refused, and nothing moves.
+    // A purchase whose refill passes the budget left is refused by the
+    // client, before anything is built, and nothing moves. The refusal names
+    // the rule beside the error text.
     const over = await call("vault_pay", { to: seller.address, amount: (60n * ADA).toString() });
     expect(over.isError).toBe(true);
     expect(over.body.error).toMatch(/exceeds the budget left this period/);
+    expect(over.body.refusal).toEqual({ rule: "budget-per-period", by: "client", why: over.body.error, tryInstead: expect.any(String) });
+    expect((await vault.read())!.utxo.input).toEqual(vaultBefore);
+
+    // A refill past the budget left is refused by the agent rule when the
+    // transaction is evaluated, and nothing moves or is queued for the owner.
+    const overRefill = await call("vault_refill", { amount: (45n * ADA).toString() });
+    expect(overRefill.isError).toBe(true);
+    expect(overRefill.body.refusal).toMatchObject({ rule: "budget-per-period", by: "chain", tryInstead: expect.any(String) });
+    expect(overRefill.body.refusal).toHaveProperty("why", expect.stringContaining((50n * ADA - 5n * ADA - protocolFee).toString()));
+    expect(queued).toHaveLength(1);
     expect((await vault.read())!.utxo.input).toEqual(vaultBefore);
 
     const end = await call("vault_budget");
