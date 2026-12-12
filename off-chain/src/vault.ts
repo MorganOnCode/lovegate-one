@@ -189,7 +189,23 @@ export type VaultDeployment = {
    * signed each earlier spend by the terms then in force.
    */
   earlier?: { rule: string; agent: string; float: string }[];
+  /** What the vault's deployment produced, which `verify-deployment` derives again. */
+  pinned?: VaultPins;
 };
+
+/** A vault's address and script hashes as derived when it was created or last changed. */
+export type VaultPins = {
+  address: string;
+  wallet: string;
+  rule: string;
+  allowList: string;
+  feeCap: string;
+  /** Present once drip-init registered the vault's forwarder. */
+  dripForwarder?: string;
+};
+
+/** A Settings instance's policy and address as derived when it was launched. */
+export type SettingsPins = { policy: string; address: string };
 
 export type ScriptRef = { txHash: string; outputIndex: number };
 

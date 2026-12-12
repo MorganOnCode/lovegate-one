@@ -64,6 +64,13 @@ test-mcp: build-off-chain
 frontend: build-on-chain build-off-chain
     @just -f frontend/Justfile serve
 
+# Rebuild the blueprint, then check offline that every address and script hash
+# the deployment record pins (default: deployments/preprod.json) derives from
+# it. No provider, no key; exits non-zero on any mismatch.
+verify-deployment record="deployments/preprod.json": build-on-chain
+    @echo '{{BOLD + CYAN}}▶ off-chain · verifying {{record}} · MeshJS{{NORMAL}}'
+    @just -f off-chain/Justfile verify-deployment "$(realpath {{quote(record)}})"
+
 # --- Devnet (Yaci DevKit) ---
 test-integration:
     @echo '{{BOLD + CYAN}}▶ devnet · integration test · Yaci DevKit{{NORMAL}}'

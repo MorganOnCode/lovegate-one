@@ -184,6 +184,17 @@ export async function vestingUtxos(input: ChainInput, networkId: 0 | 1): Promise
   return readAddressUTxOs(input.provider, vestingScriptAddress(networkId));
 }
 
+/** The drip forwarder of the vault whose wallet script is `walletHash`: Drip { vault, vault_token_name, vesting }. */
+export function dripForwarderScriptOf(walletHash: string): PlutusScript {
+  if (bundledBlueprint === null) {
+    throw new Error("No blueprint bundled: build the on-chain component first (just build).");
+  }
+  const code = findValidator(bundledBlueprint, "drip_forwarder.withdraw");
+  const vesting = vestingScript();
+  const param = mConStr0([walletHash, VAULT_TOKEN_NAME, resolveScriptHash(vesting.code, vesting.version)]);
+  return { code: applyParamsToScript(code, [param], "Mesh"), version: "V3" };
+}
+
 export class Drip {
   constructor(
     readonly input: ChainInput,
@@ -192,15 +203,9 @@ export class Drip {
     if (vault.deployment.budget.policyId !== "") throw new Error("The vesting drip feeds ADA vaults only");
   }
 
-  /** The forwarder for this vault: Drip { vault, vault_token_name, vesting }. */
+  /** The forwarder for this vault. */
   get script(): PlutusScript {
-    if (bundledBlueprint === null) {
-      throw new Error("No blueprint bundled: build the on-chain component first (just build).");
-    }
-    const code = findValidator(bundledBlueprint, "drip_forwarder.withdraw");
-    const vesting = vestingScript();
-    const param = mConStr0([this.vault.walletHash, VAULT_TOKEN_NAME, resolveScriptHash(vesting.code, vesting.version)]);
-    return { code: applyParamsToScript(code, [param], "Mesh"), version: "V3" };
+    return dripForwarderScriptOf(this.vault.walletHash);
   }
 
   get hash(): string {

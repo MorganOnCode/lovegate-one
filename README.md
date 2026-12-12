@@ -62,7 +62,7 @@ Pictured: the live vault agent-1 in the treasury console, read from preprod.
 | Uses ContractsLibrary | The smart wallet, Settings, recipient allow-list, fee cap and linear vesting scripts of v0.2.0, unmodified; this project adds the `agent_rule` and `drip_forwarder` scripts |
 | `just build`, `just test`, `just frontend` | All three run from the repository root; see [Run it](#run-it) |
 | Tests | 56 Aiken unit and property tests, off-chain unit tests, and a devnet suite that sends every attack in the spec to a node; see [Tests](#tests) |
-| Deployed on a testnet | Two vaults, the fee and fleet Settings and a drip on preprod, with every transaction linked in [Deployed on preprod](#deployed-on-preprod) |
+| Deployed on a testnet | Two vaults, the fee and fleet Settings and a drip on preprod, with every transaction linked in [Deployed on preprod](#deployed-on-preprod); `just verify-deployment` checks the record against the blueprint offline |
 | Specification and security | [`spec/agent-vault.md`](spec/agent-vault.md): actors, transactions, invariants and threat model |
 | Business pitch with profitability | [`pitch/pitch.pdf`](pitch/pitch.pdf), [`pitch/one-pager.pdf`](pitch/one-pager.pdf) and the [talk track](pitch/talk-track.md) |
 | Team | Morgan ([@MorganOnCode](https://github.com/MorganOnCode)) |
@@ -181,6 +181,37 @@ The demo ran on the public preprod test network through Koios's public API,
 with test-only wallets. [`deployments/preprod.json`](deployments/preprod.json)
 is the full record, and the console reads it (`just frontend`).
 
+### Check the record against the blueprint
+
+```bash
+just verify-deployment                       # deployments/preprod.json
+just verify-deployment path/to/record.json   # another record, its path from the repository root
+```
+
+It rebuilds the on-chain blueprint, then derives again, offline, every address
+and script hash the record pins: both Settings policies and addresses, and for
+each vault its address, wallet, `agent_rule`, recipient allow-list and fee-cap
+scripts and its drip forwarder. It also checks that every reference script the
+record lists, keyed by the hash of the script its transaction carried, is one
+of that vault's scripts. It prints one line per value and exits non-zero on any
+mismatch. It reads only the record and the blueprint: no provider, no network,
+no key.
+
+A changed validator, a different library version or an edited address in the
+record makes it fail and name the value, for example:
+
+```
+vault agent-1
+  FAIL  address
+          recorded addr_test1wr4pwc9qesdek4nqk5d7tyntwqsy6w5f4kvc5hw5xcl2kjgq04uph
+          derived  addr_test1wr4pwc9qesdek4nqk5d7tyntwqsy6w5f4kvc5hw5xcl2kjg304uph
+```
+
+The command line writes these pinned values when it launches a Settings
+instance, creates a vault, changes its limits or registers its drip forwarder.
+The `agent_rule` agent-1 used before its limits change is not derived again:
+the record keeps no limits from before a change.
+
 | What | On preprod |
 |------|------------|
 | Vault agent-1 (open, the live example) | [`addr_test1wr4pwc9qes…304uph`](https://preprod.cardanoscan.io/address/addr_test1wr4pwc9qesdek4nqk5d7tyntwqsy6w5f4kvc5hw5xcl2kjg304uph); vault NFT policy [`ea1760a0…3eab49`](https://preprod.cardanoscan.io/tokenPolicy/ea1760a0cc1b9b5660b51be5926b70204d3a89ad998a5dd4363eab49) (token `vault`) |
@@ -236,6 +267,7 @@ and for the devnet tests `npm install -g @bloxbean/yaci-devkit@0.12.0` and `lsof
 just build                               # on-chain blueprint, off-chain library, console
 CARDANO_INIT_REQUIRE_DEVNET=1 just test  # Aiken tests, unit tests, devnet end-to-end suite
 just frontend                            # the treasury console against preprod
+just verify-deployment                   # deployments/preprod.json against the blueprint, offline
 just app                                 # LG1, the user app, beside the landing page
 ```
 
@@ -371,6 +403,9 @@ protocol's.
   rule and property tests over fee amounts and period totals.
 - `off-chain/src/vault.test.ts`: the client against the blueprint, fee and
   loss-limit arithmetic.
+- `off-chain/src/verify.test.ts` and `off-chain/src/verify-blueprint.test.ts`:
+  `just verify-deployment` passes on the preprod record and fails on a tampered
+  vault, seller or Settings address, a missing pin and a changed `agent_rule`.
 - `off-chain/test/vault.integration.test.ts`: the devnet suite. It creates
   vaults, refills, pays sellers, co-signs, freezes and closes, and sends each
   attack in the spec to the node: over budget, backdated period, expired key,

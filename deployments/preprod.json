@@ -7,7 +7,11 @@
     },
     "authKeyHash": "0b22ef1ef8ebb7e3ab3a21372caa3c95c1c57856b3b9ef6781a98b0b",
     "applyDelay": 86400000,
-    "treasury": "addr_test1qq9j9mc7lr4m0cat8gsnwt928j2ur3tc26emnmm8sx5ckz7j2sqsdnph3llu72g9ehwkg7v8pm88yfrphsq5nw6dacds4n4sr3"
+    "treasury": "addr_test1qq9j9mc7lr4m0cat8gsnwt928j2ur3tc26emnmm8sx5ckz7j2sqsdnph3llu72g9ehwkg7v8pm88yfrphsq5nw6dacds4n4sr3",
+    "pinned": {
+      "policy": "96561f3fa55f9ab8421b1d15408effd53b3f3c5faca41db8e3ad3c09",
+      "address": "addr_test1wzt9v8el540e4wzzrvw32sywll2nk0eut7k2g8dcuwknczg4wzpcq"
+    }
   },
   "vaults": [
     {
@@ -52,7 +56,15 @@
           "agent": "0c60a8a95dc6e944c9354ab209bc30dcd1c47175093e91102d6acfe5",
           "float": "addr_test1qqxxp29fthrwj3xfx49tyzduxrwdr3r3w5ynaygs944vlef4supk404deq32gdyun7m9vxhgcd6q27pjv62q08y0heyqw9mzvv"
         }
-      ]
+      ],
+      "pinned": {
+        "address": "addr_test1wr4pwc9qesdek4nqk5d7tyntwqsy6w5f4kvc5hw5xcl2kjg304uph",
+        "wallet": "ea1760a0cc1b9b5660b51be5926b70204d3a89ad998a5dd4363eab49",
+        "rule": "72020c2790037c38be2bad57591b60589d31cb903d733009aeee4f1f",
+        "allowList": "ee30adcfac015a27399bdb39b80ce8780583fc68e4589c4cb9ad54e8",
+        "feeCap": "d264151dc3d97a48b35d1c22eec098b55f5c1bc6076ce9c1e05c9d90",
+        "dripForwarder": "c2405082c4fd779b6283893e7bf68509a94b508e314d732f2d23c30d"
+      }
     },
     {
       "name": "agent-2",
@@ -93,6 +105,13 @@
           "txHash": "a2dc65c35d76b5afebe392e14fa8cee3e02d4079fb09c0d633c4abbc92486cbc",
           "outputIndex": 3
         }
+      },
+      "pinned": {
+        "address": "addr_test1wq7mqjg79fm0p9xg8wv7lhq29023mu99l4qtysm33jy2nggj8dd5w",
+        "wallet": "3db0491e2a76f094c83b99efdc0a2bd51df0a5fd40b243718c88a9a1",
+        "rule": "c44099f0d473c291fa053194ec037a04177eb2855a26af55287c19c1",
+        "allowList": "6c3c73d8c7fac8f2d3a96d7c3d8690bf43585c8b1dc32ff0b9bafa1e",
+        "feeCap": "57db17ada876da4336a427373ccc3372958582063962ac500852b9f8"
       }
     }
   ],
@@ -229,6 +248,10 @@
       "outputIndex": 1
     },
     "authKeyHash": "3eab26d9038c7dfbb272617c78e76dadea6529e98ec8e504bba45b8b",
-    "applyDelay": 0
+    "applyDelay": 0,
+    "pinned": {
+      "policy": "718444387a1cb43132ab4eae0630eb9c22bc31f4ce045cd02cbde656",
+      "address": "addr_test1wpccg3pc0gwtgvfj4d82up3sawwz90p37n8qghxs9j77v4sgyjyg9"
+    }
   }
 }

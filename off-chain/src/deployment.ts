@@ -1,16 +1,16 @@
-import type { SettingsDeployment, VaultContext, VaultDeployment } from "./vault.js";
+import type { SettingsDeployment, SettingsPins, VaultContext, VaultDeployment } from "./vault.js";
 
 // The record of one network's deployment: the protocol fee Settings instance,
 // one owner's fleet Settings instance, the vaults and the transactions that
 // made them. It holds public chain data only (seeds, key hashes, addresses,
-// transaction hashes), so it is committed: deployments/<network>.json. The
+// script hashes, transaction hashes), so it is committed: deployments/<network>.json. The
 // console reads it; the CLI writes it.
 
 export type DeploymentRecord = {
   network: string;
-  protocol: SettingsDeployment & { treasury: string };
+  protocol: SettingsDeployment & { treasury: string; pinned?: SettingsPins };
   /** Absent until the owner runs fleet-init. */
-  fleet?: SettingsDeployment;
+  fleet?: SettingsDeployment & { pinned?: SettingsPins };
   vaults: VaultDeployment[];
   /** Transaction hashes by what they did, in the order they were made. */
   txs: { label: string; txHash: string; at: string }[];

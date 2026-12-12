@@ -7,6 +7,7 @@ import { hasBundledBlueprint } from "./blueprint.js";
 import { Drip, dripSummary, releasable } from "./drip.js";
 import { trailFileName, trailFiles, vaultHistory } from "./history.js";
 import { contextOf, type DeploymentRecord, fleetOf } from "./deployment.js";
+import { dripRegisteredLabel, networkIdOf, settingsPinsOf, vaultPinsOf } from "./verify.js";
 import {
   type ChainProvider,
   createProvider,
@@ -228,7 +229,8 @@ const commands: Record<string, (c: Ctx, args: string[]) => Promise<void>> = {
       current: feeConfigToData(fee),
       applyDelay: Number(delay),
     });
-    const d: DeploymentRecord = { network: name, protocol: { ...deployment, treasury }, vaults: [], txs: [] };
+    const pinned = settingsPinsOf(deployment, networkIdOf(name));
+    const d: DeploymentRecord = { network: name, protocol: { ...deployment, treasury, pinned }, vaults: [], txs: [] };
     const hash = await send(c, built);
     logTx(d, "protocol fee Settings launched", hash, (current) => {
       if (current !== d) throw new Error(`deployments/${name}.json was created meanwhile; this launch (${hash}) is not recorded`);
@@ -249,7 +251,7 @@ const commands: Record<string, (c: Ctx, args: string[]) => Promise<void>> = {
     const hash = await send(c, built);
     logTx(d, "fleet Settings launched", hash, (current) => {
       if (current.fleet) throw new Error(`A fleet was recorded meanwhile; this launch (${hash}) is not recorded`);
-      current.fleet = deployment;
+      current.fleet = { ...deployment, pinned: settingsPinsOf(deployment, networkIdOf(current.network)) };
     });
   },
 
@@ -295,7 +297,7 @@ const commands: Record<string, (c: Ctx, args: string[]) => Promise<void>> = {
     const built = await vault.create(owner, [{ unit: "lovelace", quantity: toLovelace(deposit).toString() }], 5n * ADA);
     logTx(d, `vault ${name} created`, await send(c, built, vault.address), (current) => {
       if (current.vaults.some((v) => v.name === name)) throw new Error(`A vault named ${name} was recorded meanwhile; this one (${vault.address}) is not`);
-      current.vaults.push(plan);
+      current.vaults.push({ ...plan, pinned: vaultPinsOf(plan, contextOf(current), networkIdOf(current.network), false) });
     });
 
     const refs = await vault.publishReferenceScripts(owner);
@@ -325,7 +327,9 @@ const commands: Record<string, (c: Ctx, args: string[]) => Promise<void>> = {
     const { built, deployment } = await vault.changeLimits(await ownerWallet(c), next);
     const hash = await send(c, built, vault.address);
     logTx(d, `vault ${name} limits changed`, hash, (current) => {
-      current.vaults = current.vaults.map((v) => (v.name === name ? deployment : v));
+      const drip = deployment.pinned?.dripForwarder !== undefined;
+      const pinned = vaultPinsOf(deployment, contextOf(current), networkIdOf(current.network), drip);
+      current.vaults = current.vaults.map((v) => (v.name === name ? { ...deployment, pinned } : v));
     });
     console.log(`Vault ${name}: ${showBudget(next, next.maxSpend)} a period, co-sign above ${showBudget(next, next.cosignAbove)}, key until ${new Date(next.expiresAt).toISOString()}`);
   },
@@ -480,7 +484,10 @@ const commands: Record<string, (c: Ctx, args: string[]) => Promise<void>> = {
     if (!name) throw new Error("usage: drip-init <name>");
     const d = record(c);
     const drip = new Drip(c.input, vaultOf(c, d, name));
-    logTx(d, `drip forwarder for ${name} registered (${drip.hash})`, await send(c, await drip.register(await ownerWallet(c))));
+    const hash = await send(c, await drip.register(await ownerWallet(c)));
+    logTx(d, dripRegisteredLabel(name, drip.hash), hash, (current) => {
+      current.vaults = current.vaults.map((v) => (v.name === name && v.pinned ? { ...v, pinned: { ...v.pinned, dripForwarder: drip.hash } } : v));
+    });
   },
 
   /** drip-lock <name> <ada> <days>: the owner locks ADA to vest into the vault over <days>. */
