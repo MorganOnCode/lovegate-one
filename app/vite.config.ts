@@ -10,6 +10,8 @@ export default defineConfig({
       globals: { Buffer: false, global: false, process: false },
     }),
   ],
+  // The server keeps / for the homepage in home/ and serves this client under /app/.
+  base: "/app/",
   build: { outDir: "dist/client", emptyOutDir: true },
   server: { port: 4173, proxy: { "/api": "http://127.0.0.1:4174" } },
 });

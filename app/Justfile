@@ -22,7 +22,7 @@ test: _offchain _install
 keygen: build
     @node dist/keygen.js
 
-# Serve the built client and the API (http://127.0.0.1:4174 by default; APP_PORT moves it).
+# Serve the homepage at /, the built client at /app/ and the API (http://127.0.0.1:4174 by default; APP_PORT moves it).
 serve: build
     @node dist/server.js
 

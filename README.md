@@ -273,7 +273,7 @@ just verify-deployment                   # deployments/preprod.json against the 
 just app                                 # LG1, the user app, beside the landing page
 ```
 
-`just app` serves the user app, LG1 by Lovegate, at `http://127.0.0.1:4174`. It is a separate client from the judges' landing page and the operator console in `frontend/`. Chain writes run only when `.env` points at a local devnet. Sign-in is a CIP-30 wallet; an agent's mnemonic is made with `just -f app/Justfile keygen` and is not sent to the server.
+`just app` serves LG1 by Lovegate at `http://127.0.0.1:4174`: the LG1 homepage at `/` (plain files in `app/home/`) and the user app at `/app/`. It is a separate client from the judges' landing page and the operator console in `frontend/`. Chain writes run only when `.env` points at a local devnet. Sign-in is a CIP-30 wallet; an agent's mnemonic is made with `just -f app/Justfile keygen` and is not sent to the server.
 
 `just frontend` reads `CARDANO_NETWORK` from `.env` (preprod) and a provider
 key from `.env.local`: copy [`.env.example`](.env.example) and set

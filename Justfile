@@ -46,7 +46,7 @@ test-app: build-off-chain
     @echo '{{BOLD + CYAN}}▶ app · testing · Vite + Node{{NORMAL}}'
     @just -f app/Justfile test
 
-# Serve the user app (http://127.0.0.1:4174). Does not start the judges' landing page.
+# Serve the LG1 homepage at / and the user app at /app/ (http://127.0.0.1:4174). Does not start the judges' landing page.
 app:
     @just -f app/Justfile serve
 

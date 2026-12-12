@@ -251,3 +251,51 @@ describe("activity", () => {
     assert.deepEqual(listActivity(db, "acct").map((r) => r.label), ["Fleet unfrozen", "Fleet frozen", "Fleet launched"]);
   });
 });
+
+describe("homepage", () => {
+  // Intent: the captain's uploaded design is the homepage at /, and its demo
+  // links lead to the LG1 app, which moved to /app/.
+  let home = "";
+  let stop = async () => {};
+
+  before(async () => {
+    const started = await start({
+      port: 0,
+      dbPath: join(mkdtempSync(join(tmpdir(), "lg1-home-")), "app.sqlite"),
+      config: {
+        env: { network: "preprod", networkId: 0, provider: { kind: "koios", network: "preprod" } },
+        provider: null,
+        chainWrites: false,
+        reason: "Chain writes need a local devnet.",
+        indexerUrl: null,
+      },
+    });
+    home = started.url;
+    stop = started.close;
+  });
+
+  after(async () => {
+    await stop();
+  });
+
+  it("serves the homepage at / with its stylesheet and characters", async () => {
+    const page = await fetch(`${home}/`);
+    assert.equal(page.status, 200);
+    const html = await page.text();
+    assert.match(html, /<title>LG1 by Lovegate: smart accounts for AI agents and treasuries on Cardano<\/title>/);
+    assert.doesNotMatch(html, /href="\/demo"/);
+    const css = await fetch(`${home}/css/site.css`);
+    assert.equal(css.headers.get("content-type"), "text/css");
+    const hero = await fetch(`${home}/assets/characters/hero.png`);
+    assert.equal(hero.status, 200);
+    assert.equal(hero.headers.get("content-type"), "image/png");
+  });
+
+  it("sends /app to the app and leaves unknown homepage paths a 404", async () => {
+    const app = await fetch(`${home}/app`, { redirect: "manual" });
+    assert.equal(app.status, 301);
+    assert.equal(app.headers.get("location"), "/app/");
+    const missing = await fetch(`${home}/budget`);
+    assert.equal(missing.status, 404);
+  });
+});

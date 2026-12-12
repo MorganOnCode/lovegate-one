@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { readFileSync, existsSync } from "node:fs";
-import { dirname, join, extname } from "node:path";
+import { readFileSync, existsSync, statSync } from "node:fs";
+import { dirname, join, extname, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { queueRow } from "agentic-defi-off-chain";
@@ -43,6 +43,9 @@ import { paymentAddress, paymentKeyHash, verifySignData } from "./verify.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const clientDir = join(here, "client");
+// The homepage is plain files with no build step; the React client is served under APP_BASE.
+const homeDir = resolve(here, "..", "home");
+const APP_BASE = "/app/";
 const SESSION_MS = 12 * 60 * 60 * 1000;
 const NONCE_MS = 10 * 60 * 1000;
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -83,20 +86,38 @@ async function handle(ctx: Ctx, req: IncomingMessage, res: ServerResponse, serve
     send(res, 404, { error: "Not found" });
     return;
   }
-  const file = path === "/" ? "index.html" : path.slice(1);
-  const full = join(clientDir, file);
-  if (existsSync(full) && full.startsWith(clientDir)) {
-    const types: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2" };
-    res.writeHead(200, { "content-type": types[extname(full)] ?? "application/octet-stream" });
-    res.end(readFileSync(full));
+  if (path === APP_BASE.slice(0, -1)) {
+    res.writeHead(301, { location: APP_BASE });
+    res.end();
     return;
   }
-  if (existsSync(join(clientDir, "index.html"))) {
-    res.writeHead(200, { "content-type": "text/html" });
-    res.end(readFileSync(join(clientDir, "index.html")));
+  if (path.startsWith(APP_BASE)) {
+    if (serveFile(res, clientDir, path.slice(APP_BASE.length))) return;
+    // Any other path under the app is a client route, which the React router draws.
+    if (serveFile(res, clientDir, "index.html")) return;
+    send(res, 404, { error: "The client is not built yet" });
     return;
   }
-  send(res, 404, { error: "The client is not built yet" });
+  if (serveFile(res, homeDir, path === "/" ? "index.html" : path.slice(1))) return;
+  send(res, 404, { error: "Not found" });
+}
+
+const TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript",
+  ".css": "text/css",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".woff2": "font/woff2",
+};
+
+function serveFile(res: ServerResponse, root: string, file: string): boolean {
+  const full = resolve(root, file);
+  // resolve() folds "..", so a path that leaves the root fails this prefix check.
+  if (!full.startsWith(root + sep) || !existsSync(full) || !statSync(full).isFile()) return false;
+  res.writeHead(200, { "content-type": TYPES[extname(full)] ?? "application/octet-stream" });
+  res.end(readFileSync(full));
+  return true;
 }
 
 async function api(ctx: Ctx, req: IncomingMessage, res: ServerResponse, path: string, url: URL): Promise<void> {

@@ -31,7 +31,7 @@ agentic-defi/
 ├── off-chain/                  # MeshJS — transaction building & submission
 ├── devnet/                     # Yaci DevKit — local throwaway chain
 ├── frontend/                   # Vite — the operator console and the judges' landing page (just frontend)
-├── app/                        # Vite + Node — LG1, the user app (just app). Does not replace frontend/
+├── app/                        # Vite + Node — LG1: homepage (app/home) and user app (just app). Does not replace frontend/
 ├── mcp/                        # MCP server — the agent's vault as tools (just -f mcp/Justfile serve <name>)
 ├── blueprint/                  # CIP-57 Plutus blueprint (plutus.json lands here after on-chain build)
 ├── spec/                       # Protocol specification (plain Markdown, not executed)
@@ -54,7 +54,7 @@ just -f <dir>/Justfile --list     # see a component's targets
 just -f <dir>/Justfile dev        # run its dev/watch/devnet mode (only where it exists)
 ```
 
-`just -f devnet/Justfile dev` starts a persistent local devnet and writes its connection details into `.env`; off-chain/consumer components then pick it up automatically. `just test-integration` spins the devnet up, runs a smoke test, and tears it down. `just app` serves the user app on port 4174. It reads `.env` and does not write `deployments/`.
+`just -f devnet/Justfile dev` starts a persistent local devnet and writes its connection details into `.env`; off-chain/consumer components then pick it up automatically. `just test-integration` spins the devnet up, runs a smoke test, and tears it down. `just app` serves the LG1 homepage at `/` and the user app at `/app/`, on port 4174. It reads `.env` and does not write `deployments/`.
 
 ## Components
 
