@@ -33,5 +33,4 @@ than `../deployments/<network>.json`, and `--log` another log file.
 the history reader read them on 12 Dec 2026. The tests replay it as the
 guardian's polls would have seen it: the normal day of 12 Dec raises no alarm,
 and a drain replayed from the same recorded spends, compressed into minutes from
-the start of a period,
-fires `burn-speed` and `fleet-wave`.
+the start of a period, fires `burn-speed` and `fleet-wave`.
