@@ -1,0 +1,28 @@
+{
+  "name": "agentic-defi-guardian",
+  "version": "0.0.0",
+  "private": true,
+  "description": "LG1 Guardian: watches every vault's spends, scores them with six fixed rules and an optional Claude judge, and writes an append-only verdict log",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "lg1-guardian": "./dist/main.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.13.0",
+    "agentic-defi-off-chain": "file:../off-chain",
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.0.0",
+    "vitest": "^2.0.0"
+  }
+}

@@ -28,6 +28,15 @@ test-off-chain:
     @echo '{{BOLD + CYAN}}▶ off-chain · testing · MeshJS{{NORMAL}}'
     @just -f off-chain/Justfile test
 
+# --- Guardian: LG1 Guardian, the spend watcher ---
+build-guardian: build-off-chain
+    @echo '{{BOLD + CYAN}}▶ guardian · building · LG1 Guardian{{NORMAL}}'
+    @just -f guardian/Justfile build
+
+test-guardian: build-off-chain
+    @echo '{{BOLD + CYAN}}▶ guardian · testing · LG1 Guardian{{NORMAL}}'
+    @just -f guardian/Justfile test
+
 # --- Frontend (Vite): the operator console ---
 build-frontend: build-off-chain
     @echo '{{BOLD + CYAN}}▶ frontend · building · Vite{{NORMAL}}'
@@ -70,13 +79,13 @@ test-integration:
     @just -f devnet/Justfile test
 
 # --- Aggregate tasks ---
-build: build-on-chain build-off-chain build-frontend build-mcp build-app
+build: build-on-chain build-off-chain build-frontend build-mcp build-app build-guardian
     @echo '{{BOLD + GREEN}}✓ Build complete{{NORMAL}}'
 
 # Build the blueprint first (consumers read ../blueprint/plutus.json), then run
 # each component's tests in role order. A fullstack `protocol` component is the
 # blueprint producer, so it builds and tests first.
-test: build-on-chain test-on-chain test-off-chain test-frontend test-mcp test-app test-integration
+test: build-on-chain test-on-chain test-off-chain test-frontend test-mcp test-app test-guardian test-integration
     @echo '{{BOLD + BLACK + BG_GREEN}}  ✓  All tests passed  {{NORMAL}}'
 
 clean:
@@ -85,6 +94,7 @@ clean:
     just -f frontend/Justfile clean
     just -f mcp/Justfile clean
     just -f app/Justfile clean
+    just -f guardian/Justfile clean
     just -f devnet/Justfile clean
     rm -f blueprint/plutus.json
     @echo '{{BOLD + GREEN}}✓ Clean complete{{NORMAL}}'

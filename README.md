@@ -409,11 +409,13 @@ A new protocol version is a new rule script that owners opt into.
   `lovelace_spending_period_limit` script.
 - [MeshJS](https://meshjs.dev) 2.0.1, [Aiken](https://aiken-lang.org) stdlib and
   fuzz, [Yaci DevKit](https://devkit.yaci.xyz), [Vite](https://vite.dev), the
-  [MCP TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk).
+  [MCP TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk),
+  the [Anthropic TypeScript SDK](https://github.com/anthropics/anthropic-sdk-typescript)
+  (the guardian's optional judge).
 - Everything under `on-chain/lib/agent_vault`, `on-chain/lib/drip`,
   `on-chain/validators/agent_rule*`, `on-chain/validators/drip_forwarder*`,
-  `off-chain/src`, `off-chain/test`, `frontend/`, `mcp/` and
-  `spec/agent-vault.md` was written during the hackathon.
+  `off-chain/src`, `off-chain/test`, `frontend/`, `mcp/`, `guardian/`,
+  `spec/agent-vault.md` and `spec/guardian.md` was written during the hackathon.
 
 ## Status
 
