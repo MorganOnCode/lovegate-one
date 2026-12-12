@@ -83,30 +83,8 @@ offline := "HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 ALL_PRO
 # from aiken.lock, or build/packages lacks a locked package at its version.
 [private]
 _offline-ready:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    refuse() { echo "verify-deployment runs offline and installs nothing: $1; run \`just build\` once first" >&2; exit 2; }
-    [ -x off-chain/node_modules/.bin/tsx ] || refuse "the off-chain dependencies are missing"
-    cd on-chain
-    # pairs <file> <section>: name, version and source of each [[section]]
-    # entry, one line each; a header may carry a comment.
-    pairs() {
-      [ -r "$1" ] || refuse "cannot read on-chain/$1"
-      awk -v s="[[$2]]" '
-        function emit() { if (p) print e["name"], e["version"], e["source"]; delete e }
-        /^[ \t]*\[/ { emit(); h = $0; sub(/#.*/, "", h); gsub(/[ \t]/, "", h); p = (h == s); next }
-        p && /^[ \t]*(name|version|source)[ \t]*=/ {
-          k = $0; sub(/[ \t]*=.*/, "", k); gsub(/[ \t]/, "", k)
-          v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]*#.*$/, "", v); e[k] = v
-        }
-        END { emit() }' "$1" | sort
-    }
-    [ "$(pairs aiken.toml dependencies)" = "$(pairs aiken.lock requirements)" ] || refuse "aiken.toml's dependencies differ from aiken.lock"
-    [ -f build/packages/packages.toml ] || refuse "the Aiken packages are not fetched"
-    [ "$(pairs aiken.lock packages)" = "$(pairs build/packages/packages.toml packages)" ] || refuse "the fetched Aiken packages differ from aiken.lock"
-    for name in $(pairs aiken.lock packages | awk '{ gsub(/"/, "", $1); gsub("/", "-", $1); print $1 }'); do
-      [ -f "build/packages/$name/aiken.toml" ] || refuse "the Aiken package $name is missing"
-    done
+    @[ -x off-chain/node_modules/.bin/tsx ] || { echo 'verify-deployment runs offline and installs nothing: the off-chain dependencies are missing; run `just build` once first' >&2; exit 2; }
+    @node off-chain/scripts/aiken-offline-ready.mjs on-chain
 
 # --- Devnet (Yaci DevKit) ---
 test-integration:
