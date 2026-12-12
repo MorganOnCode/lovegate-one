@@ -1164,7 +1164,7 @@ export class Vault {
   /**
    * `spend`, with the quote and validity the transaction was built from. A
    * build the vault's scripts refuse rethrows the builder's own error with
-   * `chainRefusal` set, named from this spend's inputs (see refusal.ts).
+   * `refusal` set, named from the failed script and this spend's inputs (see refusal.ts).
    */
   async prepareSpend(
     agentWallet: TxWallet,
@@ -1177,7 +1177,7 @@ export class Vault {
       built = await this.builder().build(plan.parts, { payer: agentWallet });
     } catch (err) {
       const refusal = chainRefusal(plan.facts, err);
-      if (refusal && typeof err === "object" && err !== null) Object.assign(err, { chainRefusal: refusal });
+      if (refusal && typeof err === "object" && err !== null) Object.assign(err, { refusal });
       throw err;
     }
     return { built, quote: plan.quote, validUntil: plan.validUntil };
@@ -1290,10 +1290,11 @@ export class Vault {
       facts: {
         unit,
         frozen: (await this.fleet.read(fleet)).frozen,
-        now,
+        validUntil,
         expiresAt: this.deployment.expiresAt,
         outflow: quote.outflow,
         budgetLeft: this.deployment.maxSpend - spentBefore,
+        ruleRedeemer: [s.rule, s.allowList, s.feeCap].map(hashOf).sort().indexOf(this.ruleHash),
       },
     };
   }

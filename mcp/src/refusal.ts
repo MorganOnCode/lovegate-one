@@ -1,4 +1,4 @@
-import type { ChainRefusal, ClientRefusalRule } from "agentic-defi-off-chain";
+import type { ClientRefusalRule, Refusal as OffChainRefusal } from "agentic-defi-off-chain";
 
 /**
  * Why a tool call was refused, for the agent to act on: the rule that refused
@@ -6,7 +6,7 @@ import type { ChainRefusal, ClientRefusalRule } from "agentic-defi-off-chain";
  * scripts when the spend was evaluated), why, and what to try instead.
  */
 export type Refusal = {
-  rule: ClientRefusalRule | ChainRefusal["rule"];
+  rule: OffChainRefusal["rule"];
   by: "client" | "chain";
   why: string;
   tryInstead: string;
@@ -32,13 +32,13 @@ const TRY_INSTEAD: Record<Refusal["rule"], string> = {
  * one copy.
  */
 export function refusalOf(err: unknown): Refusal | null {
-  const e = err as { name?: unknown; rule?: unknown; message?: unknown; chainRefusal?: ChainRefusal } | null;
+  const e = err as { name?: unknown; rule?: unknown; message?: unknown; refusal?: OffChainRefusal } | null;
   if (!e) return null;
   if (e.name === "ClientRefusal" && typeof e.rule === "string" && typeof e.message === "string") {
     const rule = e.rule as ClientRefusalRule;
     return { rule, by: "client", why: e.message, tryInstead: TRY_INSTEAD[rule] };
   }
-  const c = e.chainRefusal;
-  if (c && typeof c.rule === "string" && typeof c.why === "string") return { rule: c.rule, by: "chain", why: c.why, tryInstead: TRY_INSTEAD[c.rule] };
+  const r = e.refusal;
+  if (r && typeof r.rule === "string" && typeof r.why === "string") return { rule: r.rule, by: r.by, why: r.why, tryInstead: TRY_INSTEAD[r.rule] };
   return null;
 }

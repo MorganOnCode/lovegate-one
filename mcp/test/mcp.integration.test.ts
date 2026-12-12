@@ -86,22 +86,20 @@ describe.runIf(indexerUrl !== "" && hasBundledBlueprint())("agent vault MCP serv
     const fleetLaunch = await launchSettingsInstance({ ...input, wallet: owner.wallet, current: fleetConfigData([agent.keyHash]), applyDelay: 0 });
     await send(fleetLaunch.built);
     const ctx = { fleet: fleetLaunch.deployment, protocol: feeLaunch.deployment };
-    const deployment = await planVault(
-      { ...input, ownerWallet: owner.wallet },
-      {
-        name: "agent-mcp",
-        agent: agent.keyHash,
-        float: agent.address,
-        expiresAt: (await chainTime(provider)) + 7 * DAY,
-        budget: ADA_BUDGET,
-        interval: DAY,
-        maxSpend: 50n * ADA,
-        cosignAbove: 20n * ADA,
-        sellers: [seller.address],
-        treasury: treasury.address,
-        maxTxFee: 3n * ADA,
-      },
-    );
+    const terms = {
+      name: "agent-mcp",
+      agent: agent.keyHash,
+      float: agent.address,
+      expiresAt: (await chainTime(provider)) + 7 * DAY,
+      budget: ADA_BUDGET,
+      interval: DAY,
+      maxSpend: 50n * ADA,
+      cosignAbove: 20n * ADA,
+      sellers: [seller.address],
+      treasury: treasury.address,
+      maxTxFee: 3n * ADA,
+    };
+    const deployment = await planVault({ ...input, ownerWallet: owner.wallet }, terms);
     const vault = new Vault(input, deployment, ctx);
     await send(await vault.create(owner.wallet, [{ unit: "lovelace", quantity: (100n * ADA).toString() }]));
 
@@ -199,5 +197,23 @@ describe.runIf(indexerUrl !== "" && hasBundledBlueprint())("agent vault MCP serv
     const end = await call("vault_budget");
     expect(end.body.budgetLeft).toBe((50n * ADA - 5n * ADA - protocolFee).toString());
     await mcp.close();
+
+    // A refill within the budget left but above what the vault holds is
+    // refused by the client before it is built, with the error text it had.
+    const low = new Vault(input, await planVault({ ...input, ownerWallet: owner.wallet }, { ...terms, name: "agent-mcp-low" }), ctx);
+    await send(await low.create(owner.wallet, [{ unit: "lovelace", quantity: (10n * ADA).toString() }]));
+    const lowBefore = (await low.read())!.utxo.input;
+    const [lowClientSide, lowServerSide] = InMemoryTransport.createLinkedPair();
+    await vaultServer(new AgentClient(low, agent.wallet), onChain, async () => []).connect(lowServerSide);
+    const lowMcp = new Client({ name: "devnet-test-low", version: "0.0.0" });
+    await lowMcp.connect(lowClientSide);
+    const r = (await lowMcp.callTool({ name: "vault_refill", arguments: { amount: (15n * ADA).toString() } })) as { content: { text: string }[]; isError?: boolean };
+    expect(r.isError).toBe(true);
+    expect(JSON.parse(r.content[0]!.text)).toEqual({
+      error: "Vault holds too little lovelace",
+      refusal: { rule: "vault-balance", by: "client", why: "Vault holds too little lovelace", tryInstead: expect.any(String) },
+    });
+    expect((await low.read())!.utxo.input).toEqual(lowBefore);
+    await lowMcp.close();
   }, 600_000);
 });

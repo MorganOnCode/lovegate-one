@@ -24,21 +24,23 @@ export class ClientRefusal extends Error {
   constructor(
     readonly rule: ClientRefusalRule,
     message: string,
-    options?: { cause?: unknown },
   ) {
-    super(message, options);
+    super(message);
     this.name = "ClientRefusal";
   }
 }
 
 /**
- * Which of the vault's on-chain checks refused a spend when its scripts were
- * evaluated. The scripts are built without traces, so the rule is named from
- * the inputs the failed spend was built from; "on-chain" when they do not
- * show which check it passed.
+ * Why a spend was refused, attached as `refusal` to an error the client
+ * passes on unchanged (the builder's own, which its callers read by type and
+ * code): which check refused it, whether the client or the vault's scripts,
+ * and why. The scripts are built without traces, so a chain refusal is named
+ * from the failed script and the inputs the spend was built from; "on-chain"
+ * when they do not show which check it passed.
  */
-export type ChainRefusal = {
-  rule: "fleet-freeze" | "key-expiry" | "budget-per-period" | "on-chain";
+export type Refusal = {
+  rule: ClientRefusalRule | "fleet-freeze" | "key-expiry" | "on-chain";
+  by: "client" | "chain";
   why: string;
 };
 
@@ -47,33 +49,49 @@ export type SpendFacts = {
   unit: string;
   /** The fleet Settings read for the spend asks more signers than it has. */
   frozen: boolean;
-  /** The chain time the spend's validity starts at. */
-  now: number;
+  /** The end of the spend's validity (exclusive), which the agent rule compares with the expiry. */
+  validUntil: number;
   expiresAt: number;
   /** What leaves the vault, protocol fee included. */
   outflow: bigint;
   /** The budget left in the spend's period, before it. */
   budgetLeft: bigint;
+  /**
+   * The agent rule's place among the spend's withdrawal (REWARD) redeemers,
+   * which the ledger orders by script hash.
+   */
+  ruleRedeemer: number;
 };
 
 /**
  * The chain's refusal of a spend whose build failed, or null when no script
  * ran and failed: only a build error listing failed scripts (Mesh's
  * EVALUATION_FAILED with failures) is a refusal. An evaluator that could not
- * be reached, or anything after the build, is not.
+ * be reached, or anything after the build, is not. A rule is named only when
+ * the script that checks it is among those that failed: the freeze by the
+ * vault's wallet script (the spend's only SPEND redeemer), the expiry and the
+ * budget by the agent rule's withdrawal.
  */
-export function chainRefusal(facts: SpendFacts, err: unknown): ChainRefusal | null {
+export function chainRefusal(facts: SpendFacts, err: unknown): Refusal | null {
   const e = err as { code?: unknown; details?: { failures?: unknown } } | null;
   if (!e || e.code !== "EVALUATION_FAILED" || !Array.isArray(e.details?.failures) || e.details.failures.length === 0) return null;
-  if (facts.frozen) return { rule: "fleet-freeze", why: "The fleet is frozen, so the vault's wallet script refuses every agent spend." };
-  if (facts.now >= facts.expiresAt) {
-    return { rule: "key-expiry", why: `The agent key expired at ${new Date(facts.expiresAt).toISOString()}; the agent rule refuses spends after it.` };
+  const failed = e.details.failures as { tag?: unknown; index?: unknown }[];
+  const wallet = failed.some((f) => f.tag === "SPEND");
+  const rule = failed.some((f) => f.tag === "REWARD" && f.index === facts.ruleRedeemer);
+  if (wallet && facts.frozen) return { rule: "fleet-freeze", by: "chain", why: "The fleet is frozen, so the vault's wallet script refuses every agent spend." };
+  if (rule && facts.validUntil > facts.expiresAt) {
+    return {
+      rule: "key-expiry",
+      by: "chain",
+      why: `This spend stays valid until ${new Date(facts.validUntil).toISOString()}, past the agent key's expiry at ${new Date(facts.expiresAt).toISOString()}, so the agent rule refuses it.`,
+    };
   }
-  if (facts.outflow > facts.budgetLeft) {
+  if (rule && facts.outflow > facts.budgetLeft) {
     return {
       rule: "budget-per-period",
+      by: "chain",
       why: `This spend takes ${facts.outflow} ${facts.unit} with its protocol fee; ${facts.budgetLeft} is left this period, so the agent rule refuses it.`,
     };
   }
-  return { rule: "on-chain", why: "A script of the vault refused the spend, and what it was built from does not show which limit it passed." };
+  return { rule: "on-chain", by: "chain", why: "A script of the vault refused the spend, and what it was built from does not show which limit it passed." };
 }

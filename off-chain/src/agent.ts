@@ -15,7 +15,7 @@ import {
 } from "@meshsdk/core";
 
 import { readAddressUTxOs } from "./providers.js";
-import { ClientRefusal } from "./refusal.js";
+import { ClientRefusal, type Refusal } from "./refusal.js";
 import {
   budgetLeft,
   type SpendQuote,
@@ -247,7 +247,7 @@ export class AgentClient {
       } catch (err) {
         const e = err as { code?: string; message?: string; details?: InsufficientFundsDetails };
         if (e.code === "INSUFFICIENT_FUNDS" && e.details) return e.details;
-        if (e.code === "OUTPUT_BELOW_MIN_COIN") throw new ClientRefusal("payment-minimum", String(e.message), { cause: err });
+        if (e.code === "OUTPUT_BELOW_MIN_COIN") Object.assign(err as object, { refusal: { rule: "payment-minimum", by: "client", why: String(e.message) } satisfies Refusal });
         throw err;
       }
     };
