@@ -14,6 +14,7 @@ import {
 import { deserializeTx } from "@meshsdk/core-cst";
 
 import { fundOnDevnet, resolveNetwork } from "../src/node.js";
+import { chainTime, periodEnd } from "../src/vault.js";
 
 export const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -30,6 +31,22 @@ export async function poll<T>(
     await wait(ms);
   }
   throw new Error("timed out waiting for the devnet to reach the expected state");
+}
+
+/**
+ * Wait until the chain's time leaves at least `room` ms of its
+ * `interval`-long period, waiting for the next period when less is left, and
+ * return that time. A spend's validity ends at its period's end at the latest
+ * (Vault.spendPlan) and the node refuses it once its slot reaches that end, so
+ * a spend built in a period's last seconds can be refused before any block
+ * takes it.
+ */
+export async function roomInPeriod(provider: YaciProvider, interval: number, room: number): Promise<number> {
+  if (room >= interval) throw new Error(`no period of ${interval} ms leaves ${room} ms of room`);
+  const now = await chainTime(provider);
+  const end = periodEnd(now, interval);
+  if (end - now >= room) return now;
+  return poll(() => chainTime(provider), (time) => time >= end, Math.ceil((end - now) / 1000) + 60, 1000);
 }
 
 export type Account = { wallet: MeshWallet; address: string; keyHash: string };

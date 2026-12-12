@@ -59,6 +59,7 @@ import {
   LetThroughEvaluator,
   nodeReason,
   poll,
+  roomInPeriod,
   submit,
   topup,
   wait,
@@ -531,6 +532,8 @@ function lovelaceAt(utxos: { output: { amount: { unit: string; quantity: string 
       // is counted alone, not added to the first.
       const vaultF = f.vault;
       const feeF = max(1_000_000n, taggedMin(vaultF.walletHash, 1_000_000n));
+      // Leave this spend as long a window as the others get (spendTtlMs).
+      await roomInPeriod(provider, f.deployment.interval, input.spendTtlMs!);
       await submit(provider, await vaultF.spend(agentA.wallet, 1n * ADA));
       const f1 = (await vaultF.read())!.state;
       expect(f1.accSpend).toBe(1n * ADA + feeF);
