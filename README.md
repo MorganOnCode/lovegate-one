@@ -211,7 +211,8 @@ To present this deployment, follow the
 [demo walkthrough](docs/demo-walkthrough.md): it reads the live vaults with no
 keys, follows these transactions in order, and lists the live commands by the
 keys they need. The [video script](docs/video-script.md) has an optional
-three-minute video and a plan for a 20-minute pitch call.
+three-minute video and a plan for a 20-minute pitch call; the three-minute
+video and a 60-second vertical cut are recorded in [`docs/video/`](docs/video/README.md).
 
 ## Measured costs
 

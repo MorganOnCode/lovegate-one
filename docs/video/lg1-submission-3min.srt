@@ -1,0 +1,111 @@
+1
+00:00:00,800 --> 00:00:07,600
+DAOs and team treasuries are starting to let AI agents pay for APIs, data and compute.
+
+2
+00:00:07,600 --> 00:00:12,400
+To do that today, the agent needs a key.
+
+3
+00:00:12,400 --> 00:00:19,800
+And a key has no limit: whoever holds it can take the whole treasury.
+
+4
+00:00:20,000 --> 00:00:27,000
+LG1 gives each agent its own vault: the ContractsLibrary smart wallet, unmodified, plus one script of ours, the agent rule.
+
+5
+00:00:27,000 --> 00:00:34,000
+The chain enforces a budget per period, an owner co-sign above a set amount, a key that expires,
+
+6
+00:00:34,000 --> 00:00:40,500
+and one switch that stops every vault spend.
+
+7
+00:00:40,500 --> 00:00:47,800
+The owner can always close the vault and take back its balance.
+
+8
+00:00:48,000 --> 00:00:55,000
+This is the treasury console, running against preprod with one command: just frontend.
+
+9
+00:00:55,000 --> 00:01:01,500
+Agent-1 has a budget of 30 ADA a day, fees included.
+
+10
+00:01:01,500 --> 00:01:07,800
+The console shows what is left today, and the agent's float,
+
+11
+00:01:07,800 --> 00:01:14,800
+and the loss limit: the most a stolen agent key could ever take before it expires.
+
+12
+00:01:15,000 --> 00:01:21,000
+The agent buys data from a paid API, here a local stand-in.
+
+13
+00:01:21,000 --> 00:01:27,000
+The API answers with an HTTP 402 quote, and the agent pays from its small hot float.
+
+14
+00:01:27,000 --> 00:01:33,000
+When the float runs low, the agent refills itself from the vault, inside its budget.
+
+15
+00:01:33,000 --> 00:01:39,800
+These three payments are on preprod now.
+
+16
+00:01:40,000 --> 00:01:45,000
+Now an agent asks for 100 ADA, over its budget: agent-3, the live demo agent, may take 30 test ADA an hour.
+
+17
+00:01:45,000 --> 00:01:52,000
+The rule script fails, so there is no valid transaction to send.
+
+18
+00:01:52,000 --> 00:01:59,000
+The same happened on preprod for an expired key, and for a spend while the fleet was frozen.
+
+19
+00:01:59,000 --> 00:02:04,800
+Five ADA, inside the budget, passes. Neither command submits anything.
+
+20
+00:02:05,000 --> 00:02:11,000
+A refill above the co-sign amount waits for the owner.
+
+21
+00:02:11,000 --> 00:02:16,000
+Here the owner co-signed a 21 ADA refill.
+
+22
+00:02:16,000 --> 00:02:21,800
+Small spends flow on their own; large ones need a person.
+
+23
+00:02:22,000 --> 00:02:29,000
+Every refill pays a protocol fee from the same script as the limits: half a percent, at least 1 ADA on this ADA vault.
+
+24
+00:02:29,000 --> 00:02:36,000
+In the original demo run, four refills earned the treasury 4.55 ADA.
+
+25
+00:02:36,000 --> 00:02:44,800
+The fee can only rise to a ceiling, and only after a public delay.
+
+26
+00:02:45,000 --> 00:02:49,000
+The transfers shown settled on preprod; the refusals were checked, never sent.
+
+27
+00:02:49,000 --> 00:02:52,500
+Devnet tests send every attack in our spec to a node.
+
+28
+00:02:53,000 --> 00:02:59,600
+LG1: give the agent a budget, not the treasury.
