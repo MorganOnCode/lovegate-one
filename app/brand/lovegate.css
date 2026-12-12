@@ -1,0 +1,194 @@
+/*
+ * LG1 by Lovegate: the brand kit's stylesheet, the one source for the look.
+ * docs/brand.md explains every token and class here. Every name starts with
+ * lg- so this file can sit beside another stylesheet without clashing.
+ * Paths are relative to this file: fonts/ and cast/ live beside it.
+ */
+
+@font-face {
+  font-family: "LG Grotesk";
+  src: url("fonts/space-grotesk.woff2") format("woff2");
+  font-weight: 300 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "LG Inter";
+  src: url("fonts/inter.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+:root {
+  /* Ground and panels */
+  --lg-sky: #120F26;
+  --lg-panel: #1C1838;
+  --lg-raised: #272248;
+  --lg-edge: #3A3466;
+  --lg-deep: #0B0918;
+
+  /* Text */
+  --lg-text: #F3F1FF;
+  --lg-text-2: #BDB8DE;
+  --lg-text-3: #A29DC8;
+  --lg-ink: #151226;
+
+  /* Accents: blue fills buttons; sel marks the selected, the gate and progress */
+  --lg-blue: #2447F9;
+  --lg-sel: #8FA8FF;
+  --lg-link: #9DB2FF;
+  --lg-ok: #5FD6BD;
+  --lg-heart: #E8507F;
+  /* warm marks a refusal, ice a freeze: the gate's two other states */
+  --lg-warm: #FFB37A;
+  --lg-ice: #BFE3FF;
+
+  /* Tints behind dark text, for pills */
+  --lg-tint-blue: #DCE6FF;
+  --lg-tint-sun: #FFE9B8;
+  --lg-tint-mint: #CFEFE8;
+  --lg-tint-rose: #FFDDE6;
+  --lg-tint-peach: #FFE0CC;
+  --lg-tint-lilac: #E9E0FF;
+
+  /* Type */
+  --lg-font-head: "LG Grotesk", "Space Grotesk", "LG Inter", Inter, system-ui, sans-serif;
+  --lg-font-body: "LG Inter", Inter, system-ui, sans-serif;
+
+  /* Shape */
+  --lg-radius-pill: 999px;
+  --lg-radius-card: 24px;
+
+  /* Motion: the soft gate. One curve, three beats. */
+  --lg-spring: cubic-bezier(.34, 1.56, .64, 1);
+  --lg-beat-1: 160ms;
+  --lg-beat-2: 320ms;
+  --lg-beat-3: 640ms;
+  --lg-float-time: 9s;
+  --lg-float-lift: 12px;
+  --lg-float-tilt: 3deg;
+}
+
+/* The night sky: ground colour, a tiled starfield and one violet glow at the top. */
+.lg-sky {
+  background-color: var(--lg-sky);
+  background-image:
+    radial-gradient(1.5px 1.5px at 40px 60px, #fff 50%, transparent 51%),
+    radial-gradient(1px 1px at 220px 180px, #C9D8FF 50%, transparent 51%),
+    radial-gradient(2px 2px at 380px 90px, #FFC9D6 50%, transparent 51%),
+    radial-gradient(1px 1px at 520px 300px, #fff 50%, transparent 51%),
+    radial-gradient(1.5px 1.5px at 130px 380px, #B7F0E3 50%, transparent 51%),
+    radial-gradient(700px 420px at 50% 0, rgba(72, 56, 160, .55), transparent 70%);
+  background-size: 600px 460px, 600px 460px, 600px 460px, 600px 460px, 600px 460px, 100% 900px;
+  background-repeat: repeat, repeat, repeat, repeat, repeat, no-repeat;
+  color: var(--lg-text);
+  font-family: var(--lg-font-body);
+}
+
+.lg-head { font-family: var(--lg-font-head); letter-spacing: -.01em; }
+
+.lg-pill {
+  display: inline-block;
+  padding: 6px 12px;
+  border-radius: var(--lg-radius-pill);
+  font: 600 12px/1.3 var(--lg-font-body);
+  color: var(--lg-ink);
+  background: var(--lg-tint-blue);
+}
+
+/*
+ * Mascots. The files are small (hero.png is 430 x 265, the rest under 200 px)
+ * and blur when enlarged, so each cast class caps the width at its file's own
+ * width; a page sets the width it wants under that cap.
+ */
+.lg-mascot { display: block; height: auto; filter: drop-shadow(0 0 22px rgba(124, 147, 255, .35)); }
+.lg-mascot.orbit { max-width: 430px; }
+.lg-mascot.keeper { max-width: 180px; }
+.lg-mascot.nest { max-width: 150px; }
+.lg-mascot.dash { max-width: 122px; }
+.lg-mascot.pinch { max-width: 144px; }
+.lg-mascot.boo { max-width: 117px; }
+.lg-mascot.scout { max-width: 155px; }
+.lg-mascot.fluff { max-width: 190px; }
+.lg-mascot.astro { max-width: 150px; }
+.lg-mascot.snap { max-width: 170px; }
+
+/*
+ * capsule.png carries a stray "M" on Keeper's chest from its source image. It is
+ * unreadable below about 120 px; at larger sizes wrap Keeper in .lg-keeper and
+ * a small heart covers it. The badge's place is a share of the image, so it
+ * tracks the mark at every size.
+ */
+.lg-keeper { position: relative; display: inline-block; line-height: 0; }
+.lg-keeper > img { display: block; width: 100%; height: auto; }
+.lg-keeper::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 54%;
+  width: 16%;
+  aspect-ratio: 1;
+  background: no-repeat center / contain url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%23E8EAF6'/%3E%3Cpath d='M16 24c-4.6-3.2-7-5.7-7-8.4 0-2.1 1.6-3.7 3.5-3.7 1.4 0 2.7.8 3.5 2.1.8-1.3 2.1-2.1 3.5-2.1 1.9 0 3.5 1.6 3.5 3.7 0 2.7-2.4 5.2-7 8.4z' fill='%23E8507F'/%3E%3C/svg%3E");
+  pointer-events: none;
+}
+
+/*
+ * The gate: the heart-lock mark from app/web/brand.tsx, drawn large. Its paths
+ * keep the mark's 32-unit grid so the small mark and the gate stay one shape.
+ * Put the mark's heart transform on a wrapping <g>, not on .lg-gate-heart:
+ * the beats animate the heart's own transform and would replace it.
+ */
+.lg-gate { overflow: visible; }
+.lg-gate .lg-gate-arch { fill: none; stroke: var(--lg-sel); stroke-width: 1.6; stroke-linecap: round; transition: stroke var(--lg-beat-2) ease-out; }
+.lg-gate .lg-gate-heart { fill: var(--lg-heart); transform-box: fill-box; transform-origin: center; }
+.lg-gate.is-pass .lg-gate-arch { stroke: var(--lg-ok); }
+.lg-gate.is-refused .lg-gate-arch { stroke: var(--lg-warm); }
+
+/* Float: the idle loop. Give each mascot its own negative animation-delay so no two move together. */
+@keyframes lg-float {
+  0%, 100% { transform: translateY(0) rotate(calc(var(--lg-float-tilt) * -1)); }
+  50% { transform: translateY(calc(var(--lg-float-lift) * -1)) rotate(var(--lg-float-tilt)); }
+}
+.lg-float { animation: lg-float var(--lg-float-time) ease-in-out infinite; }
+
+/* Pass: a hop through the gate, and the heart pulses once. */
+@keyframes lg-pass {
+  0% { transform: translateY(0) scale(1); }
+  45% { transform: translateY(-10px) scale(1.08); }
+  100% { transform: translateY(0) scale(1); }
+}
+@keyframes lg-pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.2); }
+}
+.lg-pass { animation: lg-pass var(--lg-beat-2) var(--lg-spring) 1; }
+.lg-gate.lg-pass { animation: none; }
+.lg-pass .lg-gate-heart, .lg-gate.lg-pass .lg-gate-heart { animation: lg-pulse var(--lg-beat-2) var(--lg-spring) 1; }
+
+/* Bounce: a nudge forward, then a spring back 24 px. */
+@keyframes lg-bounce {
+  0% { transform: translateX(0); }
+  30% { transform: translateX(8px); }
+  100% { transform: translateX(-24px); }
+}
+@keyframes lg-flinch {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(.85); }
+}
+.lg-bounce { animation: lg-bounce 480ms var(--lg-spring) 1 forwards; }
+.lg-gate.lg-bounce { animation: none; }
+.lg-gate.lg-bounce .lg-gate-heart { animation: lg-flinch var(--lg-beat-2) ease-out 1; }
+
+/* Freeze: everything eases to still and the colours cool. Put it on the container that holds the fleet. */
+.lg-freeze-ready { transition: filter var(--lg-beat-3) ease-out; }
+.lg-freeze { filter: saturate(.35) brightness(.85) hue-rotate(-12deg); transition: filter var(--lg-beat-3) ease-out; }
+.lg-freeze .lg-float { animation-play-state: paused; }
+.lg-freeze .lg-gate-arch { stroke: var(--lg-ice); }
+
+/* Visitors who ask for less motion get cuts: no loops, no beats, no fades. */
+@media (prefers-reduced-motion: reduce) {
+  .lg-float, .lg-pass, .lg-bounce,
+  .lg-pass .lg-gate-heart, .lg-gate.lg-pass .lg-gate-heart, .lg-gate.lg-bounce .lg-gate-heart {
+    animation: none;
+  }
+  .lg-freeze, .lg-freeze-ready, .lg-gate .lg-gate-arch { transition: none; }
+}

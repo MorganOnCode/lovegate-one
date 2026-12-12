@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The gate scene · LG1 by Lovegate</title>
+<meta name="description" content="Orbit pays through the gate, an over-budget payment waits for you, a stolen key bounces off, and one freeze stops the fleet.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232447F9'/%3E%3Cpath d='M8 25V14a8 8 0 0 1 16 0v11M8 25h16' fill='none' stroke='%23fff' stroke-width='2.4' stroke-linecap='round'/%3E%3Cpath d='M16 21.2c-2.9-2-4.4-3.6-4.4-5.3 0-1.3 1-2.3 2.2-2.3.9 0 1.7.5 2.2 1.3.5-.8 1.3-1.3 2.2-1.3 1.2 0 2.2 1 2.2 2.3 0 1.7-1.5 3.3-4.4 5.3z' fill='%23E8507F'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="lovegate.css">
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body { min-height: 100vh; }
+  .page { max-width: 1120px; margin: 0 auto; padding: 24px 16px 48px; display: flex; flex-direction: column; gap: 20px; }
+
+  .top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .brand { display: inline-flex; align-items: center; gap: 10px; color: var(--lg-text); text-decoration: none; }
+  .brand .tile { width: 36px; height: 36px; border-radius: 10px; background: var(--lg-blue); display: grid; place-items: center; }
+  .brand b { font: 700 22px/1 var(--lg-font-head); }
+  .brand small { font: 600 14px/1 var(--lg-font-head); color: var(--lg-text-2); margin-left: 4px; }
+  .top .where { font-size: 13px; color: var(--lg-text-3); }
+
+  .intro { text-align: center; display: flex; flex-direction: column; gap: 10px; align-items: center; }
+  .intro h1 { margin: 0; font: 700 clamp(30px, 5vw, 52px)/1.05 var(--lg-font-head); letter-spacing: -.02em; }
+  .intro h1 span { color: var(--lg-sel); }
+  .intro p { margin: 0; color: var(--lg-text-2); font-size: 16px; max-width: 620px; }
+
+  /* The stage every surface frames. Positions are shares of the stage so it scales as one drawing. */
+  .stage { position: relative; width: 100%; aspect-ratio: 16 / 7; overflow: hidden; border-radius: var(--lg-radius-card); border: 1px solid var(--lg-edge); background: rgba(11, 9, 24, .55); }
+  .stage .floor { position: absolute; left: 6%; right: 6%; bottom: 14%; height: 1px; background: linear-gradient(90deg, transparent, var(--lg-edge), transparent); }
+  .stage > .lg-mascot { position: absolute; }
+  .stage .agent { left: 5%; bottom: 12%; width: 25%; }
+  .stage .nest { left: 30%; bottom: 13%; width: 7%; animation-delay: -5s; }
+  .stage .payee { right: 7%; bottom: 12%; width: 12%; animation-delay: -3s; }
+  .stage .guard { position: absolute; right: 4%; top: 7%; width: 8%; max-width: 120px; animation-delay: -2s; }
+  .stage .boo { left: 3%; top: 6%; width: 8%; opacity: 0; }
+  .stage .lg-gate { position: absolute; left: 50%; bottom: 12.4%; height: 70%; transform: translateX(-50%); }
+  .stage .coin { position: absolute; left: 0; top: 0; height: 30px; padding: 0 12px; border-radius: var(--lg-radius-pill); display: grid; place-items: center; font: 700 14px/1 var(--lg-font-head); color: var(--lg-ink); background: var(--lg-tint-sun); opacity: 0; white-space: nowrap; z-index: 2; }
+  .stage .say { position: absolute; left: 50%; top: 5%; transform: translateX(-50%); max-width: 64%; background: var(--lg-panel); border: 1px solid var(--lg-edge); border-radius: 16px; padding: 8px 14px; font-size: 14px; line-height: 1.4; text-align: center; z-index: 3; }
+  .stage .bug, .stage .cap, .stage .card { display: none; }
+
+  .pills { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+  .acts { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+  .acts button { font: 600 14px/1 var(--lg-font-body); border-radius: var(--lg-radius-pill); border: 1px solid var(--lg-edge); background: var(--lg-panel); color: var(--lg-text); padding: 12px 18px; cursor: pointer; min-height: 44px; }
+  .acts button:hover { border-color: var(--lg-sel); }
+  .acts button:focus-visible { outline: 2px solid var(--lg-link); outline-offset: 2px; }
+  .acts button.go { background: var(--lg-blue); border-color: var(--lg-blue); color: #fff; }
+
+  .trail { list-style: none; margin: 0 auto; padding: 0; width: 100%; max-width: 640px; display: flex; flex-direction: column; gap: 6px; }
+  .trail li { display: flex; gap: 10px; align-items: baseline; background: var(--lg-panel); border: 1px solid var(--lg-edge); border-radius: 14px; padding: 8px 12px; font-size: 14px; }
+  .trail li i { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--lg-ok); transform: translateY(-1px); }
+  .trail li.no i { background: var(--lg-warm); }
+  .trail li.ice i { background: var(--lg-ice); }
+
+  h2 { margin: 12px 0 0; font: 700 26px/1.1 var(--lg-font-head); text-align: center; }
+  .cast { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+  .cast figure { margin: 0; background: rgba(28, 24, 56, .8); border: 1px solid var(--lg-edge); border-radius: 18px; padding: 14px 10px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+  .cast .pic { height: 120px; display: grid; place-items: center; }
+  .cast .pic img, .cast .pic .lg-keeper { max-height: 120px; width: auto; max-width: 100%; }
+  .cast .pic .lg-keeper img { max-height: 120px; width: auto; }
+  .cast b { font: 700 17px/1.1 var(--lg-font-head); }
+  .cast span { font-size: 13px; line-height: 1.35; color: var(--lg-text-2); }
+  .signoff { text-align: center; margin: 16px 0 0; font: 700 clamp(22px, 3.4vw, 34px)/1.15 var(--lg-font-head); }
+  .signoff span { color: var(--lg-sel); }
+
+  @media (max-width: 640px) {
+    .stage { aspect-ratio: 4 / 3; }
+    .stage .agent { width: 34%; bottom: 13%; }
+    .stage .nest { width: 10%; left: 8%; bottom: auto; top: 34%; }
+    .stage .payee { width: 18%; right: 4%; }
+    .stage .guard { width: 14%; top: 30%; }
+    .stage .boo { width: 13%; }
+    .stage .lg-gate { height: 48%; }
+    .stage .say { position: absolute; left: 3%; right: 3%; top: 3%; max-width: none; transform: none; font-size: 13px; }
+    .cast { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .acts button { flex: 1 1 calc(50% - 8px); }
+  }
+
+  /* ?frame=video: a 16:9 frame for recording, with a burned-in caption and no page around it. */
+  body.video { overflow: hidden; }
+  body.video .page { max-width: none; padding: 0; }
+  body.video .page > :not(.stage) { display: none; }
+  body.video .stage { width: 100vw; height: 100vh; aspect-ratio: auto; border: 0; border-radius: 0; background: radial-gradient(800px 420px at 50% 0, rgba(72, 56, 160, .45), transparent 70%), var(--lg-deep); }
+  body.video .stage .say { display: none; }
+  body.video .stage .bug { display: flex; position: absolute; left: 3%; top: 4%; align-items: center; gap: 8px; font: 700 18px/1 var(--lg-font-head); z-index: 3; }
+  body.video .stage .bug small { font: 600 13px/1 var(--lg-font-head); color: var(--lg-text-2); }
+  body.video .stage .cap { display: block; position: absolute; left: 50%; bottom: 3.5%; transform: translateX(-50%); max-width: 80%; background: rgba(0, 0, 0, .72); color: #fff; font: 500 24px/1.35 var(--lg-font-body); padding: 8px 16px; border-radius: 8px; text-align: center; z-index: 3; }
+  body.video .stage .floor, body.video .stage .agent, body.video .stage .payee, body.video .stage .lg-gate { bottom: 20%; }
+  body.video .stage .nest { bottom: 21%; }
+  body.video .stage .lg-gate { height: 62%; }
+  /* ?card=title or ?card=end: the video's title and end cards, drawn over the scene. */
+  body.video.carded .stage .card { display: flex; position: absolute; inset: 0; flex-direction: column; align-items: center; justify-content: center; gap: 14px; background: rgba(11, 9, 24, .88); z-index: 4; text-align: center; }
+  body.video.carded .stage .bug, body.video.carded .stage .cap { display: none; }
+  .stage .card .name { font: 700 64px/1 var(--lg-font-head); letter-spacing: -.02em; }
+  .stage .card .name small { font-size: 32px; color: var(--lg-text-2); font-weight: 600; margin-left: 8px; }
+  .stage .card .line { font: 700 40px/1.1 var(--lg-font-head); }
+  .stage .card .line span { color: var(--lg-sel); }
+  .stage .card .url { font: 500 20px/1 var(--lg-font-body); color: var(--lg-text-2); }
+
+  /* ?embed=1: the stage, its pills and its buttons only, for a page that frames it. */
+  body.embed .page { padding: 0; gap: 12px; }
+  body.embed .page > .top, body.embed .page > .intro, body.embed .page > h2, body.embed .page > .cast, body.embed .page > .signoff, body.embed .page > .trail { display: none; }
+</style>
+</head>
+<body class="lg-sky">
+<main class="page">
+  <header class="top">
+    <a class="brand" href="https://lovegate.one/">
+      <span class="tile" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 32 32"><path d="M8 25V14a8 8 0 0 1 16 0v11M8 25h16" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/><path d="M16 21.2c-2.9-2-4.4-3.6-4.4-5.3 0-1.3 1-2.3 2.2-2.3.9 0 1.7.5 2.2 1.3.5-.8 1.3-1.3 2.2-1.3 1.2 0 2.2 1 2.2 2.3 0 1.7-1.5 3.3-4.4 5.3z" fill="#FF9DB5"/></svg></span>
+      <span><b>LG1</b><small>by Lovegate</small></span>
+    </a>
+    <span class="where">The gate scene</span>
+  </header>
+
+  <section class="intro">
+    <h1 class="lg-head">Love your agents. <span>Gate their spending.</span></h1>
+    <p>Orbit holds a key with a budget. Inside it, Orbit pays alone. Outside it, you decide.</p>
+  </section>
+
+  <div class="stage lg-freeze-ready" data-stage aria-label="The gate scene: Orbit, the gate, and Pinch, a payee on the list">
+    <div class="floor"></div>
+    <img class="lg-mascot orbit agent lg-float" src="cast/hero.png" alt="Orbit, the agent with the key">
+    <img class="lg-mascot nest lg-float" src="cast/planet.png" alt="Nest, the cold treasury">
+    <svg class="lg-gate" data-gate viewBox="4 3 24 24" role="img" aria-label="The gate: the heart-lock mark">
+      <path class="lg-gate-arch" d="M8 25V14a8 8 0 0 1 16 0v11M6.5 25h19"/>
+      <g transform="translate(16 18.2) scale(1.35) translate(-16 -17.4)"><path class="lg-gate-heart" d="M16 21.2c-2.9-2-4.4-3.6-4.4-5.3 0-1.3 1-2.3 2.2-2.3.9 0 1.7.5 2.2 1.3.5-.8 1.3-1.3 2.2-1.3 1.2 0 2.2 1 2.2 2.3 0 1.7-1.5 3.3-4.4 5.3z"/></g>
+    </svg>
+    <img class="lg-mascot pinch payee lg-float" src="cast/crab.png" alt="Pinch, a payee on the list">
+    <span class="lg-keeper guard lg-float"><img class="lg-mascot keeper" src="cast/capsule.png" alt="Keeper, the guardian that can only pause"></span>
+    <img class="lg-mascot boo" data-boo src="cast/ghost.png" alt="Boo, a stolen key">
+    <span class="coin" data-coin aria-hidden="true">12 tADA</span>
+    <p class="say" data-say aria-live="polite">Orbit has a key, a 100 tADA budget a day and two payees.</p>
+    <div class="bug" aria-hidden="true">LG1 <small>by Lovegate</small></div>
+    <p class="cap" data-cap>Orbit has a key, a 100 tADA budget a day and two payees.</p>
+    <div class="card" data-card hidden>
+      <div class="name">LG1<small>by Lovegate</small></div>
+      <div class="line">Love your agents. <span>Gate their spending.</span></div>
+      <div class="url">lovegate.one</div>
+    </div>
+  </div>
+
+  <div class="pills">
+    <span class="lg-pill" style="background: var(--lg-tint-blue)">Budget: 100 tADA a day</span>
+    <span class="lg-pill" style="background: var(--lg-tint-sun)">Key expires in 7 days</span>
+    <span class="lg-pill" style="background: var(--lg-tint-mint)">2 payees</span>
+    <span class="lg-pill" style="background: var(--lg-tint-rose)">One freeze stops every agent</span>
+  </div>
+
+  <div class="acts">
+    <button type="button" class="go" data-act="pass">Pay Pinch 12 tADA</button>
+    <button type="button" data-act="bounce">Pay Pinch 400 tADA</button>
+    <button type="button" data-act="boo">A stolen key pays a stranger</button>
+    <button type="button" data-act="freeze">Freeze the fleet</button>
+  </div>
+
+  <ol class="trail" data-trail aria-label="Activity trail"></ol>
+
+  <h2>The cast</h2>
+  <div class="cast">
+    <figure><div class="pic"><img class="lg-mascot orbit" src="cast/hero.png" alt=""></div><b>Orbit</b><span>The agent. Holds the key and spends inside its budget.</span></figure>
+    <figure><div class="pic"><span class="lg-keeper"><img class="lg-mascot keeper" src="cast/capsule.png" alt=""></span></div><b>Keeper</b><span>The guardian. Can only pause, never spend.</span></figure>
+    <figure><div class="pic"><img class="lg-mascot nest" src="cast/planet.png" alt=""></div><b>Nest</b><span>The cold treasury. Stays offline.</span></figure>
+    <figure><div class="pic"><img class="lg-mascot dash" src="cast/rocket.png" alt=""></div><b>Dash</b><span>The drip. Carries vested funds from Nest to the vault.</span></figure>
+    <figure><div class="pic"><img class="lg-mascot pinch" src="cast/crab.png" alt=""></div><b>Pinch</b><span>A payee on the list. Gets paid.</span></figure>
+    <figure><div class="pic"><img class="lg-mascot boo" src="cast/ghost.png" alt=""></div><b>Boo</b><span>A stolen key. Bounces off the gate for anyone off the list.</span></figure>
+    <figure><div class="pic"><img class="lg-mascot scout" src="cast/scout.png" alt=""></div><b>Scout</b><span>A fleet agent with its own key and budget.</span></figure>
+    <figure><div class="pic"><img class="lg-mascot fluff" src="cast/fluff.png" alt=""></div><b>Fluff</b><span>A fleet agent with its own key and budget.</span></figure>
+    <figure><div class="pic"><img class="lg-mascot astro" src="cast/astro.png" alt=""></div><b>Astro</b><span>A fleet agent with its own key and budget.</span></figure>
+    <figure><div class="pic"><img class="lg-mascot snap" src="cast/camera.png" alt=""></div><b>Snap</b><span>A fleet agent. One freeze stops all four.</span></figure>
+  </div>
+
+  <p class="signoff">Love your agents. <span>Gate their spending.</span></p>
+</main>
+<script src="gate-scene.js"></script>
+</body>
+</html>
