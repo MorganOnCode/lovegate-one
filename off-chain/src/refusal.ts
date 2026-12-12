@@ -70,7 +70,9 @@ export type SpendFacts = {
  * be reached, or anything after the build, is not. A rule is named only when
  * the script that checks it is among those that failed: the freeze by the
  * vault's wallet script (the spend's only SPEND redeemer), the expiry and the
- * budget by the agent rule's withdrawal.
+ * budget by the agent rule's withdrawal. A spend built with its default
+ * validity ends at the expiry at the latest, so key-expiry comes only from a
+ * spend given a longer window (the CLI's `try <name> <amount> expired`).
  */
 export function chainRefusal(facts: SpendFacts, err: unknown): Refusal | null {
   const e = err as { code?: unknown; details?: { failures?: unknown } } | null;

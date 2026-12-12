@@ -21,7 +21,7 @@ const TRY_INSTEAD: Record<Refusal["rule"], string> = {
   "vault-balance": "Ask the owner to deposit into the vault, or ask for less.",
   "vault-closed": "Nothing can be spent from this vault: ask the owner for an open one.",
   "fleet-freeze": "The owner froze every agent: wait for the owner to unfreeze the fleet; vault_budget shows frozen false once they have.",
-  "key-expiry": "This agent's key has expired: ask the owner for a new key or a later expiry.",
+  "key-expiry": "Keep the spend's validity window within the agent key's expiry (vault_budget shows expiresAt), or ask the owner for a later expiry.",
   "on-chain": "Call vault_budget to compare the limits with this request; if they allow it, ask the owner.",
 };
 

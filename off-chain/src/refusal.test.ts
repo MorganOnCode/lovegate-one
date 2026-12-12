@@ -43,7 +43,8 @@ describe("chainRefusal", () => {
     expect(chainRefusal({ ...facts, frozen: true }, wallet)?.rule).toBe("fleet-freeze");
   });
 
-  it("names the key expiry when the agent rule failed on a validity past the expiry", () => {
+  it("names the key expiry when the agent rule failed on a validity window extended past the expiry", () => {
+    // The ten-minute window runs nine minutes past a key that expires in one.
     const r = chainRefusal({ ...facts, expiresAt: NOW + 60_000 }, rule);
     expect(r?.rule).toBe("key-expiry");
     expect(r?.why).toContain("2026-12-12T15:01:00.000Z");

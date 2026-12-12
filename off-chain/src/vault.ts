@@ -1259,6 +1259,8 @@ export class Vault {
     const signers = opts.signers ?? [this.deployment.agent, ...(quote.needsCosign ? [this.deployment.owner] : [])];
 
     const s = this.scripts;
+    // The agent rule first: its place among the sorted hashes is its REWARD redeemer index.
+    const spenders = [s.rule, s.allowList, s.feeCap].map(hashOf);
     const fleet = await this.fleet.fetch();
     const validUntil = opts.validUntil ??
       Math.min(now + (this.input.spendTtlMs ?? SPEND_TTL_MS), period, this.deployment.expiresAt);
@@ -1294,7 +1296,7 @@ export class Vault {
         expiresAt: this.deployment.expiresAt,
         outflow: quote.outflow,
         budgetLeft: this.deployment.maxSpend - spentBefore,
-        ruleRedeemer: [s.rule, s.allowList, s.feeCap].map(hashOf).sort().indexOf(this.ruleHash),
+        ruleRedeemer: [...spenders].sort().indexOf(spenders[0]!),
       },
     };
   }

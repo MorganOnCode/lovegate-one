@@ -381,7 +381,7 @@ vault to the float; above the co-sign amount it waits for the owner),
 are in the budget asset's smallest unit. The vault enforces every limit on
 chain, so a model calling the tools can spend no more than the key may. A
 refused call answers with its error and a `refusal`: the `rule` that refused
-it (such as `budget-per-period`, `fleet-freeze` or `key-expiry`), whether the
+it (such as `budget-per-period`, `vault-balance` or `fleet-freeze`), whether the
 client or the chain refused it (`by`), `why`, and what to try instead
 (`tryInstead`). Point an MCP client's server command at:
 
