@@ -23,6 +23,7 @@ keygen: build
     @node dist/keygen.js
 
 # Serve the homepage at /, the built client at /app/ and the API (http://127.0.0.1:4174 by default; APP_PORT moves it).
+# Hosted behind a TLS proxy, set APP_PUBLIC_ORIGIN to its https address; an http value is refused.
 serve: build
     @node dist/server.js
 

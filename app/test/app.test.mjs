@@ -289,6 +289,12 @@ describe("homepage", () => {
     const demo = [...html.matchAll(/<a href="([^"]*)"[^>]*>(Open the demo|Try it in the demo|Web app demo)<\/a>/g)];
     assert.equal(demo.length, 6);
     assert.deepEqual([...new Set(demo.map((m) => m[1]))], ["/app/"]);
+    // Review finding preserve-stylesheet-check: the stylesheet the page links is served as CSS.
+    const sheet = html.match(/<link rel="stylesheet" href="(css\/[^"]+)">/);
+    assert.equal(sheet?.[1], "css/site.css");
+    const css = await fetch(`${home}/${sheet[1]}`);
+    assert.equal(css.status, 200);
+    assert.equal(css.headers.get("content-type"), "text/css");
     const hero = await fetch(`${home}/assets/characters/hero.png`);
     assert.equal(hero.headers.get("content-type"), "image/png");
   });
@@ -300,6 +306,10 @@ describe("homepage", () => {
     const budget = await fetch(`${home}/budget?tab=fund`, { redirect: "manual" });
     assert.equal(budget.status, 301);
     assert.equal(budget.headers.get("location"), "/app/budget?tab=fund");
+    // Review finding legacy-bookmark-variants: the old router also matched a trailing slash and any case.
+    const variant = await fetch(`${home}/Settings/?x=1`, { redirect: "manual" });
+    assert.equal(variant.status, 301);
+    assert.equal(variant.headers.get("location"), "/app/settings?x=1");
     const unknown = await fetch(`${home}/no-such-page`);
     assert.equal(unknown.status, 404);
   });
@@ -346,6 +356,53 @@ describe("hosted origin", () => {
       const body = await created.json();
       assert.equal(created.status, 201);
       assert.equal(body.mcp.mcpServers.lg1.env.APP_APPROVALS_URL, "https://lovegate.one/api/approvals");
+    } finally {
+      await started.close();
+    }
+  });
+});
+
+describe("hosted origin must be https", () => {
+  // Intent: review finding public-origin-validation. An http public origin would
+  // send bearer tokens and session cookies in the clear, so the server refuses it.
+  it("refuses to start with an http public origin", () => {
+    assert.throws(
+      () => start({ port: 0, dbPath: join(mkdtempSync(join(tmpdir(), "lg1-http-")), "app.sqlite"), serveClient: false, publicOrigin: "http://lovegate.one" }),
+      /https/,
+    );
+  });
+});
+
+describe("sign-in admission", () => {
+  // Intent: review finding sign-in-admission. One visitor who opens many sign-in
+  // challenges is refused, and a different visitor can still sign in.
+  it("limits challenges per visitor without blocking another visitor", async () => {
+    const started = await start({
+      port: 0,
+      dbPath: join(mkdtempSync(join(tmpdir(), "lg1-admit-")), "app.sqlite"),
+      serveClient: false,
+      publicOrigin: "https://lovegate.one",
+      config: {
+        env: { network: "preprod", networkId: 0, provider: { kind: "koios", network: "preprod" } },
+        provider: null,
+        chainWrites: false,
+        reason: "Chain writes need a local devnet.",
+        indexerUrl: null,
+      },
+    });
+    try {
+      const words = MeshWallet.brew();
+      const wallet = new MeshWallet({ networkId: 0, key: { type: "mnemonic", words: Array.isArray(words) ? words : words.split(" ") } });
+      const address = await wallet.getChangeAddress();
+      const ask = (ip) => fetch(`${started.url}/api/session/nonce`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "cf-connecting-ip": ip },
+        body: JSON.stringify({ address }),
+      });
+      // The per-visitor limit is 20 open challenges.
+      for (let i = 0; i < 20; i++) assert.equal((await ask("203.0.113.7")).status, 200);
+      assert.equal((await ask("203.0.113.7")).status, 429);
+      assert.equal((await ask("198.51.100.9")).status, 200);
     } finally {
       await started.close();
     }

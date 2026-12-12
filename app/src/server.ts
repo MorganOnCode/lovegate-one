@@ -52,6 +52,8 @@ const SESSION_MS = 12 * 60 * 60 * 1000;
 const NONCE_MS = 10 * 60 * 1000;
 // At most this many unfinished sign-in challenges are stored at once (each lives NONCE_MS).
 const MAX_OPEN_NONCES = 10_000;
+// One requester may hold at most this many of them, so it cannot use up the rest for everyone else.
+const MAX_NONCES_PER_SOURCE = 20;
 const HEX64 = /^[0-9a-f]{64}$/;
 const KEY_HASH = /^[0-9a-f]{56}$/;
 const AGENT_NAME = /^[a-z0-9][a-z0-9-]{0,40}$/;
@@ -59,10 +61,13 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 // publicOrigin is the https address people reach this server at, behind a proxy that ends TLS.
 // Without it the request's own address is used, which suits loopback development only.
-type Ctx = { config: AppConfig; db: ReturnType<typeof openDb>; publicOrigin: string | null };
+// challenges holds, per requester, when each of its open sign-in challenges was issued.
+type Ctx = { config: AppConfig; db: ReturnType<typeof openDb>; publicOrigin: string | null; challenges: Map<string, number[]> };
 
 export function start(opts: { port: number; dbPath: string; config?: AppConfig; serveClient?: boolean; publicOrigin?: string }): Promise<{ url: string; close: () => Promise<void> }> {
-  const ctx: Ctx = { config: opts.config ?? loadConfig(), db: openDb(opts.dbPath), publicOrigin: opts.publicOrigin ? new URL(opts.publicOrigin).origin : null };
+  const publicOrigin = opts.publicOrigin ? new URL(opts.publicOrigin) : null;
+  if (publicOrigin && publicOrigin.protocol !== "https:") throw new Error("APP_PUBLIC_ORIGIN must be an https address");
+  const ctx: Ctx = { config: opts.config ?? loadConfig(), db: openDb(opts.dbPath), publicOrigin: publicOrigin?.origin ?? null, challenges: new Map() };
   const server = createServer((req, res) => {
     handle(ctx, req, res, opts.serveClient !== false).catch((err) => {
       const message = err instanceof Error ? err.message : "Request failed";
@@ -93,8 +98,10 @@ async function handle(ctx: Ctx, req: IncomingMessage, res: ServerResponse, serve
     return;
   }
   // The client's routes lived at the root before the homepage took it; old bookmarks still land in the app.
-  if (path === APP_BASE.slice(0, -1) || APP_ROUTES.has(path)) {
-    res.writeHead(301, { location: `${APP_BASE}${path.slice(1).replace(/^app$/, "")}${url.search}` });
+  // React Router matched them ignoring case and a trailing slash, so the redirect does too.
+  const legacy = path.toLowerCase().replace(/\/+$/, "");
+  if (path === APP_BASE.slice(0, -1) || APP_ROUTES.has(legacy)) {
+    res.writeHead(301, { location: `${APP_BASE}${APP_ROUTES.has(legacy) ? legacy.slice(1) : ""}${url.search}` });
     res.end();
     return;
   }
@@ -204,9 +211,12 @@ async function nonce(ctx: Ctx, req: IncomingMessage, res: ServerResponse): Promi
   } catch {
     return send(res, 400, { error: "That is not a payment address" });
   }
-  if (sweepNonces(ctx.db, Date.now()) >= MAX_OPEN_NONCES) return send(res, 429, { error: "Too many sign-ins are in progress. Try again in a few minutes." });
+  const now = Date.now();
+  if (!admitChallenge(ctx, sourceOf(ctx, req), now) || sweepNonces(ctx.db, now) >= MAX_OPEN_NONCES) {
+    return send(res, 429, { error: "Too many sign-ins are in progress. Try again in a few minutes." });
+  }
   const id = randomBytes(16).toString("hex");
-  putNonce(ctx.db, id, address, Date.now() + NONCE_MS);
+  putNonce(ctx.db, id, address, now + NONCE_MS);
   send(res, 200, { nonce: id, message: signMessage(id) });
 }
 
@@ -578,8 +588,27 @@ function originOf(ctx: Ctx, url: URL): string {
   return ctx.publicOrigin ?? `${url.protocol}//${url.host}`;
 }
 
+// Hosted, every request arrives from the Cloudflare tunnel on loopback, which names the visitor
+// in CF-Connecting-IP; without a public origin nothing sets that header, so the socket's peer is used.
+function sourceOf(ctx: Ctx, req: IncomingMessage): string {
+  const forwarded = ctx.publicOrigin ? req.headers["cf-connecting-ip"] : undefined;
+  return (typeof forwarded === "string" && forwarded) || req.socket.remoteAddress || "unknown";
+}
+
+function admitChallenge(ctx: Ctx, source: string, now: number): boolean {
+  for (const [key, times] of ctx.challenges) {
+    const open = times.filter((t) => t > now - NONCE_MS);
+    if (open.length) ctx.challenges.set(key, open);
+    else ctx.challenges.delete(key);
+  }
+  const times = ctx.challenges.get(source) ?? [];
+  if (times.length >= MAX_NONCES_PER_SOURCE) return false;
+  ctx.challenges.set(source, [...times, now]);
+  return true;
+}
+
 function cookieFlags(ctx: Ctx): string {
-  return `HttpOnly; SameSite=Lax; Path=/${ctx.publicOrigin?.startsWith("https:") ? "; Secure" : ""}`;
+  return `HttpOnly; SameSite=Lax; Path=/${ctx.publicOrigin ? "; Secure" : ""}`;
 }
 
 const SECRET_FIELDS = new Set(["mnemonic", "words", "ownerKey", "agentMnemonic", "AGENT_MNEMONIC", "OWNER_MNEMONIC"]);
