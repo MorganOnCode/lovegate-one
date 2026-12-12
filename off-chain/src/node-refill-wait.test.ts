@@ -65,6 +65,8 @@ describe("waiting for a refill whose vault output an owner's limits change spent
   const BEFORE = "4d1e2c3b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f00f";
   const LIMITS = "9c1f0c3b5e6a7d8e9f00112233445566778899aabbccddeeff00112233445566";
   const row = (tx_hash: string, block_height: number) => ({ tx_hash, tx_index: 0, block_height, block_time: 1_796_990_000 });
+  // Transactions on chain whose scripts failed: they moved only collateral.
+  const failed = new Set<string>();
   const moves: Record<string, unknown> = {
     [REFILL]: {
       hash: REFILL,
@@ -94,7 +96,7 @@ describe("waiting for a refill whose vault output an owner's limits change spent
         }
         // Blockfrost's txs/<hash>: the block holding it, by hash and height.
         const placed = { [REFILL]: 4_118_230, [LIMITS]: 4_118_232 }[/^txs\/([0-9a-f]{64})$/.exec(url)?.[1] ?? ""];
-        if (placed) return { hash: url.slice(4), block: placed.toString(16).padStart(64, "b"), block_height: placed, block_time: 1_796_990_000, valid_contract: true };
+        if (placed) return { hash: url.slice(4), block: placed.toString(16).padStart(64, "b"), block_height: placed, block_time: 1_796_990_000, valid_contract: !failed.has(url.slice(4)) };
         const tx = /^txs\/([0-9a-f]{64})\/utxos$/.exec(url)?.[1];
         if (tx && moves[tx]) return moves[tx];
         throw JSON.stringify({ data: { status_code: 404, error: "Not Found" }, headers: {}, status: 404 });
@@ -142,6 +144,43 @@ describe("waiting for a refill whose vault output an owner's limits change spent
       expect(await addressReflects(provider, VAULT, REFILL)).toBe(true);
     } finally {
       moves[LIMITS] = one;
+    }
+  });
+
+  // Review finding: only a transaction whose scripts passed moved what it
+  // names, the refill's own and each one followed after it; and an output
+  // the transaction index reports spent is not current though the address
+  // still lists it.
+  it("is not past a refill whose scripts failed, though the vault lists its output", async () => {
+    failed.add(REFILL);
+    try {
+      expect(await addressReflects(indexer({ current: [REFILL, 3] }), VAULT, REFILL)).toBe(false);
+    } finally {
+      failed.delete(REFILL);
+    }
+  });
+
+  it("is not past the refill through a later transaction whose scripts failed", async () => {
+    failed.add(LIMITS);
+    try {
+      expect(await addressReflects(indexer({ current: [LIMITS, 0] }), VAULT, REFILL)).toBe(false);
+    } finally {
+      failed.delete(LIMITS);
+    }
+  });
+
+  it("is not past the refill while the vault lists its output that the index reports spent, and is once it lists the spender's", async () => {
+    const own = moves[REFILL] as { outputs: Record<string, unknown>[] };
+    const listedBehind = { ...own, outputs: [own.outputs[0], { ...own.outputs[1], consumed_by_tx: LIMITS }] };
+    moves[REFILL] = listedBehind;
+    try {
+      const vaultLists: { current: [string, number] } = { current: [REFILL, 3] };
+      const provider = indexer(vaultLists);
+      expect(await addressReflects(provider, VAULT, REFILL)).toBe(false);
+      vaultLists.current = [LIMITS, 0];
+      expect(await addressReflects(provider, VAULT, REFILL)).toBe(true);
+    } finally {
+      moves[REFILL] = own;
     }
   });
 });

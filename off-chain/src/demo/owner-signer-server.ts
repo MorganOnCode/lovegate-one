@@ -1,6 +1,9 @@
-import { createProvider, deploymentName, describeConnection, loadDeployment, loadEnv, providerEnvFile, resolveNetwork } from "../node.js";
-import { fleetIdentity, requirePublicPreprod } from "./live-boundary.js";
-import { createOwnerSigner } from "./owner-signer.js";
+import { existsSync, renameSync, rmSync, writeFileSync } from "node:fs";
+
+import { txOutcome } from "../chain-wait.js";
+import { createProvider, deploymentName, describeConnection, loadDeployment, loadEnv, pendingPath, providerEnvFile, readPendingQueue, resolveNetwork } from "../node.js";
+import { fleetIdentity, requirePublicPreprod, vaultIdentity } from "./live-boundary.js";
+import { createOwnerSigner, readUnreconciled, UNRECONCILED_FILE } from "./owner-signer.js";
 import { ownerChildEnv, ownerCliRunner } from "./owner-signer-child.js";
 
 // Starts the live demo's owner signer (see owner-signer.ts) on 127.0.0.1.

@@ -50,7 +50,12 @@ const MAX_READS = 10;
 /** The largest page of an address's transactions: Blockfrost's, and Koios's per response. */
 const PAGE = { blockfrost: 100, koios: 1000 };
 
-type Moves = { spends: string[]; outputs: { ref: string; address: string }[] };
+/**
+ * A transaction's spent inputs and outputs, and whether its scripts passed
+ * (`valid`): only a valid transaction spent its inputs and made its outputs.
+ * Undefined until read; Blockfrost's moves do not say it.
+ */
+type Moves = { spends: string[]; outputs: { ref: string; address: string }[]; valid?: boolean };
 type Block = { height: number; hash: string };
 
 /**
@@ -81,6 +86,22 @@ type Search = {
 // checked goes.
 const searchesOf = new WeakMap<object, Map<string, Search>>();
 const SEARCHES_MAX = 64;
+// A transaction's inputs and outputs, per provider, by its hash: what a hash
+// names never changes, so each is read once.
+const ownMovesOf = new WeakMap<object, Map<string, Moves>>();
+
+/** `txMoves` of the transaction a search starts from, with whether its scripts passed, read once per provider. */
+async function ownMoves(provider: ChainProvider, txHash: string): Promise<Moves> {
+  let known = ownMovesOf.get(provider);
+  if (!known) ownMovesOf.set(provider, (known = new Map()));
+  const hit = known.get(txHash);
+  if (hit) return hit;
+  const moves = await txMoves(provider, txHash);
+  moves.valid ??= (await txOutcome(provider, txHash)) === "landed";
+  known.set(txHash, moves);
+  if (known.size > SEARCHES_MAX) known.delete(known.keys().next().value!);
+  return moves;
+}
 
 /**
  * Whether a lookup of a transaction that failed says it is not on chain:
@@ -97,11 +118,51 @@ export function absentOrUnknown(err: unknown): false | null {
 }
 
 /**
+ * Whether Koios's tx_info row says the transaction's scripts passed. A row
+ * can omit valid_contract; Mesh's own lookup (fetchTxInfo) then reads it
+ * from the transaction's matching tx_cbor. Neither saying is an unknown,
+ * which throws.
+ */
+async function koiosValid(p: KoiosProvider, txHash: string, v: unknown): Promise<boolean> {
+  const valid = typeof v === "boolean" ? v : (await p.fetchTxInfo(txHash)).validContract;
+  if (typeof valid !== "boolean") throw new Error(`the lookup of ${txHash} did not say whether its scripts passed`);
+  return valid;
+}
+
+/**
+ * Whether transaction `txHash` is on chain with its scripts passed
+ * ("landed"), on chain with failed scripts, which moved only its collateral
+ * ("failed"), or plainly not there ("absent": a 404; on Koios, an empty
+ * answer to tx_info). Any other answer throws: an unknown is never taken for
+ * either. Mesh's fetchTxInfo also reads the outputs path, whose 404 could
+ * come from that second read, so it is used only for Koios's validity.
+ */
+export async function txOutcome(p: ChainProvider, txHash: string): Promise<"landed" | "failed" | "absent"> {
+  if (p instanceof KoiosProvider) {
+    const rows = (await p.post("tx_info", { _tx_hashes: [txHash] })) as { tx_hash?: unknown; valid_contract?: unknown }[];
+    if (!Array.isArray(rows)) throw new Error("the transaction lookup answered something else");
+    if (rows.length === 0) return "absent";
+    const row = rows.find((r) => r?.tx_hash === txHash);
+    if (!row) throw new Error("the transaction lookup answered for another transaction");
+    return (await koiosValid(p, txHash, row.valid_contract)) ? "landed" : "failed";
+  }
+  let tx: { hash?: unknown; valid_contract?: unknown };
+  try {
+    tx = (await p.get(`txs/${txHash}`)) as typeof tx;
+  } catch (err) {
+    if (absentOrUnknown(err) === false) return "absent";
+    throw err;
+  }
+  if (tx?.hash !== txHash || typeof tx.valid_contract !== "boolean") throw new Error("the transaction lookup did not say whether its scripts passed");
+  return tx.valid_contract ? "landed" : "failed";
+}
+
+/**
  * The block transaction `txHash` is in, by its hash: Blockfrost's txs/<hash>,
  * Koios's tx_info. "absent" only when the provider says plainly there is no
  * such transaction (a 404; on Koios, an empty answer); any other failure throws.
  */
-async function blockOf(provider: ChainProvider, txHash: string): Promise<(Block & { valid?: unknown }) | "absent"> {
+async function blockOf(provider: ChainProvider, txHash: string): Promise<(Block & { valid: boolean }) | "absent"> {
   const koios = provider instanceof KoiosProvider;
   let tx: { hash?: unknown; tx_hash?: unknown; block?: unknown; block_hash?: unknown; block_height?: unknown; valid_contract?: unknown } | undefined;
   try {
@@ -120,7 +181,7 @@ async function blockOf(provider: ChainProvider, txHash: string): Promise<(Block 
   if ((koios ? tx?.tx_hash : tx?.hash) !== txHash || typeof hash !== "string" || !/^[0-9a-f]{64}$/.test(hash) || !Number.isSafeInteger(tx?.block_height)) {
     throw new Error(`no block read for ${txHash}`);
   }
-  return { height: tx!.block_height as number, hash, valid: tx!.valid_contract };
+  return { height: tx!.block_height as number, hash, valid: koios ? await koiosValid(provider as KoiosProvider, txHash, tx!.valid_contract) : tx!.valid_contract === true };
 }
 
 /** A transaction's spent inputs and its outputs, as `txHash#index`, each output with its address. */
@@ -129,6 +190,7 @@ async function txMoves(provider: ChainProvider, txHash: string): Promise<Moves> 
     // tx_info lists collateral and reference inputs apart from `inputs`.
     const [tx] = (await provider.post("tx_info", { _tx_hashes: [txHash], _inputs: true })) as {
       tx_hash?: unknown;
+      valid_contract?: unknown;
       inputs?: { tx_hash?: unknown; tx_index?: unknown }[];
       outputs?: { tx_index?: unknown; payment_addr?: { bech32?: unknown } }[];
     }[];
@@ -136,6 +198,7 @@ async function txMoves(provider: ChainProvider, txHash: string): Promise<Moves> 
     return {
       spends: tx.inputs.map((i) => `${i.tx_hash}#${i.tx_index}`),
       outputs: tx.outputs.map((o) => ({ ref: `${txHash}#${o.tx_index}`, address: String(o.payment_addr?.bech32) })),
+      ...(typeof tx.valid_contract === "boolean" ? { valid: tx.valid_contract } : {}),
     };
   }
   // Blockfrost's list holds collateral and reference inputs too, marked: neither is spent by a valid transaction.
@@ -187,8 +250,13 @@ function follow(s: Search, address: string): void {
   for (let moved = true; moved; ) {
     moved = false;
     for (const [i, t] of s.unplaced.entries()) {
-      if (!t.spends.some((ref) => s.followed.has(ref))) continue;
-      for (const ref of t.spends) s.followed.delete(ref);
+      // Only a transaction whose scripts passed spent what it names: one that
+      // failed, or whose outcome was not read, is no proof of a continuation.
+      if (t.valid !== true || !t.spends.some((ref) => s.followed.has(ref))) continue;
+      for (const ref of t.spends) {
+        s.followed.delete(ref);
+        s.consumed.add(ref);
+      }
       for (const o of t.outputs) if (o.address === address) s.followed.add(o.ref);
       s.unplaced.splice(i, 1);
       moved = true;
@@ -209,17 +277,53 @@ function reflects(s: Pick<Search, "followed" | "consumed">, listed: Set<string>)
   return s.followed.size > 0 && [...s.followed].every((ref) => listed.has(ref)) && ![...s.consumed].some((ref) => listed.has(ref));
 }
 
+/** The reads `noneReportedSpent` makes for `refs`: one per transaction on Blockfrost, one in all on Koios. */
+function spentReads(provider: ChainProvider, refs: Iterable<string>): number {
+  return provider instanceof KoiosProvider ? 1 : new Set([...refs].map((ref) => ref.slice(0, 64))).size;
+}
+
+/**
+ * Whether the transaction index reports none of `refs` spent: Blockfrost's
+ * consumed_by_tx on each one's transaction outputs, Koios's utxo_info
+ * is_spent. An output it reports spent while the outputs view still lists it
+ * shows that view is from before the spend. An output it gives no answer for
+ * is a no; an index that names no spender at all (Yaci) reports none.
+ */
+async function noneReportedSpent(provider: ChainProvider, refs: string[]): Promise<boolean> {
+  if (provider instanceof KoiosProvider) {
+    const rows = (await provider.post("utxo_info", { _utxo_refs: refs, _extended: false })) as { tx_hash?: unknown; tx_index?: unknown; is_spent?: unknown }[];
+    if (!Array.isArray(rows)) return false;
+    return refs.every((ref) => {
+      const row = rows.find((r) => `${r?.tx_hash}#${r?.tx_index}` === ref);
+      return row !== undefined && row.is_spent !== true;
+    });
+  }
+  for (const tx of new Set(refs.map((ref) => ref.slice(0, 64)))) {
+    const t = (await provider.get(`txs/${tx}/utxos`)) as { hash?: unknown; outputs?: { output_index?: unknown; consumed_by_tx?: unknown }[] };
+    if (t?.hash !== tx || !Array.isArray(t.outputs)) return false;
+    for (const ref of refs.filter((r) => r.startsWith(`${tx}#`))) {
+      const out = t.outputs.find((o) => `${tx}#${o?.output_index}` === ref);
+      if (!out || typeof out.consumed_by_tx === "string") return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Whether `address`'s spendable outputs, as the next spend reads them, are
- * past transaction `txHash`: they list an output it made there, or an output
- * of a later transaction that, followed through the address's history from
- * `txHash`'s block, spent one it made there (an owner's limits change
- * spending the vault's continuation). Only inputs are proof that one
- * transaction followed another: history naming `txHash` alone proves
- * nothing, since the history index can be ahead of the outputs view, which
- * then still lists the inputs `txHash` spent. Mesh answers a failed outputs
- * read with an empty list, which shows no such output either. Any other read
- * that fails is a no.
+ * past transaction `txHash`: they list every output it made there, or every
+ * output that later transactions left there, followed through the address's
+ * history from `txHash`'s block by the inputs they spent (an owner's limits
+ * change spending the vault's continuation), and none of the inputs `txHash`
+ * or those transactions spent. Only a transaction whose scripts passed moved
+ * anything, `txHash` and each one followed alike, and only inputs are proof
+ * that one transaction followed another: history naming `txHash` alone
+ * proves nothing, since the history index can be ahead of the outputs view,
+ * which then still lists the inputs `txHash` spent. The outputs the view
+ * lists must also not be reported spent by the transaction index, which can
+ * be ahead of the view the same way. Mesh answers a failed outputs read with
+ * an empty list, which shows no such output either. Any other read that
+ * fails is a no.
  *
  * Each check reads the address's outputs and at most MAX_READS more; the
  * next check goes on where this one stopped.
@@ -229,15 +333,32 @@ export async function addressReflects(provider: ChainProvider, address: string, 
   if (!searches) searchesOf.set(provider, (searches = new Map()));
   const key = `${address} ${txHash}`;
   const listed = new Set((await provider.fetchAddressUTxOs(address)).map((u) => `${u.input.txHash}#${u.input.outputIndex}`));
+  if (listed.size === 0) return false;
+  let reads = 0;
+  // Listing an output of `txHash` shows it on chain: no block needs reading
+  // when the view lists all it left here and none of what it spent, and the
+  // index reports none of those outputs spent since.
   if ([...listed].some((ref) => ref.startsWith(`${txHash}#`))) {
-    searches.delete(key);
-    return true;
+    try {
+      if (!ownMovesOf.get(provider)?.has(txHash)) reads += provider instanceof KoiosProvider ? 1 : 2;
+      const own = await ownMoves(provider, txHash);
+      if (own.valid !== true) return false;
+      const followed = own.outputs.filter((o) => o.address === address).map((o) => o.ref);
+      if (reflects({ followed: new Set(followed), consumed: new Set(own.spends) }, listed)) {
+        reads += spentReads(provider, followed);
+        if (await noneReportedSpent(provider, followed)) {
+          searches.delete(key);
+          return true;
+        }
+      }
+    } catch {
+      return false;
+    }
   }
   if (listed.size === 0) return false;
   // A read that fails keeps the last verified search; only a block shown
   // replaced or gone starts it over.
   try {
-    let reads = 0;
     let kept = searches.get(key);
     // Where this check starts: a transaction of the frontier block, whose
     // block must still be that one when new progress is kept.
@@ -251,11 +372,12 @@ export async function addressReflects(provider: ChainProvider, address: string, 
       }
       anchor = { txHash: kept.done.values().next().value!, hash: kept.frontier.hash };
     } else {
+      const cached = ownMovesOf.get(provider)?.has(txHash);
       const own = await blockOf(provider, txHash);
       // Only a transaction whose scripts passed moved its outputs.
       if (own === "absent" || own.valid !== true) return false;
       const moves = await ownMoves(provider, txHash);
-      reads += 2;
+      reads += 1 + (cached ? 0 : provider instanceof KoiosProvider ? 1 : 2);
       kept = {
         followed: new Set(moves.outputs.filter((o) => o.address === address).map((o) => o.ref)),
         consumed: new Set(moves.spends),
@@ -268,11 +390,30 @@ export async function addressReflects(provider: ChainProvider, address: string, 
     searches.delete(key);
     searches.set(key, kept);
     if (searches.size > SEARCHES_MAX) searches.delete(searches.keys().next().value!);
-    const s: Search = { ...kept, followed: new Set(kept.followed), unplaced: [...kept.unplaced], done: new Set(kept.done) };
+    const s: Search = { ...kept, followed: new Set(kept.followed), consumed: new Set(kept.consumed), unplaced: [...kept.unplaced], done: new Set(kept.done) };
+    const from = s.frontier.height;
+    const fromIndex = s.next;
+    const pages: { txHash: string; height: number; index?: number }[][] = [];
+    // Reads kept back: the frontier's identity, the same pages again and the
+    // anchor's identity (pages.length + 2), and one for the spent report.
+    const room = () => MAX_READS - reads - (pages.length + 2) - 1;
+    // The followed set the index last reported spent: not asked again until it changes.
+    let refuted = "";
+    /** Whether the view is past the followed outputs and the index reports none spent, within the reads left. */
+    const past = async (): Promise<boolean> => {
+      const followed = [...s.followed].sort();
+      if (!reflects(s, listed) || followed.join() === refuted) return false;
+      const cost = spentReads(provider, followed);
+      if (cost > room() + 1) return false;
+      reads += cost;
+      if (await noneReportedSpent(provider, followed)) return true;
+      refuted = followed.join();
+      return false;
+    };
     // What an earlier check followed may be listed now: each followed
     // output's transaction spent one descended from `txHash`'s, as its
-    // inputs showed, so a listed one is on chain after it.
-    if ([...s.followed].some((ref) => listed.has(ref))) {
+    // inputs showed, so listed ones are on chain after it.
+    if (await past()) {
       searches.delete(key);
       return true;
     }
@@ -285,16 +426,12 @@ export async function addressReflects(provider: ChainProvider, address: string, 
     // reached back before the start, where a replacement spender may now
     // sit, replaced the anchor's block, and the search starts over. Reads
     // are kept back for that.
-    const from = s.frontier.height;
-    const fromIndex = s.next;
-    const pages: { txHash: string; height: number; index?: number }[][] = [];
     /** A row of the frontier block was read or skipped: the next check starts after it. */
     const passed = (r: { height: number; index?: number }) => {
       if (r.index !== undefined && r.height === s.frontier.height) s.next = r.index + 1;
     };
     let moved: string | undefined;
     let found = false;
-    const room = () => MAX_READS - reads - (pages.length + 2);
     scan: for (let page = 1; room() > 1; page++) {
       const { rows, full } = await historyPage(provider, address, from, page, fromIndex);
       reads++;
@@ -304,9 +441,14 @@ export async function addressReflects(provider: ChainProvider, address: string, 
           passed(r);
           continue;
         }
-        if (room() < 1) break scan;
+        // Its moves, and its outcome when it spends something followed.
+        if (room() < 2) break scan;
         const moves = await txMoves(provider, r.txHash);
         reads++;
+        if (moves.valid === undefined && moves.spends.some((ref) => s.followed.has(ref))) {
+          moves.valid = (await txOutcome(provider, r.txHash)) === "landed";
+          reads++;
+        }
         if (r.height !== s.frontier.height) {
           // Nothing of an earlier block can spend what a later one made.
           s.frontier = { height: r.height, hash: "" };
@@ -319,7 +461,7 @@ export async function addressReflects(provider: ChainProvider, address: string, 
         passed(r);
         s.unplaced.push(moves);
         follow(s, address);
-        if ([...s.followed].some((ref) => listed.has(ref))) {
+        if (await past()) {
           found = true;
           break scan;
         }
@@ -354,7 +496,7 @@ export async function addressReflects(provider: ChainProvider, address: string, 
       searches.delete(key);
       return false;
     }
-    s.frontier = block;
+    s.frontier = { height: block.height, hash: block.hash };
     searches.set(key, s);
     return false;
   } catch {
@@ -363,13 +505,23 @@ export async function addressReflects(provider: ChainProvider, address: string, 
 }
 
 /**
+ * Wait until a transaction is readable where its next users look: each of
+ * `addresses` lists what it left there and none of what it spent, and the
+ * index reports none of that spent since (see addressReflects). A public
+ * indexer can serve a transaction before an address index catches up, and
+ * a spend built from a listing still showing a spent input is refused.
+ */
+export async function waitPast(provider: ChainProvider, txHash: string, addresses: string[], timeoutMs = 300_000): Promise<void> {
+  for (const address of addresses) {
+    await pollUntil(async () => (await provider.fetchUTxOs(txHash)).length > 0 && (await addressReflects(provider, address, txHash)), txHash, timeoutMs);
+  }
+}
+
+/**
  * Wait until a refill is readable where its next users look: the float's
  * address (a payment builds from it) and the vault's (the budget read and the
- * next refill start from its continuation). Each address index can lag the
- * transaction index on a public provider (see addressReflects).
+ * next refill start from its continuation).
  */
 export async function waitForRefill(provider: ChainProvider, txHash: string, vault: { address: string; deployment: { float: string } }): Promise<void> {
-  for (const address of [vault.deployment.float, vault.address]) {
-    await pollUntil(async () => (await provider.fetchUTxOs(txHash)).length > 0 && (await addressReflects(provider, address, txHash)), txHash, 300_000);
-  }
+  await waitPast(provider, txHash, [vault.deployment.float, vault.address]);
 }

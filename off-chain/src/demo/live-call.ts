@@ -1,7 +1,8 @@
 import { KoiosProvider, type NetworkInput, output, type Signer, TxBuilder, validity } from "@meshsdk/core";
 
+import { txOutcome } from "../chain-wait.js";
 import { addressReflects, type ChainProvider } from "../node.js";
-import { absentOrUnknown, type RefillHold, type Seen, signCallKeepingReserve } from "./live-round.js";
+import { type RefillHold, type Seen, signCallKeepingReserve } from "./live-round.js";
 
 /** How long a call payment stays valid, in one-second slots: as long as a refill (SPEND_TTL_MS). */
 export const CALL_VALIDITY_SLOTS = 600;
@@ -58,34 +59,50 @@ export async function sendCallPayment(
   const payment = call.signed;
   // Signed, not yet sent: the panel's Signed stage is this moment.
   onSigned(payment.txHash);
+  // What it moves is kept with its hold from before its bytes leave, so a lost answer loses neither.
   return hold.send(() => payment.submit().then(() => ({ status: "submitted" as const, txHash: payment.txHash, fee: BigInt(payment.fee) })), {
     amount: price.toString(),
+    fee: BigInt(payment.fee).toString(),
   });
 }
 
 /**
- * One transaction's own lookup: true when it answers with that transaction
- * and its scripts passed, "failed" when it is on chain with failed scripts
- * (only its collateral moved), false only when the provider says plainly
- * that there is none (a 404 for its path; on Koios, an empty answer to
- * tx_info for that one hash), null for anything else, a missing validity
- * included. Mesh's fetchTxInfo also reads the outputs path, so its 404 could
- * come from that second read; it is not used.
+ * One transaction's own lookup, as the owner signer reads it (txOutcome):
+ * true when it is on chain and its scripts passed, "failed" when it is on
+ * chain with failed scripts (only its collateral moved), false only when the
+ * provider says plainly that there is none, null for anything else, a
+ * validity neither tx_info nor the transaction's own bytes give included.
  */
 export async function txLookup(provider: ChainProvider, txHash: string): Promise<Seen> {
-  const valid = (v: unknown): Seen => (v === true ? true : v === false ? "failed" : null);
+  try {
+    const outcome = await txOutcome(provider, txHash);
+    return outcome === "landed" ? true : outcome === "failed" ? "failed" : false;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Who spent output `ref` (`txHash#index`), as the transaction index says: a
+ * transaction hash, null when it is unspent, undefined when it cannot tell
+ * (a failed read, or an index that names no spender: Koios says only that
+ * it is spent, Yaci nothing). Read after a held transaction's validity
+ * ended, it corroborates that the transaction is not on chain: had it
+ * landed, its input would be spent by it.
+ */
+export async function inputSpender(provider: ChainProvider, ref: string): Promise<string | null | undefined> {
+  const [tx, index] = [ref.slice(0, 64), Number(ref.slice(65))];
   try {
     if (provider instanceof KoiosProvider) {
-      const rows = (await provider.post("tx_info", { _tx_hashes: [txHash] })) as { tx_hash?: unknown; valid_contract?: unknown }[];
-      if (!Array.isArray(rows)) return null;
-      if (rows.length === 0) return false;
-      const row = rows.find((r) => r?.tx_hash === txHash);
-      return row ? valid(row.valid_contract) : null;
+      const rows = (await provider.post("utxo_info", { _utxo_refs: [ref], _extended: false })) as { tx_hash?: unknown; tx_index?: unknown; is_spent?: unknown }[];
+      const row = Array.isArray(rows) ? rows.find((r) => r?.tx_hash === tx && r.tx_index === index) : undefined;
+      return row?.is_spent === false ? null : undefined;
     }
-    const tx = (await provider.get(`txs/${txHash}`)) as { hash?: unknown; valid_contract?: unknown } | undefined;
-    return tx?.hash === txHash ? valid(tx.valid_contract) : null;
-  } catch (err) {
-    return provider instanceof KoiosProvider ? null : absentOrUnknown(err);
+    const t = (await provider.get(`txs/${tx}/utxos`)) as { hash?: unknown; outputs?: { output_index?: unknown; consumed_by_tx?: unknown }[] };
+    const out = t?.hash === tx && Array.isArray(t.outputs) ? t.outputs.find((o) => o?.output_index === index) : undefined;
+    return typeof out?.consumed_by_tx === "string" ? out.consumed_by_tx : out?.consumed_by_tx === null ? null : undefined;
+  } catch {
+    return undefined;
   }
 }
 

@@ -1,5 +1,9 @@
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { describe, expect, it } from "vitest";
 
+import { liveRound, RefillHold, sendRefill } from "./live-round.js";
 import { liveStatus } from "./live-status.js";
 
 // The approved console design maps the live agent's log lines to what the
@@ -345,13 +349,97 @@ describe("the live agent's status, read from its log", () => {
       ...start,
       `2026-12-11T10:14:00Z refill ${REFILL} landed: 5.00 ADA, fee 0.05 ADA`,
       `2026-12-11T10:14:30Z refill ${REFILL} landed: 5.00 ADA, fee 0.05 ADA`,
-      `2026-12-11T10:15:00Z payment ${PAY} is on chain: 1.00 ADA`,
+      `2026-12-11T10:15:00Z payment ${PAY} is on chain: 1.00 ADA, fee 0.17 ADA`,
       `2026-12-11T10:15:01Z seller receipt for payment ${PAY}: already redeemed`,
     ];
     const s = liveStatus(lines, T("2026-12-11T10:15:02Z"));
     expect(s.events.filter((e) => e.kind === "refill").map((e) => [e.amount, e.fee])).toEqual([[5, 0.05]]);
     expect(s.payments).toEqual([{ at: T("2026-12-11T10:15:00Z"), hash: PAY, amount: 1 }]);
     expect(s.events.at(-1)?.text).toBe("Paid the seller 1 ADA for a call. The seller had already sent the data.");
+  });
+
+  // Review finding: a retried receipt that succeeded must replace the
+  // failure shown first on the same payment, which moves no money again.
+  it("shows a retried seller receipt's latest answer on its payment, with the payment counted once", () => {
+    const lines = [
+      ...start,
+      `2026-12-11T10:14:00Z payment ${PAY} confirmed`,
+      `2026-12-11T10:14:01Z seller receipt for payment ${PAY}: unavailable`,
+      `2026-12-11T10:14:31Z seller receipt for payment ${PAY}: pending`,
+    ];
+    expect(liveStatus(lines, T("2026-12-11T10:14:32Z")).events.at(-1)?.text).toBe("Paid the seller 1 ADA for a call. The seller is still checking the payment.");
+    lines.push(`2026-12-11T10:15:01Z seller receipt for payment ${PAY}: served`);
+    const s = liveStatus(lines, T("2026-12-11T10:15:02Z"));
+    expect(s.events.filter((e) => e.kind === "pay").map((e) => e.text)).toEqual(["Paid the seller 1 ADA for a call. The seller sent the data."]);
+    expect(s.payments).toHaveLength(1);
+  });
+
+  // Review finding: rounds held on an unsettled transaction can fill the
+  // log's tail; the lines the agent writes then still name its vault and pace.
+  it("knows the loop's vault and pace from a tail made only of the agent's own held-round lines", async () => {
+    const produced: string[] = [];
+    const held = new RefillHold(async () => 0);
+    held.dispatching(PAY, 600);
+    for (let n = 40; n < 43; n++) {
+      await liveRound(n, {
+        refills: { hold: new RefillHold(async () => 0), seen: async () => null },
+        payments: { hold: held, seen: async () => null },
+        serve: async () => {},
+        waiting: async () => undefined,
+        status: async () => {
+          throw new Error("a held round reads no balances");
+        },
+        act: async () => {},
+        pauseFile: join(tmpdir(), "no-such-pause-file"),
+        cosignEvery: 6,
+        price: 1_000_000n,
+        log: (l) => produced.push(`2026-12-11T10:2${n - 40}:00Z ${l}`),
+        identity: "agent-3, a round every 30 s",
+      });
+    }
+    const s = liveStatus(produced, T("2026-12-11T10:22:01Z"));
+    expect([s.vault, s.roundSeconds, s.state]).toEqual(["agent-3", 30, "confirming"]);
+  });
+
+  // Review finding: the agent's own refill shows its real Signed stage, the
+  // moment its signed bytes leave for the submitter, not one made up when it
+  // is submitted; and a chain wait that times out moves no money and claims
+  // no refusal.
+  it("follows the agent's own refill through Built and Signed from its producer, and reads a timed-out wait as unknown", async () => {
+    const produced: string[] = [];
+    let second = 0;
+    const log = (l: string) => produced.push(`2026-12-11T10:30:${String(second++).padStart(2, "0")}Z ${l}`);
+    const hold = new RefillHold(async () => 0);
+    await sendRefill(
+      hold,
+      {
+        refillCost: async () => ({ feeFromVault: 1_140_000n }),
+        requestRefill: async (amount) => {
+          // The vault's own client signs, then hands the bytes to the hold's submitter.
+          hold.dispatching(REFILL, 600);
+          expect(produced.map((l) => l.slice(21))).toEqual([`building a refill of 6.00 ADA from the vault: the float (4.99 ADA) is near its fee reserve`, `signed the refill: ${REFILL}`]);
+          return { status: "submitted", txHash: REFILL, amount, fee: 1_140_000n };
+        },
+      },
+      6_000_000n,
+      {
+        what: "a refill of 6.00 ADA (the float, 4.99 ADA, is near its fee reserve)",
+        why: "the float (4.99 ADA) is near its fee reserve",
+        wait: async () => {
+          throw new Error("tx was not confirmed in time");
+        },
+        log,
+      },
+    );
+    const lines = [...start, ...produced];
+    const signed = liveStatus(lines.slice(0, start.length + 2), T("2026-12-11T10:30:02Z"));
+    expect([signed.payment?.kind, signed.payment?.stage, signed.payment?.hash]).toEqual(["refill", 1, REFILL]);
+    const s = liveStatus(lines, T("2026-12-11T10:30:05Z"));
+    expect(s.state).toBe("error");
+    expect(s.events.filter((e) => e.kind === "refill" || e.kind === "held")).toEqual([]);
+    expect(s.events.map((e) => e.text)).toEqual(["It sent a refill from the vault but did not see it land in time; its outcome is not known yet."]);
+    // Still held with what it moves, for the round that finds it.
+    expect(hold.open).toEqual({ txHash: REFILL, until: 600, amount: "6000000", fee: "1140000" });
   });
 
   // A handover pause is the agent's own choice, not a limit the vault held.

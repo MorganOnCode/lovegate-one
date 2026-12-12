@@ -1,4 +1,6 @@
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -11,6 +13,7 @@ import {
   keepsReserve,
   liveRound,
   reconcileQueue,
+  redeemCall,
   RefillHold,
   reserveRefill,
   roundStep,
@@ -232,13 +235,26 @@ describe("a refill sent but not seen landing", () => {
     expect(await hold.check(async () => true)).toEqual({ state: "none" });
   });
 
-  // One 404 can come from an index behind the chain: absence counts once a
-  // second lookup, in a later check, agrees.
-  it("releases a refill as absent only for two 404s read after the tip passed its validity end", async () => {
+  // A 404 can come from an index behind the chain, and so can a second one:
+  // absence counts only once the index, read after the tip passed the
+  // validity end, shows the input the refill spends unspent, or spent by
+  // another transaction. The input is the vault output the refill spent.
+  it("releases a refill as absent only when the index shows its input unspent or spent by another, read after the tip passed its validity end", async () => {
+    const input = "4d1e2c3b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f00f#0";
+    const other = "9c1f0c3b5e6a7d8e9f00112233445566778899aabbccddeeff00112233445566";
+    const spentBy: { by: string | null | undefined } = { by: undefined };
+    const asked: string[] = [];
+    const hold = new RefillHold(async () => chain.slot, undefined, async (ref) => (asked.push(ref), spentBy.by));
     chain.slot = sentSlot;
-    const hold = newHold();
-    expect(await hold.send(lostAfterSend(hold, badGateway))).toEqual({ status: "unknown", txHash: H });
+    expect(
+      await hold.send(async () => {
+        hold.dispatching(H, until, input);
+        throw badGateway;
+      }),
+    ).toEqual({ status: "unknown", txHash: H });
+    // Before the validity end, a 404 and an unspent input prove nothing: it may still land.
     chain.slot = until;
+    spentBy.by = null;
     expect(await hold.check(async () => absentOrUnknown(notFound))).toEqual({ state: "pending", txHash: H, details: {} });
     // The tip passes the validity end only while the lookup is under way:
     // that 404 was not read after the expiry, so it proves nothing yet.
@@ -248,11 +264,40 @@ describe("a refill sent but not seen landing", () => {
         return absentOrUnknown(notFound);
       }),
     ).toEqual({ state: "pending", txHash: H, details: {} });
+    expect(asked).toEqual([]);
+    // After it: repeated 404s while the index cannot say who spent the input, or says the refill did (its lookup lagging), keep it held.
+    spentBy.by = undefined;
     expect(await hold.check(async () => absentOrUnknown(notFound))).toEqual({ state: "pending", txHash: H, details: {} });
-    // A failed lookup in between proves nothing and starts the count again.
+    expect(await hold.check(async () => absentOrUnknown(notFound))).toEqual({ state: "pending", txHash: H, details: {} });
+    spentBy.by = H;
+    expect(await hold.check(async () => absentOrUnknown(notFound))).toEqual({ state: "pending", txHash: H, details: {} });
+    // A failed lookup proves nothing, whatever the index says of the input.
+    spentBy.by = null;
     expect(await hold.check(async () => absentOrUnknown(unreachable))).toEqual({ state: "pending", txHash: H, details: {} });
-    expect(await hold.check(async () => absentOrUnknown(notFound))).toEqual({ state: "pending", txHash: H, details: {} });
+    expect(asked).toEqual([input, input, input]);
     expect(await hold.check(async () => absentOrUnknown(notFound))).toEqual({ state: "lapsed", txHash: H, details: {} });
+    // Spent by another transaction: this one can never land.
+    const again = new RefillHold(async () => chain.slot, undefined, async () => other);
+    again.dispatching(H, until, input);
+    expect(await again.check(async () => absentOrUnknown(notFound))).toEqual({ state: "lapsed", txHash: H, details: {} });
+    // A hold that kept no input never lapses on absence.
+    const bare = new RefillHold(async () => chain.slot, undefined, async () => null);
+    bare.dispatching(H, until);
+    expect(await bare.check(async () => absentOrUnknown(notFound))).toEqual({ state: "pending", txHash: H, details: {} });
+  });
+
+  // One transaction outstanding across the agent's holds: a refill held
+  // stops a payment's dispatch, and a payment held stops a refill's.
+  it("refuses a dispatch on either of two shared holds while the other holds a transaction", () => {
+    const refills = newHold();
+    const payments = newHold();
+    refills.shareWith(payments);
+    refills.dispatching(H, until);
+    expect(() => payments.dispatching("9c".repeat(32), until)).toThrow(`transaction ${H} is not settled yet; nothing was sent`);
+    expect(payments.open).toBeUndefined();
+    refills.landed();
+    payments.dispatching("9c".repeat(32), until);
+    expect(() => refills.dispatching(H, until)).toThrow(`transaction ${"9c".repeat(32)} is not settled yet; nothing was sent`);
   });
 
   it("holds nothing for a request that waits for the owner, and passes on a failure before anything was sent", async () => {
@@ -336,11 +381,14 @@ describe("the co-sign queue each round", () => {
   const validUntil = Date.parse("2026-12-11T10:24:00Z");
   const row = (id: string, vault: string) => ({ id, request: { id, vault, validUntil } });
   const never = async () => {
-    throw new Error("looked up a request that is still valid");
+    throw new Error("looked up a request it does not own");
   };
 
-  it("keeps a request waiting until the tip is a slot past its validity end", async () => {
-    expect(await reconcileQueue([row(mine, "agent-3")], "agent-3", validUntil + 1000, never)).toEqual({ waiting: mine, retire: [], unresolved: [] });
+  it("keeps a request waiting until the tip is a slot past its validity end, unless its co-sign is on chain", async () => {
+    expect(await reconcileQueue([row(mine, "agent-3")], "agent-3", validUntil + 1000, async () => false)).toEqual({ waiting: mine, retire: [], unresolved: [] });
+    expect(await reconcileQueue([row(mine, "agent-3")], "agent-3", validUntil + 1000, async () => null)).toEqual({ waiting: mine, retire: [], unresolved: [] });
+    // The owner's co-sign landed but its queue file was not removed: no answer can change it.
+    expect(await reconcileQueue([row(mine, "agent-3")], "agent-3", validUntil + 1000, async () => true)).toEqual({ waiting: undefined, retire: [{ id: mine, landed: true }], unresolved: [] });
   });
 
   it("retires an expired request only when the chain settles it", async () => {
@@ -402,6 +450,13 @@ describe("the previous buyer's journal", () => {
     writeFileSync(both.holds.refill, JSON.stringify({ txHash: "1c".repeat(32), until: untilSlot }));
     expect(() => adoptLegacyJournal(both.legacy, both.holds)).toThrow(/both name an outstanding transaction/);
     expect(existsSync(both.legacy)).toBe(true);
+    // The payment hold holding something stops a refill's takeover too: one transaction outstanding in all.
+    const crossed = files();
+    writeFileSync(crossed.legacy, JSON.stringify({ txHash: H, until: untilMs, kind: "refill", amount: "5000000", fee: "50000" }));
+    writeFileSync(crossed.holds.payment, JSON.stringify({ txHash: "1c".repeat(32), until: untilSlot }));
+    expect(() => adoptLegacyJournal(crossed.legacy, crossed.holds)).toThrow(/both name an outstanding transaction/);
+    expect(existsSync(crossed.legacy)).toBe(true);
+    expect(existsSync(crossed.holds.refill)).toBe(false);
     expect(adoptLegacyJournal(files().legacy, files().holds)).toBeNull();
   });
 });
@@ -427,4 +482,84 @@ describe("a round's status line", () => {
     });
     expect(lines[0]).toBe("round 9: budget left 21.00 ADA, float 9.40 ADA, in the vault 258.59 ADA; agent-3, a round every 30 s");
   });
+});
+
+// Review finding: a confirmed movement is said before its hold goes, so an
+// interruption in between says it again (the panel counts it once by hash)
+// rather than never; a movement the previous buyer already reported is not
+// said a second time.
+describe("what landed while held", () => {
+  const H = "72f95fe34336b7bcecb53daad2515266aa44c6c258abec795e84008f2621a0ab";
+  const P = "ced65af999ede460eb4d380d49b166d9cb4a064cbffcad23898f69e0ca2b9332";
+  const round = (refills: RefillHold, payments: RefillHold, log: (l: string) => void, served: string[] = []) =>
+    liveRound(7, {
+      refills: { hold: refills, seen: async () => true },
+      payments: { hold: payments, seen: async () => true },
+      serve: async (h) => void served.push(h),
+      waiting: async () => undefined,
+      status: async () => ({ budgetLeft: 21_000_000n, float: 9_400_000n, vaultBalance: 258_590_000n, frozen: false }),
+      act: async () => {},
+      pauseFile: join(tmpdir(), "no-such-pause-file"),
+      cosignEvery: 6,
+      price: 1_000_000n,
+      log,
+    });
+
+  it("says a landed refill with its amount and fee while its hold is still on disk, then lets it go", async () => {
+    const file = join(mkdtempSync(join(tmpdir(), "live-landed-")), "held.json");
+    writeFileSync(file, JSON.stringify({ txHash: H, until: 600, amount: "6000000", fee: "1140000" }));
+    const onDisk: boolean[] = [];
+    const lines: string[] = [];
+    await round(new RefillHold(async () => 0, file), new RefillHold(async () => 0), (l) => {
+      lines.push(l);
+      onDisk.push(existsSync(file));
+    });
+    expect(lines[0]).toBe(`refill ${H} landed: 6.00 ADA, fee 1.14 ADA`);
+    expect(onDisk[0]).toBe(true);
+    expect(existsSync(file)).toBe(false);
+  });
+
+  it("does not say again a payment the previous buyer reported, and still asks for its receipt", async () => {
+    const file = join(mkdtempSync(join(tmpdir(), "live-landed-")), "held-payment.json");
+    writeFileSync(file, JSON.stringify({ txHash: P, until: 600, amount: "1000000", reported: true }));
+    const lines: string[] = [];
+    const served: string[] = [];
+    await round(new RefillHold(async () => 0), new RefillHold(async () => 0, file), (l) => lines.push(l), served);
+    expect(lines).toEqual([]);
+    expect(served).toEqual([P]);
+  });
+});
+
+// Review finding: the seller says "payment already used" while its first
+// check of a payment is still running, and that check can fail; only an
+// answer naming the payment as served, or used by a completed receipt,
+// lets the agent stop asking for it.
+describe("the seller's answer to a receipt request", () => {
+  const P = "ced65af999ede460eb4d380d49b166d9cb4a064cbffcad23898f69e0ca2b9332";
+  const answers = (status: number, body: unknown) =>
+    new Promise<{ url: string; close: () => void }>((resolve) => {
+      const server = createServer((_req, res) => {
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(JSON.stringify(body));
+      });
+      server.listen(0, "127.0.0.1", () => resolve({ url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/quote`, close: () => server.close() }));
+    });
+
+  for (const [status, body, read] of [
+    [200, { quote: "ADA/USD 0.4521", paidWith: P }, "served"],
+    [402, { error: "payment already used", paidWith: P }, "already redeemed"],
+    [409, { error: "payment check in progress", paidWith: P }, "pending"],
+    // An older seller's answer, naming no payment: not proof it was served.
+    [402, { error: "payment already used" }, "refused (402)"],
+    [200, { quote: "ADA/USD 0.4521" }, "refused (200)"],
+  ] as const) {
+    it(`reads ${status} ${JSON.stringify(body)} as ${read}`, async () => {
+      const seller = await answers(status, body);
+      try {
+        expect(await redeemCall(seller.url, P)).toBe(read);
+      } finally {
+        seller.close();
+      }
+    });
+  }
 });

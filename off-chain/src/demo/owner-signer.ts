@@ -275,13 +275,43 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
       }
       // A confirmed step's bookkeeping is owed to the record of its own
       // fleet: it stays while another fleet is shown, and settles only once
-      // that fleet's record or queue agrees.
-      if (u.confirmed && (!same || !(u.kind === "limits" ? opts.recorded(u.hash!) : !opts.queued(u.hash!)))) return u;
+      // that fleet's record or queue agrees. The record is read again after
+      // the chain lookup above, and once more after the queue or record
+      // check: one replaced or gone meanwhile settles nothing.
+      if (u.confirmed) {
+        const now = opts.fleet();
+        if (now === null || (u.fleet !== null && u.fleet !== now)) return u;
+        if (!(u.kind === "limits" ? opts.recorded(u.hash!) : !opts.queued(u.hash!))) return u;
+        if (opts.fleet() !== now) return u;
+      }
     } catch (err) {
       console.error(`settling the kept owner step ${u.hash ?? ""}: ${quietFailure(err)}`);
       return u;
     }
     keep(null);
+    return null;
+  };
+
+  /**
+   * Why a new owner write may not start now, or null. An action of unknown
+   * outcome holds every other press until a page showing its fleet
+   * acknowledges it (POST /owner/acknowledge), except the emergency freeze
+   * (`freeze`): stopping the fleet's spending is never held back by not
+   * knowing how an earlier step ended. And the page names the latest job it
+   * read here ("none" before any): a press made before another it has not
+   * seen runs nothing, so of two presses made on the same reading, from two
+   * tabs or two browsers, only the first runs.
+   */
+  const admission = (req: IncomingMessage, freeze: boolean): { error: string; unresolved?: string } | null => {
+    if (unresolved && !freeze) {
+      return {
+        error: `the outcome of "${unresolved.action}" (job ${unresolved.id}) is not known yet: check the fleet, the queue and the vault on chain and confirm it on the page before acting again`,
+        unresolved: unresolved.id,
+      };
+    }
+    if (req.headers["x-owner-after"] !== (latest?.id ?? "none")) {
+      return { error: "another owner action started since this page last read the signer; refresh the page and check it before acting" };
+    }
     return null;
   };
 
@@ -359,23 +389,17 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
       if (decline) {
         if (req.method !== "POST") return json(405, { error: "owner actions are POST requests" });
         if (!PENDING_ID.test(decline[1]!)) return json(400, { error: "a request id is a transaction hash" });
-        // The same admission as every owner write but the emergency freeze.
-        if (unresolved) {
-          return json(409, {
-            error: `the outcome of "${unresolved.action}" (job ${unresolved.id}) is not known yet: check the fleet, the queue and the vault on chain and confirm it on the page before acting again`,
-            unresolved: unresolved.id,
-          });
-        }
-        if (req.headers["x-owner-after"] !== (latest?.id ?? "none")) {
-          return json(409, { error: "another owner action started since this page last read the signer; refresh the page and check it before acting" });
-        }
         // A request already co-signed on chain is not declined by removing
         // its file: the removal only clears the queue. One whose co-sign was
         // sent and may still land is not removed at all.
         const open = await unreconciled();
-        // A co-sign of this request may be running (checked after the wait
-        // above): removing its file then would not stop the signature, only
-        // hide it.
+        // The same admission as every owner write but the emergency freeze,
+        // checked after the wait above, right before the removal: a job that
+        // started, ended or became uncertain meanwhile is seen.
+        const held = admission(req, false);
+        if (held) return json(409, held);
+        // A co-sign of this request may be running: removing its file then
+        // would not stop the signature, only hide it.
         if (running) return json(409, { error: `busy: ${running.action}`, job: running.id });
         if (open?.kind === "unreadable") return json(503, { error: "the server cannot read its record of an earlier owner step", unreconciled: open });
         if (open && !open.confirmed && open.hash === decline[1]) {
@@ -419,29 +443,18 @@ export function createOwnerSigner(opts: OwnerSignerOptions): Server {
       }
       const cmd = ownerCommand(req.method ?? "", path, body, opts.vaults, opts.depositVault, opts.waiting);
       if ("error" in cmd) return json(cmd.status, { error: cmd.error });
-      // The page names the fleet its controls were drawn for; a press made
-      // for another fleet than the one this signer acts on now runs nothing.
-      let fleet: string | null = null;
-      try {
-        fleet = opts.fleet();
-      } catch {
-        fleet = null;
-      }
-      if (fleet === null || req.headers["x-owner-fleet"] !== fleet) {
-        return json(409, { error: "the page shows another fleet than the one this signer acts on; refresh the page before acting" });
-      }
-      if (unresolved) {
-        return json(409, {
-          error: `the outcome of "${unresolved.action}" (job ${unresolved.id}) is not known yet: check the fleet, the queue and the vault on chain and confirm it on the page before acting again`,
-          unresolved: unresolved.id,
-        });
-      }
-      // The page names the latest job it read here ("none" before any). A
-      // press made before another it has not seen runs nothing: this
-      // process answers one request at a time, so of two presses made on the
-      // same reading, from two tabs or two browsers, only the first runs.
-      if (req.headers["x-owner-after"] !== (latest?.id ?? "none")) {
-        return json(409, { error: "another owner action started since this page last read the signer; refresh the page and check it before acting" });
+      const held = admission(req, cmd.argv[0] === "freeze");
+      if (held) return json(409, held);
+      // A vault's own action also names that exact vault, never only its name.
+      const vaultName = cmd.argv[0] === "deposit" || cmd.argv[0] === "vault-limits" ? cmd.argv[1]! : null;
+      let vaultId: string | null = null;
+      if (vaultName) {
+        try {
+          vaultId = opts.vaults().find((v) => v.name === vaultName)?.id ?? null;
+        } catch {
+          vaultId = null;
+        }
+        if (vaultId === null || req.headers["x-owner-vault"] !== vaultId) return json(409, { error: "the vault this page shows is not the one in this server's record; refresh before acting" });
       }
       if (running) return json(409, { error: `busy: ${running.action}`, job: running.id });
 

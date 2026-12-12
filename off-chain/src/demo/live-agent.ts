@@ -15,13 +15,13 @@ import {
   readPendingQueue,
   resolveNetwork,
   waitForRefill,
-  waitForTx,
+  waitPast,
   walletFromMnemonic,
 } from "../node.js";
 import { chainTime, Vault } from "../vault.js";
 import { unknownSubmitHash } from "../providers.js";
-import { requirePublicPreprod } from "./live-boundary.js";
-import { chainSlot, paymentSeen, refillSeen, sendCallPayment } from "./live-call.js";
+import { fleetIdentity, requirePublicPreprod } from "./live-boundary.js";
+import { chainSlot, inputSpender, paymentSeen, refillSeen, sendCallPayment } from "./live-call.js";
 import {
   ADA,
   adaText as ada,
@@ -36,6 +36,7 @@ import {
   Receipts,
   RefillHold,
   reserveRefill,
+  sendRefill,
 } from "./live-round.js";
 
 // The live demo's agent: the demo agent (agent.ts) on a loop that does not
@@ -164,6 +165,12 @@ async function waitingRequest(d: ReturnType<typeof client>["d"], vault: Vault): 
     return seen === "failed" ? false : seen;
   });
   for (const { id, landed } of q.retire) {
+    // The queue is the network's, not the fleet's: a record replaced while
+    // the chain was read is another fleet's, whose request this is not.
+    if (fleetIdentity(loadDeployment(record)) !== fleetIdentity(d)) {
+      log(`the deployment record changed while my co-sign request ${id} was checked; spending nothing until the next round`);
+      return id;
+    }
     rmSync(pendingPath(d, id), { force: true });
     log(landed ? `my co-sign request ${id} was co-signed and landed` : `removed my expired co-sign request ${id}`);
   }
@@ -197,8 +204,10 @@ async function buyOne(float: string): Promise<void> {
   }
   log(`submitted a ${ada(CALL_PRICE)} payment for a call: ${sent.txHash}`);
   // The payment is already sent: a failed read leaves it unverified, never
-  // reported as a failure before any rule ran, and never paid again.
-  await finishCall(paymentHold, sent.txHash, { confirm: (h) => waitForTx(provider, h, float), serve, receipts, log });
+  // reported as a failure before any rule ran, and never paid again. It is
+  // confirmed only once the float's listing is past it, so the next payment
+  // is never built from an input it already spent.
+  await finishCall(paymentHold, sent.txHash, { confirm: (h) => waitPast(provider, h, [float]), serve, receipts, log });
 }
 
 // A refill or call payment sent but not seen landing: while either is held
@@ -208,8 +217,10 @@ async function buyOne(float: string): Promise<void> {
 const holdFiles = { refill: `live-agent-held-${name}.json`, payment: `live-agent-held-payment-${name}.json` };
 const adopted = adoptLegacyJournal(".live-unsettled.json", holdFiles);
 if (adopted) log(`took over transaction ${adopted} from the previous buyer's journal; nothing is sent until the chain settles it`);
-const refillHold = new RefillHold(() => chainSlot(provider), holdFiles.refill);
-const paymentHold = new RefillHold(() => chainSlot(provider), holdFiles.payment);
+const refillHold = new RefillHold(() => chainSlot(provider), holdFiles.refill, (ref) => inputSpender(provider, ref));
+const paymentHold = new RefillHold(() => chainSlot(provider), holdFiles.payment, (ref) => inputSpender(provider, ref));
+// One transaction outstanding across both: neither sends while the other holds one.
+refillHold.shareWith(paymentHold);
 // Paid calls whose seller receipt is owed: asked for again each round, never paid again.
 const receipts = new Receipts(`live-agent-receipts-${name}.json`);
 receipts.list();
@@ -221,31 +232,14 @@ const serve = async (h: string) => {
 // spends nothing, once nothing of its own is held or waits for the owner.
 const pauseFile = `live-agent-pause-${name}`;
 
-/** Send a refill through the hold and follow it: its hash reaches the panel before any wait. */
-async function sendRefill(agent: AgentClient, amount: bigint, what: string): Promise<void> {
-  log(`building a refill of ${ada(amount)} from the vault`);
-  const r = await refillHold.send(() => agent.requestRefill(amount), { amount: amount.toString() });
-  if (r.status === "unknown") return log(`${what}: sent as ${r.txHash}, outcome unknown; nothing more is sent until the chain shows it or its validity ends`);
-  if (r.status === "needs-cosign") return log(`asked the owner to co-sign ${what}: ${r.pending.id}`);
-  // The console's status feed (live-status.ts) reads the amount and the
-  // protocol fee from this line and moves the money once the refill lands.
-  refillHold.note(r.txHash, { amount: r.amount.toString(), fee: r.fee.toString() });
-  log(`refilling the float with ${ada(r.amount)} from the vault, fee ${ada(r.fee)}: ${r.txHash}`);
-  try {
-    await waitForRefill(provider, r.txHash, agent.vault);
-    // Said before the hold goes, so a restart in between says it again; the
-    // panel counts a refill once by its hash.
-    log(`refill ${r.txHash} landed: ${ada(r.amount)}, fee ${ada(r.fee)}`);
-    refillHold.landed();
-  } catch (err) {
-    console.error(journalLine("refill follow-up", err));
-    log(`refill ${r.txHash} was sent but not seen landing in time; outcome unknown, not sent again`);
-  }
+/** Send a refill through the hold and follow it (sendRefill): its hash reaches the panel before any wait. */
+function refill(agent: AgentClient, amount: bigint, what: string, why?: string): Promise<void> {
+  return sendRefill(refillHold, agent, amount, { what, why, wait: (h) => waitForRefill(provider, h, agent.vault), log });
 }
 
 async function askForCosign(agent: AgentClient): Promise<void> {
   const amount = agent.vault.deployment.cosignAbove + ADA;
-  await sendRefill(agent, amount, `a refill of ${ada(amount)}`);
+  await refill(agent, amount, `a refill of ${ada(amount)}`);
 }
 
 /**
@@ -262,7 +256,7 @@ async function refillReserve(agent: AgentClient, float: bigint, budgetLeft: bigi
     async (a) => (await agent.refillCost(a)).outflow,
   );
   if (amount === null) return log(`the float (${ada(float)}) is near its fee reserve, and no refill of at least a call, its fee and the reserve fits the budget left this period (${ada(budgetLeft)})`);
-  await sendRefill(agent, amount, `a refill of ${ada(amount)} (the float, ${ada(float)}, is near its fee reserve)`);
+  await refill(agent, amount, `a refill of ${ada(amount)} (the float, ${ada(float)}, is near its fee reserve)`, `the float (${ada(float)}) is near its fee reserve`);
 }
 
 /** While frozen: build, never submit, a 1 ADA withdrawal and say whether the vault refuses it. */

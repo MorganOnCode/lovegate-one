@@ -283,6 +283,40 @@ describe("the owner signer", () => {
     expect(s.kept()).toMatchObject({ kind: "cosign", hash: OTHER, confirmed: false });
   });
 
+  // Review finding: a record replaced while the chain is read for a kept
+  // co-sign is another fleet's, whose empty queue says nothing of it; the
+  // confirmed co-sign's bookkeeping stays owed to its own fleet.
+  it("keeps a co-sign confirmed during its chain lookup while the record turned to another fleet meanwhile", async () => {
+    const other = "preprod:4d1e2c3b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f00f#0";
+    const s = await start({ queued: [ID], slowChain: true, kept: { fleet: FLEET, kind: "cosign", vault: null, hash: ID, confirmed: false, signed: true } });
+    const reading = s.info();
+    while (s.looked.length === 0) await new Promise((r) => setTimeout(r, 5));
+    s.recordHolds(other);
+    s.queue.delete(ID);
+    s.chain.set(ID, "landed");
+    s.releaseChain();
+    expect((await reading).unreconciled).toEqual({ fleet: FLEET, kind: "cosign", vault: null, hash: ID, confirmed: true, signed: true });
+    expect(s.kept()).toEqual({ fleet: FLEET, kind: "cosign", vault: null, hash: ID, confirmed: true, signed: true });
+  });
+
+  // Review finding: a decline admitted on one reading of the signer must
+  // not remove a request after another owner action began and ended while
+  // the decline waited for the chain.
+  it("declines nothing when another owner action ran while the decline waited for the chain", async () => {
+    const s = await start({ queued: [ID], slowChain: true, kept: { fleet: FLEET, kind: "limits", vault: "agent-3", hash: HASH, confirmed: false, signed: true } });
+    // The page's reading from before any job.
+    const reading = "none";
+    const declining = s.post(`/owner/decline/${ID}`, undefined, ORIGIN, undefined, FLEET, undefined, reading);
+    while (s.looked.length === 0) await new Promise((r) => setTimeout(r, 5));
+    const freeze = (await (await s.post("/owner/freeze", undefined, ORIGIN, undefined, FLEET, undefined, reading)).json()) as { id: string };
+    await s.settled(freeze.id);
+    s.releaseChain();
+    const answer = await declining;
+    expect([answer.status, ((await answer.json()) as { error: string }).error]).toEqual([409, "another owner action started since this page last read the signer; refresh the page and check it before acting"]);
+    expect(s.queue.has(ID)).toBe(true);
+    expect(s.declined).toEqual([]);
+  });
+
   // A drain check reads whether a job runs from /owner/info: it must not
   // report the signer idle while a freeze admitted during a chain lookup runs.
   it("reports the job that runs once a chain lookup for a kept step ends", async () => {

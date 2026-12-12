@@ -5,11 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { DEFAULT_PROTOCOL_PARAMETERS, resolveTxHash } from "@meshsdk/core";
+import { deserializeTx } from "@meshsdk/core-cst";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { type ChainProvider, newMnemonic, walletFromMnemonic } from "../node.js";
 import { CALL_VALIDITY_SLOTS, sendCallPayment } from "./live-call.js";
-import { ADA, finishCall, liveRound, Receipts, redeemCall, redeemOwed, RefillHold, type RoundStatus, validityEnd } from "./live-round.js";
+import { ADA, adaText, finishCall, liveRound, Receipts, redeemCall, redeemOwed, RefillHold, type RoundStatus, validityEnd } from "./live-round.js";
 
 // A call payment goes out through the
 // live agent's own payment step, held on disk before its bytes reach the
@@ -28,6 +29,8 @@ const STATUS: RoundStatus = { budgetLeft: 30n * ADA, float: FLOAT_AT_START, vaul
 const TIP = 113_064_840;
 // The float's one output: the refill that paid it.
 const FLOAT_INPUT = "72f95fe34336b7bcecb53daad2515266aa44c6c258abec795e84008f2621a0ab";
+/** The network fee a signed transaction's own body states, in lovelace. */
+const signedFee = (tx: string) => deserializeTx(tx).body().fee().toString();
 
 // Answers as the demo seller (seller.ts) does for a confirmed payment, or,
 // with `unmatched`, a 200 that names no payment.
@@ -112,13 +115,15 @@ describe("a call payment whose submit answer was lost", () => {
     expect(lines.at(-1)).toBe("buy: unknown");
     expect(submitted).toHaveLength(1);
     const txHash = resolveTxHash(submitted[0]!);
-    // Already saved when the bytes reached the submitter, with the validity end signed into them.
-    expect(heldAtSubmit).toEqual([{ txHash, until: validityEnd(submitted[0]!), amount: ADA.toString() }]);
+    // Already saved when the bytes reached the submitter, with the validity
+    // end signed into them, the float output it spends, and what it moves:
+    // the price and its fee as its signed bytes state it.
+    expect(heldAtSubmit).toEqual([{ txHash, until: validityEnd(submitted[0]!), input: `${FLOAT_INPUT}#0`, amount: ADA.toString(), fee: signedFee(submitted[0]!) }]);
 
     // The agent restarts: the hold comes back from its file, with the
     // validity end signed into the bytes that were sent.
     const payments = new RefillHold(async () => chain.slot, holdFile);
-    expect(payments.open).toEqual({ txHash, until: validityEnd(submitted[0]!), amount: ADA.toString() });
+    expect(payments.open).toEqual(heldAtSubmit[0]);
     expect(payments.open!.until).toBe(TIP + CALL_VALIDITY_SLOTS);
 
     // Another task asks for the float while the lookup cannot be read: no
@@ -130,7 +135,8 @@ describe("a call payment whose submit answer was lost", () => {
     // The chain shows it: that round serves the call it paid for, by its hash, and pays nothing.
     chain.found = true;
     await round(5, payments);
-    expect(lines.slice(-2)).toEqual([`payment ${txHash} is on chain: 1.00 ADA`, `seller receipt for payment ${txHash}: served`]);
+    // With what it moved, kept since its dispatch though its answer was lost: the price and its network fee.
+    expect(lines.slice(-2)).toEqual([`payment ${txHash} is on chain: 1.00 ADA, fee ${adaText(BigInt(signedFee(submitted[0]!)))}`, `seller receipt for payment ${txHash}: served`]);
     expect(seller.requests).toEqual([txHash]);
     // Owed on disk while the receipt was asked for, and no longer once it was served.
     expect(owedWhileServed).toEqual([[txHash]]);
@@ -158,7 +164,7 @@ describe("a call payment whose submit was answered", () => {
     const sent = await sendCallPayment(payments, { network: "preprod", provider }, wallet, sellerAddress, ADA, TIP);
     if ("refused" in sent || sent.status !== "submitted") throw new Error(`expected an answered submit, got ${JSON.stringify(sent, (_, v) => (typeof v === "bigint" ? String(v) : v))}`);
     expect(sent.txHash).toBe(resolveTxHash(submitted[0]!));
-    expect(heldAtSubmit).toEqual([{ txHash: sent.txHash, until: TIP + CALL_VALIDITY_SLOTS, amount: ADA.toString() }]);
+    expect(heldAtSubmit).toEqual([{ txHash: sent.txHash, until: TIP + CALL_VALIDITY_SLOTS, input: `${FLOAT_INPUT}#0`, amount: ADA.toString(), fee: signedFee(submitted[0]!) }]);
 
     const lines: string[] = [];
     const atServe: { held: boolean; owed: string[] }[] = [];

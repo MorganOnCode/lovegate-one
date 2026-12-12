@@ -1,6 +1,7 @@
 import { KoiosProvider } from "@meshsdk/core";
 import { describe, expect, it } from "vitest";
 
+import { addressReflects } from "../node.js";
 import { refillSeen, txLookup } from "./live-call.js";
 import type { Seen } from "./live-round.js";
 
@@ -189,17 +190,16 @@ describe("whether a held refill is seen", () => {
       const c = chain(found, { ...floatListsIt, [vault.address]: [spender, ...deposits] }, history, moves);
       const reads: string[] = [];
       const counted = { ...c, get: async (url: string) => (reads.push(url), c.get(url)) };
-      const answers: Seen[] = [];
+      const answers: boolean[] = [];
       const perCheck: number[] = [];
       while (answers.at(-1) !== true && answers.length < 40) {
         const before = reads.length;
-        answers.push(await refillSeen(counted as never, H, vault));
-        // Every read past the refill's own lookup (its first): the vault's
-        // search; the float lists the refill's own output and needs none.
-        perCheck.push(reads.slice(before).length - 1);
+        // One check of the vault's address: every read past its outputs (which this count leaves out).
+        answers.push(await addressReflects(counted as never, vault.address, H));
+        perCheck.push(reads.length - before);
       }
       expect(answers.at(-1)).toBe(true);
-      expect(answers.slice(0, -1).every((a) => a === null)).toBe(true);
+      expect(answers.length).toBeGreaterThan(2);
       expect(Math.max(...perCheck)).toBeLessThanOrEqual(10);
     });
 
@@ -435,7 +435,14 @@ describe("one transaction's own lookup on Koios", () => {
     expect(await txLookup(koios(async () => []), H)).toBe(false);
     expect(await txLookup(koios(async () => [{ tx_hash: H, valid_contract: true }]), H)).toBe(true);
     expect(await txLookup(koios(async () => [{ tx_hash: H, valid_contract: false }]), H)).toBe("failed");
+    // A row without valid_contract: Mesh's own lookup reads it from the
+    // transaction's bytes (fetchTxInfo), and only when that cannot say either
+    // is it unknown.
     expect(await txLookup(koios(async () => [{ tx_hash: H }]), H)).toBe(null);
+    const fromBytes = (validContract: unknown) => Object.assign(koios(async () => [{ tx_hash: H }]), { fetchTxInfo: async (h: string) => ({ hash: h, validContract }) });
+    expect(await txLookup(fromBytes(true), H)).toBe(true);
+    expect(await txLookup(fromBytes(false), H)).toBe("failed");
+    expect(await txLookup(fromBytes(undefined), H)).toBe(null);
     expect(await txLookup(koios(async () => ({ error: "x" })), H)).toBe(null);
     expect(await txLookup(koios(() => Promise.reject(JSON.stringify({ code: "ETIMEDOUT" }))), H)).toBe(null);
   });
@@ -491,8 +498,10 @@ describe("a held refill read through Koios", () => {
    */
   const koiosOver = (history: Listed[], vaultLists: string) =>
     Object.assign(Object.create(KoiosProvider.prototype) as KoiosProvider, {
-      post: async (url: string, body: { _tx_hashes?: string[]; _addresses?: string[]; _after_block_height?: number }) => {
+      post: async (url: string, body: { _tx_hashes?: string[]; _addresses?: string[]; _after_block_height?: number; _utxo_refs?: string[] }) => {
         if (url === "tx_info") return (body._tx_hashes ?? []).map((h) => info[h]).filter(Boolean);
+        // Koios's utxo_info for outputs nothing spent since.
+        if (url === "utxo_info") return (body._utxo_refs ?? []).map((ref) => ({ tx_hash: ref.slice(0, 64), tx_index: Number(ref.slice(65)), is_spent: false }));
         const [path, query = ""] = url.split("?");
         if (path === "address_txs" && body._addresses?.[0] === vault.address) {
           const q = new URLSearchParams(query);

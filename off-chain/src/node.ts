@@ -388,7 +388,7 @@ export function ensureAgentKey(name: string, make: () => string): string {
 // ------------------------------------------------------------ waiting
 
 // The waits are browser-safe, so the console uses them too.
-export { addressReflects, waitForRefill, waitForTx } from "./chain-wait.js";
+export { addressReflects, waitForRefill, waitForTx, waitPast } from "./chain-wait.js";
 
 // Yaci DevKit funds accounts 0-19 of its published default phrase with 10,000
 // ADA each at genesis and prints their addresses when a devnet starts. It is a

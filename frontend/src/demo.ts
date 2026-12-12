@@ -124,6 +124,19 @@ const S = {
   job: null as (Job & { place: OwnerPlace; kind: string; path?: string }) | null,
   /** An owner action whose outcome the page could not read: owner controls stay off. */
   unresolved: null as string | null,
+  /** The latest job the signer named when last read ("none" before any): every press names it. */
+  signerLatest: null as string | null,
+  /** A job of unknown outcome the signer holds every press but a freeze for, and the fleet it ran for. */
+  signerUnresolved: null as { id: string; fleet: string } | null,
+  /** The job the page's lock names, when it names one. */
+  unresolvedJob: null as string | null,
+  /**
+   * The signer itself reported holding that job: only then does its no
+   * longer holding it (another page acknowledged it) end this page's lock.
+   * A press whose job could not be read, or that the signer lost, stays
+   * locked here until this page's operator checks the chain.
+   */
+  unresolvedSeen: false,
   /** Hashes already drawn, so each payment or refill moves a coin once. */
   seen: new Set<string>(),
   /** Spends the hero's history has read; a refill it has not read asks for a new reading. */
@@ -361,8 +374,17 @@ function readSignerShared(d: DeploymentRecord): Promise<void> {
 }
 
 async function readSigner(d: DeploymentRecord): Promise<void> {
-  type Unreconciled = { kind: "limits" | "cosign" | "unreadable"; vault: string | null; hash: string | null; confirmed: boolean; signed?: boolean };
-  let info: { connection?: string; fleet?: string | null; depositVault?: string | null; running?: string | null; unreconciled?: Unreconciled | null } | null = null;
+  type Unreconciled = { fleet?: string | null; kind: "limits" | "cosign" | "unreadable"; vault: string | null; hash: string | null; confirmed: boolean; signed?: boolean };
+  let info: {
+    connection?: string;
+    fleet?: string | null;
+    depositVault?: string | null;
+    running?: string | null;
+    unreconciled?: Unreconciled | null;
+    latest?: string | null;
+    unresolved?: string | null;
+    unresolvedFleet?: string | null;
+  } | null = null;
   const asked = Date.now();
   try {
     const res = await fetch("/api/owner/info");
@@ -376,6 +398,25 @@ async function readSigner(d: DeploymentRecord): Promise<void> {
   S.signer = Boolean(shown && fleetIdentity(shown) === fleetIdentity(d) && info?.fleet && info.fleet === fleetIdentity(shown) && info.connection?.startsWith(`${network} via `));
   S.signerFleet = S.signer && shown ? fleetIdentity(shown) : null;
   S.depositVault = S.signer ? (info?.depositVault ?? null) : null;
+  if (info) {
+    S.signerLatest = typeof info.latest === "string" ? info.latest : "none";
+    S.signerUnresolved = typeof info.unresolved === "string" && typeof info.unresolvedFleet === "string" ? { id: info.unresolved, fleet: info.unresolvedFleet } : null;
+    // The signer holds every press after a job of unknown outcome, whichever
+    // page started it, until a page showing its fleet acknowledges it.
+    if (S.signerUnresolved && !S.unresolved && !S.job) {
+      S.unresolvedJob = S.signerUnresolved.id;
+      lockUnknown(`an earlier owner action (job ${S.signerUnresolved.id})`, true, () => void (S.d && readSignerShared(S.d)), "it stopped, and a transaction may already be submitted: check the fleet, the queue and the vault on chain");
+      S.unresolvedSeen = true;
+    } else if (S.signerUnresolved && S.unresolved && S.signerUnresolved.id === S.unresolvedJob) {
+      S.unresolvedSeen = true;
+    } else if (!S.signerUnresolved && S.unresolvedJob && S.unresolved && S.unresolvedSeen) {
+      // Another page acknowledged it.
+      S.unresolved = null;
+      S.unresolvedJob = null;
+      S.unresolvedSeen = false;
+      $("#notice").hidden = true;
+    }
+  }
   // Only the signer's own verified answer ends a job: an outage or a mismatched
   // answer keeps the last one known, so an outage never reads as its result.
   if (S.signer) {
@@ -390,8 +431,11 @@ async function readSigner(d: DeploymentRecord): Promise<void> {
   // The signer's word on a confirmed step its files missed holds for every
   // page and survives a reload; without the signer, the last word stands.
   const kept = S.signer ? (info?.unreconciled ?? null) : undefined;
-  // Only a step the chain confirmed says the record or the queue is behind.
-  const open = kept?.confirmed && kept.hash ? { ...kept, hash: kept.hash } : kept === undefined ? undefined : null;
+  // Only a step the chain confirmed says the record or the queue is behind,
+  // and only for the fleet it ran for: another fleet's step marks nothing
+  // here (a same-name vault included), though the signer still holds writes.
+  const ours = Boolean(kept && shown && (kept.fleet === null || kept.fleet === undefined || kept.fleet === fleetIdentity(shown)));
+  const open = kept?.confirmed && kept.hash && ours ? { ...kept, hash: kept.hash } : kept === undefined ? undefined : null;
   if (open !== undefined && asked >= S.limitsStaleAt) S.limitsStale = open?.kind === "limits" && open.vault ? { vault: open.vault, hash: open.hash } : null;
   if (open !== undefined) S.cosignOnChain = open?.kind === "cosign" ? open.hash : null;
   if (open?.kind === "cosign") {
@@ -405,7 +449,9 @@ async function readSigner(d: DeploymentRecord): Promise<void> {
     S.ownerUnsettled =
       kept?.kind === "unreadable"
         ? "This server cannot read its record of an earlier owner step, so funding, approving, declining and limits changes wait until it can."
-        : kept && !kept.confirmed
+        : kept?.confirmed && !ours
+          ? "An owner step for another deployment is on chain but not yet in that deployment's own record, so funding, approving and limits changes wait until it is."
+          : kept && !kept.confirmed
           ? kept.signed === false
             ? `An earlier ${what} was started, and this server cannot tell yet whether it was sent, so funding, approving and limits changes wait until it can.`
             : `An earlier ${what} ${kept.signed ? "was signed and " : ""}may have been sent; the chain has not settled it yet, so funding, approving and limits changes wait until it does.`
@@ -627,6 +673,7 @@ async function recoverRequest(p: Pressed): Promise<void> {
 function lockUnknown(what: string, missing: boolean, retry: () => void, failure = ""): void {
   S.job = null;
   S.unresolved = what;
+  S.unresolvedSeen = false;
   const box = $("#notice");
   const again = h("button", { class: "btn", type: "button" }, "Check again");
   again.addEventListener("click", () => {

@@ -25,6 +25,8 @@ const port = Number(process.env.SELLER_PORT ?? "4402");
 // Payments already used, kept across restarts.
 const SPENT_FILE = ".seller-spent";
 const spent = new Set<string>(existsSync(SPENT_FILE) ? readFileSync(SPENT_FILE, "utf-8").split("\n").filter(Boolean) : []);
+// Payments whose first check is running.
+const checking = new Set<string>();
 
 /** Whether `txHash` pays at least `price` lovelace to this seller. */
 async function paid(txHash: string): Promise<boolean> {
@@ -49,9 +51,12 @@ createServer(async (req, res) => {
     return json(402, { price: price.toString(), unit: "lovelace", payTo: address, network: env.network });
   }
   if (!/^[0-9a-f]{64}$/.test(proof)) return json(400, { error: "x-payment-tx must be a transaction hash" });
-  if (spent.has(proof)) return json(402, { error: "payment already used" });
-  // Claim the payment before the await, so two requests cannot both use it.
-  spent.add(proof);
+  // Used only once served and kept; while its first check runs it is in
+  // progress, which can still fail: a buyer must not take that for served.
+  if (spent.has(proof)) return json(402, { error: "payment already used", paidWith: proof });
+  if (checking.has(proof)) return json(409, { error: "payment check in progress", paidWith: proof });
+  // Claimed before the await, so two requests cannot both use it.
+  checking.add(proof);
   let ok = false;
   try {
     ok = await paid(proof);
@@ -59,10 +64,12 @@ createServer(async (req, res) => {
     ok = false;
   }
   if (!ok) {
-    spent.delete(proof);
+    checking.delete(proof);
     return json(402, { error: "payment not found, too small or not confirmed" });
   }
   appendFileSync(SPENT_FILE, `${proof}\n`);
+  spent.add(proof);
+  checking.delete(proof);
   console.log(`served /quote for ${proof}`);
   json(200, { quote: `ADA/USD ${(0.4 + Math.random() / 10).toFixed(4)}`, paidWith: proof });
 }).listen(port, "127.0.0.1", () => {

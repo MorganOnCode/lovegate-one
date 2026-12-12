@@ -407,39 +407,48 @@ relayed for this network:
   or 6 ADA when that is more, cut to what the budget left pays with its
   protocol fee; when not even 6 ADA fits, it asks for none and says so. A
   refill it sends is logged with its hash before it waits for it to land. A
-  refill, and each call payment, is held by its hash and its signed validity
-  end (a call is valid for 600 slots) from the moment its bytes go to the
-  submitter, so one whose answer is lost, times out or fails after sending
+  refill, and each call payment, is held by its hash, its signed validity
+  end (a call is valid for 600 slots), one input it spends and what it moves
+  from the moment its bytes go to the submitter, so one whose answer is lost, times out or fails after sending
   is never followed by another: each round first looks them up, and the
   agent spends nothing until the chain shows a held transaction (a refill
   also where the float's and the vault's outputs are read: they list its
   output there or, once a later transaction spent that output, the output
   of the spender the address's history names, read from the refill's own
-  block on; the history naming the refill alone is not enough. A check makes
+  block on, through transactions whose scripts passed only; the history
+  naming the refill alone is not enough, and an output the transaction index
+  reports spent does not count though the outputs still list it. A check makes
   the refill's own lookup, then for each of the two addresses one read of its
   outputs (a request per page of them) and at most ten more reads, each one
   request plus any retry of a refused one, so up to 20 such reads a check;
   the next check goes on where it stopped), or until a lookup made after the
   chain's tip passed its validity end shows plainly that there is none (a
-  404; on Koios, an empty answer) and a second such lookup, in a later
-  round, agrees. A transaction whose scripts failed on chain settles at
+  404; on Koios, an empty answer) and the transaction index then shows the
+  input it spends unspent, or spent by another transaction (an index that
+  cannot say keeps it held, as does a hold taken over without an input).
+  On Koios a lookup whose row does not say whether the scripts passed is
+  answered from the transaction's own bytes, as the owner signer reads it. A transaction whose scripts failed on chain settles at
   once, having moved only its collateral. Any other answer keeps it held.
-  While anything is held, the agent's submitter refuses every other
-  transaction, and the held one's own bytes too. A call payment found on
+  While either is held, the agent's submitter refuses every other
+  transaction, payment or refill, and the held one's own bytes too. A call payment found on
   chain this way, which must also be past the float's outputs, is finished
   then: the agent pays nothing more that round. Each confirmed payment's
   receipt is owed in `live-agent-receipts-<name>.json` before its hold
   goes, and the seller is asked for it, by the payment's hash, every round
-  until it serves that payment's call (or says it already did); the payment
-  is never sent again. The holds are saved to
+  until it serves that payment's call (or says it already served that
+  payment; its answer that the payment is still being checked keeps the
+  receipt owed); the payment is never sent again. The holds are saved to
   `live-agent-held-<name>.json` and `live-agent-held-payment-<name>.json`
   beside the log before the submit, with what each moves, and a hold or
   receipts file that cannot be read stops the agent. A transaction an
   earlier version of the agent left in `.live-unsettled.json` is moved into
-  the matching hold before either opens; if it cannot be, the agent does
-  not start. That earlier version reads only its own journal, so it must not
+  the matching hold before either opens, with what it moved and whether
+  that was already reported; if it cannot be, or either hold already holds
+  a transaction, the agent does not start. That earlier version reads only its own journal, so it must not
   run again while a hold file names a transaction. Each round reads the co-sign queue before the balances.
-  An expired request is removed only once the tip's time, read and checked,
+  A request whose co-sign the chain already shows is removed as landed,
+  expired or not, and only while the deployment record is still the fleet
+  the round read. An expired request is removed only once the tip's time, read and checked,
   is a slot past its validity end and the chain shows it absent or landed (a
   co-sign sent just in time); an owner co-sign from the CLI or the console
   removes its entry only once the refill is readable at both addresses, and
