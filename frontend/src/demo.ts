@@ -505,23 +505,37 @@ function onTarget(t: Target | undefined): boolean {
   return Boolean(t && S.d && fleetIdentity(S.d) === t.fleet && (t.vault === null || S.d.vaults.some((v) => vaultIdentity(v) === t.vault)));
 }
 const PRESSED = "devex-demo-owner-press";
-/** False when this browser cannot keep the press: it is then not sent. */
-function remember(p: Pressed | null): boolean {
+/**
+ * Every press this browser sent whose outcome is still open, oldest first.
+ * Each tab adds and removes only its own entries, so a press another tab's
+ * refused press would have overwritten in a single slot stays recoverable.
+ * A page from before this kept one press as a lone object: it reads as a list of one.
+ */
+function presses(): Pressed[] {
   try {
-    if (p) localStorage.setItem(PRESSED, JSON.stringify(p));
+    const raw: unknown = JSON.parse(localStorage.getItem(PRESSED) ?? "[]");
+    const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
+    return list.filter((p): p is Pressed => typeof (p as Pressed | null)?.requestId === "string" && /^[0-9a-f]{16}$/.test((p as Pressed).requestId));
+  } catch {
+    return [];
+  }
+}
+function keep(list: Pressed[]): boolean {
+  try {
+    if (list.length) localStorage.setItem(PRESSED, JSON.stringify(list));
     else localStorage.removeItem(PRESSED);
     return true;
   } catch {
     return false;
   }
 }
+/** False when this browser cannot keep the press: it is then not sent. */
+function remember(p: Pressed): boolean {
+  return keep([...presses().filter((x) => x.requestId !== p.requestId), p]) && presses().some((x) => x.requestId === p.requestId);
+}
+/** The oldest open press: the one a notice and a reload recover first. */
 function remembered(): Pressed | null {
-  try {
-    const p = JSON.parse(localStorage.getItem(PRESSED) ?? "null") as Pressed | null;
-    return p && /^[0-9a-f]{16}$/.test(p.requestId) ? p : null;
-  } catch {
-    return null;
-  }
+  return presses()[0] ?? null;
 }
 
 const DONE_TEXT: Record<string, string> = {
@@ -689,9 +703,10 @@ async function pressEndsWith(id: string | null, saved: string | null): Promise<b
   return false;
 }
 
-/** Forget the saved press only if it is press `requestId`, never a later one. */
+/** Forget press `requestId` alone, never another press still open. */
 function forget(requestId: string): void {
-  if (remembered()?.requestId === requestId) remember(null);
+  const list = presses();
+  if (list.some((p) => p.requestId === requestId)) keep(list.filter((p) => p.requestId !== requestId));
 }
 
 /**
@@ -703,6 +718,19 @@ function endPress(requestId: string | null): void {
   S.unresolved = null;
   S.unresolvedJob = null;
   S.lockGen++;
+  // Another open press, such as one another tab sent, is followed next; this
+  // runs after the caller has drawn the end of this one.
+  queueMicrotask(recoverNext);
+}
+
+function recoverNext(): void {
+  const next = remembered();
+  if (!next || S.unresolved || S.job) return;
+  S.unresolved = `the "${next.kind}" press`;
+  $("#notice").textContent = `Finding what happened to ${S.unresolved}; owner actions are off until then.`;
+  $("#notice").hidden = false;
+  draw();
+  void recoverRequest(next);
 }
 
 /** Whether the signer's record of press `p` is job `id`; false when it cannot say. */
