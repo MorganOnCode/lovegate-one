@@ -132,6 +132,8 @@ const S = {
   signerReadOk: false,
   /** The fleet an uncertain press was made for, when known. */
   unresolvedFleet: null as string | null,
+  /** The saved press the shown notice is about (its request ID), or null for another job's notice. */
+  unresolvedPress: null as string | null,
   /** The job the page's lock names, when it names one. */
   unresolvedJob: null as string | null,
   /**
@@ -429,7 +431,7 @@ async function readSigner(d: DeploymentRecord): Promise<void> {
       // only for this browser's own press when it ran as that very job.
       const id = S.unresolvedJob;
       const gen = S.lockGen;
-      const saved = remembered()?.requestId ?? null;
+      const saved = S.unresolvedPress;
       S.unresolvedSeen = false;
       void pressEndsWith(id, saved).then((ends) => {
         if (!ends || S.lockGen !== gen || !S.unresolved) return;
@@ -505,33 +507,40 @@ function onTarget(t: Target | undefined): boolean {
   return Boolean(t && S.d && fleetIdentity(S.d) === t.fleet && (t.vault === null || S.d.vaults.some((v) => vaultIdentity(v) === t.vault)));
 }
 const PRESSED = "devex-demo-owner-press";
+const PRESS_KEY = `${PRESSED}:`;
+type Saved = Pressed & { savedAt?: number };
 /**
  * Every press this browser sent whose outcome is still open, oldest first.
- * Each tab adds and removes only its own entries, so a press another tab's
- * refused press would have overwritten in a single slot stays recoverable.
- * A page from before this kept one press as a lone object: it reads as a list of one.
+ * Each press has a storage key of its own, written and removed by itself, so
+ * no tab rewrites a record another tab holds. A page from before this kept
+ * one press, or a list, under the bare key: it is still read, and an entry
+ * there is removed only by its own press.
  */
 function presses(): Pressed[] {
+  const valid = (p: unknown): p is Saved => typeof (p as Saved | null)?.requestId === "string" && /^[0-9a-f]{16}$/.test((p as Saved).requestId);
+  const found: Saved[] = [];
   try {
-    const raw: unknown = JSON.parse(localStorage.getItem(PRESSED) ?? "[]");
-    const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
-    return list.filter((p): p is Pressed => typeof (p as Pressed | null)?.requestId === "string" && /^[0-9a-f]{16}$/.test((p as Pressed).requestId));
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k?.startsWith(PRESS_KEY)) continue;
+      const p: unknown = JSON.parse(localStorage.getItem(k) ?? "null");
+      if (valid(p) && k === PRESS_KEY + p.requestId) found.push(p);
+    }
+    const legacy: unknown = JSON.parse(localStorage.getItem(PRESSED) ?? "null");
+    for (const p of Array.isArray(legacy) ? legacy : legacy ? [legacy] : []) if (valid(p) && !found.some((x) => x.requestId === p.requestId)) found.push({ ...p, savedAt: 0 });
   } catch {
-    return [];
+    return found;
   }
-}
-function keep(list: Pressed[]): boolean {
-  try {
-    if (list.length) localStorage.setItem(PRESSED, JSON.stringify(list));
-    else localStorage.removeItem(PRESSED);
-    return true;
-  } catch {
-    return false;
-  }
+  return found.sort((a, b) => (a.savedAt ?? 0) - (b.savedAt ?? 0));
 }
 /** False when this browser cannot keep the press: it is then not sent. */
 function remember(p: Pressed): boolean {
-  return keep([...presses().filter((x) => x.requestId !== p.requestId), p]) && presses().some((x) => x.requestId === p.requestId);
+  try {
+    localStorage.setItem(PRESS_KEY + p.requestId, JSON.stringify({ ...p, savedAt: Date.now() }));
+    return localStorage.getItem(PRESS_KEY + p.requestId) !== null;
+  } catch {
+    return false;
+  }
 }
 /** The oldest open press: the one a notice and a reload recover first. */
 function remembered(): Pressed | null {
@@ -612,7 +621,7 @@ async function followJob(job: PageJob): Promise<void> {
       const res = await fetch(`/api/owner/jobs/${job.id}`);
       if (res.status === 404) {
         S.unresolvedJob = job.id ?? null;
-        return lockUnknown(`"${job.action}"`, true, () => void followJob(job), "", job.target?.fleet ?? null);
+        return lockUnknown(`"${job.action}"`, true, () => void followJob(job), "", job.target?.fleet ?? null, job.requestId);
       }
       if (!res.ok) throw new Error(`status ${res.status}`);
       done = { ...(await res.json()), place: job.place, kind: job.kind, path: job.path, target: job.target, requestId: job.requestId };
@@ -620,7 +629,7 @@ async function followJob(job: PageJob): Promise<void> {
       draw();
     } catch {
       S.unresolvedJob = job.id ?? null;
-      return lockUnknown(`"${job.action}"`, false, () => void followJob(job), "", job.target?.fleet ?? null);
+      return lockUnknown(`"${job.action}"`, false, () => void followJob(job), "", job.target?.fleet ?? null, job.requestId);
     }
   }
   const hashes = txHashes(done.log ?? [], job.kind);
@@ -658,7 +667,7 @@ async function followJob(job: PageJob): Promise<void> {
     // operator has checked the chain, never offering another signature first.
     S.receipts[job.place] = { ok: false, text: `Stopped: ${failure || "no reason given"}.`, hashes, at: Date.now() };
     S.unresolvedJob = done.id ?? null;
-    lockUnknown(`"${done.action}"`, true, () => void followJob(done), failure, job.target?.fleet ?? null);
+    lockUnknown(`"${done.action}"`, true, () => void followJob(done), failure, job.target?.fleet ?? null, job.requestId);
     return;
   }
   draw();
@@ -683,30 +692,38 @@ function settled(kind: string, path: string | undefined): void {
 }
 
 /**
- * Whether ending the hold on job `id` also ends this browser's saved press,
- * `saved` being the press saved when that hold was checked (null for none).
- * A press ends only with its own job, or with the operator's check while the
- * notice names the press itself (`id` null); checking another job, such as a
- * replacement fleet's acknowledged on any page, re-locks it under its own record.
- * A press saved since then is a later one this answer says nothing about: it
- * is neither ended nor re-locked here.
+ * Whether the notice about press `press` (null: a notice about another job,
+ * which ends no saved press) may end with the hold on job `id`. The press ends
+ * only with its own job, or with the operator's check of the press itself
+ * (`id` null); a press already retired, such as by another tab, ends nothing
+ * more. Otherwise it is locked again under its own record. Other open presses
+ * are never touched here: endPress follows the next one.
  */
-async function pressEndsWith(id: string | null, saved: string | null): Promise<boolean> {
-  const still = () => (remembered()?.requestId ?? null) === saved;
-  if (!still()) return false;
-  const p = remembered();
-  const ends = !p || id === null || (await pressRanAs(p, id));
-  if (!still()) return false;
-  if (ends) return true;
+async function pressEndsWith(id: string | null, press: string | null): Promise<boolean> {
+  const open = () => presses().find((x) => x.requestId === press) ?? null;
+  const p = open();
+  if (!p || id === null) return true;
+  const ran = await pressRanAs(p, id);
+  if (ran || !open()) return true;
   S.unresolvedJob = null;
-  lockUnknown(`the "${p.kind}" press`, true, () => void recoverRequest(p), "", p.target?.fleet ?? null);
+  lockUnknown(`the "${p.kind}" press`, true, () => void recoverRequest(p), "", p.target?.fleet ?? null, p.requestId);
   return false;
 }
 
 /** Forget press `requestId` alone, never another press still open. */
 function forget(requestId: string): void {
-  const list = presses();
-  if (list.some((p) => p.requestId === requestId)) keep(list.filter((p) => p.requestId !== requestId));
+  try {
+    localStorage.removeItem(PRESS_KEY + requestId);
+    const legacy: unknown = JSON.parse(localStorage.getItem(PRESSED) ?? "null");
+    const list = Array.isArray(legacy) ? legacy : legacy ? [legacy] : [];
+    if (list.some((p) => (p as Pressed | null)?.requestId === requestId)) {
+      const rest = list.filter((p) => (p as Pressed | null)?.requestId !== requestId);
+      if (rest.length) localStorage.setItem(PRESSED, JSON.stringify(rest));
+      else localStorage.removeItem(PRESSED);
+    }
+  } catch {
+    // An unreadable store keeps the press: the next notice still names it.
+  }
 }
 
 /**
@@ -717,6 +734,7 @@ function endPress(requestId: string | null): void {
   if (requestId !== null) forget(requestId);
   S.unresolved = null;
   S.unresolvedJob = null;
+  S.unresolvedPress = null;
   S.lockGen++;
   // Another open press, such as one another tab sent, is followed next; this
   // runs after the caller has drawn the end of this one.
@@ -727,6 +745,7 @@ function recoverNext(): void {
   const next = remembered();
   if (!next || S.unresolved || S.job) return;
   S.unresolved = `the "${next.kind}" press`;
+  S.unresolvedPress = next.requestId;
   $("#notice").textContent = `Finding what happened to ${S.unresolved}; owner actions are off until then.`;
   $("#notice").hidden = false;
   draw();
@@ -748,7 +767,7 @@ async function recoverRequest(p: Pressed): Promise<void> {
     const res = await fetch(`/api/owner/requests/${p.requestId}`);
     if (res.status === 404) {
       S.unresolvedJob = null;
-      return lockUnknown(`the "${p.kind}" press`, true, () => void recoverRequest(p), "", p.target?.fleet ?? null);
+      return lockUnknown(`the "${p.kind}" press`, true, () => void recoverRequest(p), "", p.target?.fleet ?? null, p.requestId);
     }
     if (!res.ok) throw new Error(`status ${res.status}`);
     const job = (await res.json()) as Job & { fleet?: string; vault?: string | null };
@@ -758,7 +777,7 @@ async function recoverRequest(p: Pressed): Promise<void> {
     return await followJob({ ...job, place: p.place, kind: p.kind, path: p.path, target, requestId: p.requestId });
   } catch {
     S.unresolvedJob = null;
-    lockUnknown(`the "${p.kind}" press`, false, () => void recoverRequest(p), "", p.target?.fleet ?? null);
+    lockUnknown(`the "${p.kind}" press`, false, () => void recoverRequest(p), "", p.target?.fleet ?? null, p.requestId);
   }
 }
 
@@ -767,11 +786,12 @@ async function recoverRequest(p: Pressed): Promise<void> {
  * failure after which a transaction may be on chain) offers the operator's
  * own check of the chain as the only way out.
  */
-function lockUnknown(what: string, missing: boolean, retry: () => void, failure = "", fleet: string | null = null): void {
+function lockUnknown(what: string, missing: boolean, retry: () => void, failure = "", fleet: string | null = null, press: string | null = null): void {
   S.job = null;
   S.lockGen++;
   S.unresolved = what;
   S.unresolvedFleet = fleet;
+  S.unresolvedPress = press;
   S.unresolvedSeen = false;
   const box = $("#notice");
   const again = h("button", { class: "btn", type: "button" }, "Check again");
@@ -813,7 +833,7 @@ async function acknowledge(box: HTMLElement): Promise<void> {
   // back after another notice replaced it says nothing about that one.
   const gen = S.lockGen;
   const checked = S.unresolvedJob;
-  const saved = remembered()?.requestId ?? null;
+  const saved = S.unresolvedPress;
   const superseded = () => S.lockGen !== gen;
   if (S.d) await readSignerShared(S.d);
   if (superseded()) return;
@@ -2397,7 +2417,10 @@ async function start(): Promise<void> {
   // A press this browser sent before a reload is followed again, never resent:
   // owner actions stay off from the first draw until its record is found.
   const pressed = remembered();
-  if (pressed) S.unresolved = `the "${pressed.kind}" press from before this page loaded`;
+  if (pressed) {
+    S.unresolved = `the "${pressed.kind}" press from before this page loaded`;
+    S.unresolvedPress = pressed.requestId;
+  }
   skeleton();
   wire();
   drawWalletCheck();
