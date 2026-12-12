@@ -130,6 +130,8 @@ const S = {
   signerUnresolved: null as { id: string; fleet: string } | null,
   /** The last signer read was a well-formed answer for the fleet shown. */
   signerReadOk: false,
+  /** The fleet an uncertain press was made for, when known. */
+  unresolvedFleet: null as string | null,
   /** The job the page's lock names, when it names one. */
   unresolvedJob: null as string | null,
   /**
@@ -415,12 +417,13 @@ async function readSigner(d: DeploymentRecord): Promise<void> {
     // page started it, until a page showing its fleet acknowledges it.
     if (S.signerUnresolved && !S.unresolved && !S.job) {
       S.unresolvedJob = S.signerUnresolved.id;
-      lockUnknown(`an earlier owner action (job ${S.signerUnresolved.id})`, true, () => void (S.d && readSignerShared(S.d)), "it stopped, and a transaction may already be submitted: check the fleet, the queue and the vault on chain");
+      lockUnknown(`an earlier owner action (job ${S.signerUnresolved.id})`, true, () => void (S.d && readSignerShared(S.d)), "it stopped, and a transaction may already be submitted: check the fleet, the queue and the vault on chain", S.signerUnresolved.fleet);
       S.unresolvedSeen = true;
     } else if (S.signerUnresolved && S.unresolved && S.signerUnresolved.id === S.unresolvedJob) {
       S.unresolvedSeen = true;
-    } else if (S.signerReadOk && !S.signerUnresolved && S.unresolvedJob && S.unresolved && S.unresolvedSeen) {
-      // Another page acknowledged it: only this fleet's own signer says so.
+    } else if (S.signerReadOk && S.unresolvedFleet !== null && S.signerFleet === S.unresolvedFleet && !S.signerUnresolved && S.unresolvedJob && S.unresolved && S.unresolvedSeen) {
+      // Another page acknowledged it: only the signer of the fleet the press
+      // was made for says so, never one now serving a replacement fleet.
       S.unresolved = null;
       S.unresolvedJob = null;
       S.unresolvedSeen = false;
@@ -585,7 +588,7 @@ async function followJob(job: PageJob): Promise<void> {
       const res = await fetch(`/api/owner/jobs/${job.id}`);
       if (res.status === 404) {
         S.unresolvedJob = job.id ?? null;
-        return lockUnknown(`"${job.action}"`, true, () => void followJob(job));
+        return lockUnknown(`"${job.action}"`, true, () => void followJob(job), "", job.target?.fleet ?? null);
       }
       if (!res.ok) throw new Error(`status ${res.status}`);
       done = { ...(await res.json()), place: job.place, kind: job.kind, path: job.path, target: job.target };
@@ -593,7 +596,7 @@ async function followJob(job: PageJob): Promise<void> {
       draw();
     } catch {
       S.unresolvedJob = job.id ?? null;
-      return lockUnknown(`"${job.action}"`, false, () => void followJob(job));
+      return lockUnknown(`"${job.action}"`, false, () => void followJob(job), "", job.target?.fleet ?? null);
     }
   }
   const hashes = txHashes(done.log ?? [], job.kind);
@@ -636,7 +639,8 @@ async function followJob(job: PageJob): Promise<void> {
     // It may have sent a transaction: owner actions stay off until the
     // operator has checked the chain, never offering another signature first.
     S.receipts[job.place] = { ok: false, text: `Stopped: ${failure || "no reason given"}.`, hashes, at: Date.now() };
-    lockUnknown(`"${done.action}"`, true, () => void followJob(done), failure);
+    S.unresolvedJob = done.id ?? null;
+    lockUnknown(`"${done.action}"`, true, () => void followJob(done), failure, job.target?.fleet ?? null);
     return;
   }
   draw();
@@ -665,13 +669,13 @@ async function recoverRequest(p: Pressed): Promise<void> {
     const res = await fetch(`/api/owner/requests/${p.requestId}`);
     if (res.status === 404) {
       S.unresolvedJob = null;
-      return lockUnknown(`the "${p.kind}" press`, true, () => void recoverRequest(p));
+      return lockUnknown(`the "${p.kind}" press`, true, () => void recoverRequest(p), "", p.target?.fleet ?? null);
     }
     if (!res.ok) throw new Error(`status ${res.status}`);
     return await followJob({ ...(await res.json()), place: p.place, kind: p.kind, path: p.path, target: p.target });
   } catch {
     S.unresolvedJob = null;
-    lockUnknown(`the "${p.kind}" press`, false, () => void recoverRequest(p));
+    lockUnknown(`the "${p.kind}" press`, false, () => void recoverRequest(p), "", p.target?.fleet ?? null);
   }
 }
 
@@ -680,9 +684,10 @@ async function recoverRequest(p: Pressed): Promise<void> {
  * failure after which a transaction may be on chain) offers the operator's
  * own check of the chain as the only way out.
  */
-function lockUnknown(what: string, missing: boolean, retry: () => void, failure = ""): void {
+function lockUnknown(what: string, missing: boolean, retry: () => void, failure = "", fleet: string | null = null): void {
   S.job = null;
   S.unresolved = what;
+  S.unresolvedFleet = fleet;
   S.unresolvedSeen = false;
   const box = $("#notice");
   const again = h("button", { class: "btn", type: "button" }, "Check again");
@@ -728,11 +733,18 @@ async function acknowledge(box: HTMLElement): Promise<void> {
     return;
   }
   const held = S.signerUnresolved;
+  // A press made for another fleet than this page shows is checked from a
+  // page showing that fleet: this fleet's signer holding nothing says
+  // nothing of it.
+  if (!held && S.unresolvedFleet !== null && S.signerFleet !== S.unresolvedFleet) {
+    box.replaceChildren("This press was made for another fleet than this page shows; check it from a page showing that fleet. Owner actions stay off.");
+    return;
+  }
   if (held && held.id !== S.unresolvedJob) {
     // The signer now holds a job this notice did not name: the check the
     // operator made was not of it, so it stays locked and is named instead.
     S.unresolvedJob = held.id;
-    lockUnknown(`an earlier owner action (job ${held.id})`, true, () => void (S.d && readSignerShared(S.d)), "it stopped, and a transaction may already be submitted: check the fleet, the queue and the vault on chain");
+    lockUnknown(`an earlier owner action (job ${held.id})`, true, () => void (S.d && readSignerShared(S.d)), "it stopped, and a transaction may already be submitted: check the fleet, the queue and the vault on chain", held.fleet);
     return;
   }
   if (held) {

@@ -417,7 +417,9 @@ relayed for this network:
   of the spender the address's history names, read from the refill's own
   block on, through transactions whose scripts passed only; the history
   naming the refill alone is not enough, and an output the transaction index
-  reports spent does not count though the outputs still list it. A check makes
+  reports spent does not count though the outputs still list it, nor does one
+  whose spent status the index leaves out (only Yaci's store, which keeps no
+  such field, is read as reporting none). A check makes
   the refill's own lookup, then for each of the two addresses one read of its
   outputs (a request per page of them) and at most twenty more requests,
   each counted with any retry of a refused one and a provider's own fallback

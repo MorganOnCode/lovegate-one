@@ -56,7 +56,8 @@ describe("whether a held refill is seen", () => {
       const m = /^txs\/([0-9a-f]{64})\/utxos$/.exec(url)?.[1];
       if (m) {
         if (!moves[m]) throw notFound;
-        return moves[m];
+        // Blockfrost names each output's spender, null while it is unspent.
+        return { ...moves[m], outputs: moves[m].outputs.map((o) => ("consumed_by_tx" in o ? o : { ...o, consumed_by_tx: null })) };
       }
       // `from` is a block height, optionally with the index in that block to start at.
       const page = /^addresses\/(addr_test1[0-9a-z]+)\/transactions\?order=asc&count=(\d+)&page=(\d+)&from=(\d+)(?::(\d+))?$/.exec(url);

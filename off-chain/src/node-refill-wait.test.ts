@@ -1,3 +1,4 @@
+import { YaciProvider } from "@meshsdk/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { type ChainProvider, waitForRefill, waitForTx } from "./node.js";
@@ -26,8 +27,8 @@ function laggingIndexer(indexed: Set<string>): ChainProvider {
           hash: REFILL,
           inputs: [{ address: VAULT, tx_hash: "4d".repeat(32), output_index: 0, collateral: false, reference: false }],
           outputs: [
-            { address: FLOAT, output_index: 1, collateral: false },
-            { address: VAULT, output_index: 3, collateral: false },
+            { address: FLOAT, output_index: 1, collateral: false, consumed_by_tx: null },
+            { address: VAULT, output_index: 3, collateral: false, consumed_by_tx: null },
           ],
         };
       }
@@ -98,7 +99,11 @@ describe("waiting for a refill whose vault output an owner's limits change spent
         const placed = { [REFILL]: 4_118_230, [LIMITS]: 4_118_232 }[/^txs\/([0-9a-f]{64})$/.exec(url)?.[1] ?? ""];
         if (placed) return { hash: url.slice(4), block: placed.toString(16).padStart(64, "b"), block_height: placed, block_time: 1_796_990_000, valid_contract: !failed.has(url.slice(4)) };
         const tx = /^txs\/([0-9a-f]{64})\/utxos$/.exec(url)?.[1];
-        if (tx && moves[tx]) return moves[tx];
+        // Blockfrost names each output's spender, null while it is unspent.
+        if (tx && moves[tx]) {
+          const m = moves[tx] as { outputs: Record<string, unknown>[] };
+          return { ...m, outputs: m.outputs.map((o) => ("consumed_by_tx" in o ? o : { ...o, consumed_by_tx: null })) };
+        }
         throw JSON.stringify({ data: { status_code: 404, error: "Not Found" }, headers: {}, status: 404 });
       },
     } as unknown as ChainProvider;
@@ -169,20 +174,19 @@ describe("waiting for a refill whose vault output an owner's limits change spent
     }
   });
 
-  // An index that names spenders must say "unspent" of the
-  // listed output; one that leaves it out says nothing. Only an index that
-  // names no spender for any output of the transaction (Yaci's store) is
-  // taken as reporting none.
-  it("is not past the refill while an index that names spenders gives none for its listed output, and is once it says unspent", async () => {
+  // A public provider's answer that leaves out whether the listed output is
+  // spent says nothing of it; only Yaci's store, which has no such field, is
+  // taken to report no spend.
+  it("is not past the refill while a provider's answer leaves out whether its listed output is spent, except on Yaci's store", async () => {
     const own = moves[REFILL] as { outputs: Record<string, unknown>[] };
-    try {
-      moves[REFILL] = { ...own, outputs: [{ ...own.outputs[0], consumed_by_tx: null }, own.outputs[1]] };
-      expect(await addressReflects(indexer({ current: [REFILL, 3] }), VAULT, REFILL)).toBe(false);
-      moves[REFILL] = { ...own, outputs: [{ ...own.outputs[0], consumed_by_tx: null }, { ...own.outputs[1], consumed_by_tx: null }] };
-      expect(await addressReflects(indexer({ current: [REFILL, 3] }), VAULT, REFILL)).toBe(true);
-    } finally {
-      moves[REFILL] = own;
-    }
+    const incomplete = (provider: ChainProvider) => {
+      const get = provider.get.bind(provider);
+      return Object.assign(provider, { get: (url: string) => (url === `txs/${REFILL}/utxos` ? Promise.resolve(own) : get(url)) });
+    };
+    expect(await addressReflects(incomplete(indexer({ current: [REFILL, 3] })), VAULT, REFILL)).toBe(false);
+    expect(await addressReflects(indexer({ current: [REFILL, 3] }), VAULT, REFILL)).toBe(true);
+    const yaci = Object.assign(Object.create(YaciProvider.prototype) as object, incomplete(indexer({ current: [REFILL, 3] })));
+    expect(await addressReflects(yaci as ChainProvider, VAULT, REFILL)).toBe(true);
   });
 
   // A lookup that does not find the refill yet, an index

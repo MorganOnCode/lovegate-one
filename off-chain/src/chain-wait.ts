@@ -2,7 +2,7 @@
 // look. Browser-safe: the console waits for a co-signed refill the same way
 // the CLI and the live agent do.
 
-import { type BlockfrostProvider, KoiosProvider, type YaciProvider } from "@meshsdk/core";
+import { type BlockfrostProvider, KoiosProvider, YaciProvider } from "@meshsdk/core";
 
 type ChainProvider = BlockfrostProvider | YaciProvider | KoiosProvider;
 
@@ -330,9 +330,9 @@ function spentReads(provider: ChainProvider, refs: Iterable<string>): number {
  * utxo_info is_spent false, Blockfrost's consumed_by_tx null on each one's
  * transaction outputs. An output it reports spent while the outputs view
  * still lists it shows that view is from before the spend; an output it
- * gives no answer for, or a malformed one, is a no. An index that names no
- * spender for any output of the transaction (Yaci's store has no such
- * field) cannot report a spend, and reports none.
+ * gives no answer for, or a malformed one, is a no, as is an answer that
+ * leaves the field out (an incomplete answer from a public provider). Only
+ * Yaci's store, which has no such field, is taken to report no spend.
  */
 async function noneReportedSpent(provider: ChainProvider, refs: string[], r: Reads): Promise<boolean> {
   if (provider instanceof KoiosProvider) {
@@ -345,7 +345,7 @@ async function noneReportedSpent(provider: ChainProvider, refs: string[], r: Rea
     r.n++;
     const t = (await provider.get(`txs/${tx}/utxos`)) as { hash?: unknown; outputs?: { output_index?: unknown; consumed_by_tx?: unknown }[] };
     if (t?.hash !== tx || !Array.isArray(t.outputs)) return false;
-    const names = t.outputs.some((o) => o !== null && typeof o === "object" && "consumed_by_tx" in o);
+    const names = !(provider instanceof YaciProvider);
     for (const ref of refs.filter((x) => x.startsWith(`${tx}#`))) {
       const out = t.outputs.find((o) => `${tx}#${o?.output_index}` === ref);
       if (!out || (names && out.consumed_by_tx !== null)) return false;

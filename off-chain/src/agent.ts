@@ -286,7 +286,10 @@ export class AgentClient {
     if (!to.startsWith(net.networkId === 0 ? "addr_test1" : "addr1")) throw new ClientRefusal("network", `${to} is not an address on this network`);
     const builder = () => new TxBuilder({ network: this.vault.input.network, provider: this.vault.input.provider });
     const payParts = [output({ address: to, value: [{ unit: this.unit, quantity: amount.toString() }] })];
-    const payer = await builder().readPayer(await this.floatPayer());
+    // One read of the float: the payment's affordability, the refill built
+    // for it and the check of the float after that refill all use it.
+    const floatNow = await this.floatPayer();
+    const payer = await builder().readPayer(floatNow);
     // What the payment lacks from these float outputs, or null when it builds.
     const lacks = async (utxos: typeof payer.utxos): Promise<InsufficientFundsDetails | null> => {
       try {
@@ -342,7 +345,7 @@ export class AgentClient {
             `A refill of ${want} ${this.unit} with its fee exceeds the budget left this period (${left}) or what the vault can pay (${spendable})`,
           );
         }
-        const prepared = await this.vault.prepareSpend(await this.floatPayer(payer.changeAddress), want, { fees });
+        const prepared = await this.vault.prepareSpend(floatNow, want, { fees });
         const after = utxosAfter(payer.utxos, prepared.built, (o) => o.address === payer.changeAddress);
         const still = await lacks(after);
         if (!still) {
