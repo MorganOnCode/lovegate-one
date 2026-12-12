@@ -396,7 +396,7 @@ so it can be named; none is shown to be refused until a test sends it.
 | A45 | An agent spend leaves out one of the vault's listed spender scripts | `smart_wallet` (every listed spender runs) | None yet |
 | A46 | An agent spend does not continue the vault at its address with its NFT | `smart_wallet` (the vault survives) | None yet |
 | A47 | The new budget state names a period other than the spend's | `agent_rule` (rule 2, the exact new state) | None yet (A9 tests an understated total, not the period field) |
-| A48 | A vault `Close` signed by the protocol's key, without the owner's admin key (no agent rule runs on `Close`) | `smart_wallet` (admin key) | None yet |
+| A48 | A vault `Close` signed by the protocol's key, without the owner's admin key | `smart_wallet` (admin key) | None yet |
 
 The threat model's **Not protected** list (the float, a stolen owner key, a
 broken fee config, post-quantum attackers, unaudited code) names risks the
