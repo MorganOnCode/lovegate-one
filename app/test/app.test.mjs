@@ -365,11 +365,16 @@ describe("hosted origin", () => {
 describe("hosted origin must be https", () => {
   // Intent: review finding public-origin-validation. An http public origin would
   // send bearer tokens and session cookies in the clear, so the server refuses it.
-  it("refuses to start with an http public origin", () => {
-    assert.throws(
-      () => start({ port: 0, dbPath: join(mkdtempSync(join(tmpdir(), "lg1-http-")), "app.sqlite"), serveClient: false, publicOrigin: "http://lovegate.one" }),
-      /https/,
-    );
+  it("refuses to start with an http public origin", async () => {
+    let started;
+    try {
+      started = await start({ port: 0, dbPath: join(mkdtempSync(join(tmpdir(), "lg1-http-")), "app.sqlite"), serveClient: false, publicOrigin: "http://lovegate.one" });
+    } catch (err) {
+      assert.match(String(err), /https/);
+      return;
+    }
+    await started.close();
+    assert.fail("the server started with an http public origin");
   });
 });
 
