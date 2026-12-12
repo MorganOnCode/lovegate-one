@@ -163,10 +163,16 @@ guardian's descriptor and the kernel drops it when the guardian ends, however
 it ends, leaving nothing to clean up. No path reaches perl. A starting
 guardian waits up to two seconds for a lock another is releasing.
 
-A line counts as written only once every byte of it is in the file; a write
-that stops short or fails stops the guardian before it counts that line's
-spends as decided, so it decides them again on the next poll. A line cut short
-by a crash is skipped by readers, and the next line starts on a fresh one.
+A line counts as written only once every byte of it, its newline last, is in
+the file; a write that stops short or fails stops the guardian before it
+counts that line's spends as decided, so it decides them again on the next
+poll. Readers take only lines that end in a newline and parse. A line cut
+short, even one whose JSON is whole, is never published: the next append
+closes it with a NUL byte, which no JSON allows, before its own line. The
+guardian keeps a flag, a coverage notice, a meter notice or a dropped queue
+entry in memory only once its line is written, so a retry and a restart agree.
+A one-shot watch exits 1 when a judgement cannot be written; a daemon reports
+it and the spends wait for a later call.
 
 - `start`: a watch began, its network, fleet, the kind of chain source, its
   vaults, whether the judge is on and any judge start time.

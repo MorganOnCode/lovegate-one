@@ -39,8 +39,10 @@ export class VerdictLog {
     this.withFile("a+", (fd) => {
       // The descriptor is open with O_APPEND: every write lands at the end and nothing earlier is rewritten.
       // One write may take fewer bytes than asked; the line is published only once every byte is,
-      // and an error stops the caller before it counts the line's spends as decided.
-      const bytes = Buffer.from(`${endsTorn(fd) ? "\n" : ""}${text}`, "utf-8");
+      // its newline last, and an error stops the caller before it counts the line's spends as decided.
+      // A cut line left by an earlier failed append is closed with a NUL first: JSON allows no raw NUL,
+      // in a string or out, so the cut line can never parse, even if all of it but its newline landed.
+      const bytes = Buffer.from(`${endsTorn(fd) ? "\u0000\n" : ""}${text}`, "utf-8");
       for (let at = 0; at < bytes.length; ) {
         const n = writeSync(fd, bytes, at, bytes.length - at);
         if (n <= 0) throw new Plain(`${this.path} took no more of a verdict line`);
@@ -50,8 +52,9 @@ export class VerdictLog {
   }
 
   /**
-   * Every whole line so far. A last line cut short by a crash mid-write is
-   * skipped, not fatal; the next append starts on a fresh line after it.
+   * Every published line so far: one that ends in its newline and parses. A
+   * last line cut short by a crash or a failed write is not published, even
+   * when its JSON is whole, so the spends it names are decided again.
    */
   read(): LogLine[] {
     if (this.fd === undefined && !existsSync(this.path)) return [];
@@ -67,12 +70,13 @@ export class VerdictLog {
       return buf.subarray(0, at).toString("utf-8");
     });
     const lines: LogLine[] = [];
-    for (const raw of text.split("\n")) {
+    // The piece after the last newline is unpublished: empty, or a cut line.
+    for (const raw of text.split("\n").slice(0, -1)) {
       if (raw.trim() === "") continue;
       try {
         lines.push(JSON.parse(raw) as LogLine);
       } catch {
-        // A torn line from an interrupted write.
+        // A cut line closed by a later append.
       }
     }
     return lines;

@@ -10,6 +10,7 @@ import { Guardian, type Judgement, type Verdict } from "./guardian.js";
 import { ClaudeJudge, type Judge } from "./judge.js";
 import { VerdictLog } from "./log.js";
 import { JudgeMeter, meterPath } from "./meter.js";
+import type { FleetReading } from "./model.js";
 import { describeFailure, Plain } from "./redact.js";
 import { POLL_MS, replay } from "./replay.js";
 
@@ -87,6 +88,24 @@ function connect() {
 /** A problem no retry fixes, in the guardian's own words: the watch stops and says so. */
 class Stop extends Plain {}
 
+/**
+ * The judge's turn beside the polls. A failed judge call is already the rules'
+ * decision, logged as a judgement; what rejects here is a judgement or meter
+ * line that could not be written. A one-shot watch then fails, so automation
+ * never reads exit 0 for an unpublished freeze; a daemon reports it, and its
+ * spends still wait for a later call.
+ */
+export function judgeBeside(guardian: Pick<Guardian, "judgeWaiting">, reading: FleetReading, once: boolean, show = print): Promise<void> {
+  return guardian.judgeWaiting(reading).then(
+    (j) => void (j && show(j)),
+    (e) => {
+      const message = describeFailure("publishing the judgement", e);
+      if (once) throw new Stop(message);
+      console.error(`${new Date().toISOString()}  ${message}`);
+    },
+  );
+}
+
 /** The record at `file`, refused when it is for another network or, given one, another fleet. */
 function loadRecord(file: string, network: string, fleet?: string): { d: DeploymentRecord; broken: BrokenEntry[] } {
   if (!existsSync(file)) throw new Stop(`No deployment record at ${file}: nothing to watch yet`);
@@ -131,7 +150,7 @@ async function watch(): Promise<void> {
       const v = guardian.pass(reading);
       if (v) print(v);
       // The judge runs beside the polls; the next poll does not wait for it.
-      judging = guardian.judgeWaiting(reading).then((j) => j && print(j), (e) => console.error(describeFailure("the judge", e)));
+      judging = judgeBeside(guardian, reading, has("once"));
       for (const v of failed) console.error(`${new Date().toISOString()}  ${v.terms.name} could not be read: ${v.error}`);
       if (has("once") && failed.length > 0) {
         await judging;

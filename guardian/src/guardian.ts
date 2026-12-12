@@ -224,6 +224,8 @@ export class Guardian {
     if (fresh.length === 0) return undefined;
 
     const hits: RuleHit[] = [];
+    // Kept in memory only once the verdict naming them is in the log, so a restart and a retry agree.
+    const flagged: Flag[] = [];
     for (const s of fresh) {
       const v = usable.find((x) => x.terms.name === s.vault)!;
       // The vault's spends before this one, in the chain order the reader gave.
@@ -232,9 +234,9 @@ export class Guardian {
       hits.push(...mine);
       if (mine.length > 0) {
         const flag = { vault: s.vault, txHash: s.txHash, time: s.time };
-        const wave = fleetWave(this.flags, flag);
+        const wave = fleetWave([...this.flags, ...flagged], flag);
         if (wave && !hits.some((h) => h.rule === RULES.fleetWave)) hits.push(wave);
-        this.flags.push(flag);
+        flagged.push(flag);
       }
     }
     const eligible = this.opts.judge ? fresh.filter((s) => s.time >= (this.judgeFrom ?? -Infinity)) : [];
@@ -256,6 +258,7 @@ export class Guardian {
       incomplete,
     };
     this.opts.log.append(verdict);
+    this.flags.push(...flagged);
     for (const s of fresh) this.mark(spendKey(s), seen(s));
     if (queued.length > 0) this.queue(queued, eligible, hits);
     return verdict;
@@ -317,7 +320,6 @@ export class Guardian {
     const over = this.waiting.size - JUDGE_QUEUE_MAX;
     if (over <= 0) return;
     const dropped = [...this.waiting.entries()].sort((a, b) => a[1].time - b[1].time).slice(0, over);
-    for (const [k] of dropped) this.waiting.delete(k);
     this.opts.log.append({
       type: "judgement",
       at: this.iso(),
@@ -327,6 +329,7 @@ export class Guardian {
       spends: dropped.map(([k, w]) => ({ ...identity(k), rev: w.rev })),
       judge: { status: "skipped", note: `more than ${JUDGE_QUEUE_MAX} spends were waiting` },
     });
+    for (const [k] of dropped) this.waiting.delete(k);
   }
 
   private mark(key: string, seen: Seen): void {
@@ -346,19 +349,18 @@ export class Guardian {
   /** Logs the meter's refusals other than pacing, once each time the reason changes. */
   private noteMeter(state: Refusal | "ok", note: string): void {
     if (state === "gap" || state === this.meterState) return;
-    this.meterState = state;
     this.opts.log.append({
       type: "meter",
       at: this.iso(),
       state,
       summary: state === "ok" ? "The judge meter allows calls again." : `The judge is paused and the rules alone decide: ${note}`,
     });
+    this.meterState = state;
   }
 
   private noteCoverage(read: string[], reused: string[], incomplete: { vault: string; gaps: string[] }[], error?: string): void {
     const key = coverageKey(read, reused, incomplete, error);
     if (key === this.coverage) return;
-    this.coverage = key;
     this.opts.log.append({
       type: "coverage",
       at: this.iso(),
@@ -373,6 +375,7 @@ export class Guardian {
       incomplete,
       ...(error ? { error } : {}),
     });
+    this.coverage = key;
   }
 
   private iso(): string {
