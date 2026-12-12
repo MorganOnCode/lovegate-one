@@ -69,11 +69,26 @@ frontend: build-on-chain build-off-chain
 # it. No provider, no key; exits non-zero on any mismatch.
 # It installs and downloads nothing, so it needs the Aiken packages and the
 # off-chain dependencies a first `just build` fetched.
-verify-deployment record="deployments/preprod.json":
-    @[ -d on-chain/build/packages ] && [ -x off-chain/node_modules/.bin/tsx ] || { echo 'verify-deployment runs offline and installs nothing: run `just build` once first' >&2; exit 2; }
+verify-deployment record="deployments/preprod.json": _offline-ready
     @just build-on-chain
     @echo '{{BOLD + CYAN}}▶ off-chain · verifying the deployment record · MeshJS{{NORMAL}}'
     @just -f off-chain/Justfile verify-deployment "$(realpath -- {{quote(record)}})"
+
+# Aiken fetches any package of aiken.lock that build/packages does not hold at
+# its locked version; refuse instead, so verify-deployment stays offline.
+[private]
+_offline-ready:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    refuse() { echo "verify-deployment runs offline and installs nothing: $1; run \`just build\` once first" >&2; exit 2; }
+    [ -x off-chain/node_modules/.bin/tsx ] || refuse "the off-chain dependencies are missing"
+    cd on-chain
+    pairs() { awk '/^\[\[packages\]\]/ { p = 1; next } /^\[/ { p = 0 } p && $1 == "name" { n = $3 } p && $1 == "version" { print n, $3 }' "$1" | sort; }
+    [ -f build/packages/packages.toml ] || refuse "the Aiken packages are not fetched"
+    [ "$(pairs aiken.lock)" = "$(pairs build/packages/packages.toml)" ] || refuse "the fetched Aiken packages differ from aiken.lock"
+    for name in $(pairs aiken.lock | awk '{ gsub(/"/, "", $1); gsub("/", "-", $1); print $1 }'); do
+      [ -f "build/packages/$name/aiken.toml" ] || refuse "the Aiken package $name is missing"
+    done
 
 # --- Devnet (Yaci DevKit) ---
 test-integration:

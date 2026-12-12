@@ -147,11 +147,11 @@ export function verifyDeployment(d: DeploymentRecord): Verification {
       });
     }
 
-    // Each rule instance used before a limits change, from its own agent key
-    // and limits; every other parameter stays across a change.
+    // Each rule instance used before a limits change, from its own agent key,
+    // period and limits; every other parameter stays across a change.
     for (const e of v.earlier ?? []) {
       const field = "earlier agent_rule script";
-      if (e.expiresAt === undefined || e.maxSpend === undefined || e.cosignAbove === undefined) {
+      if (e.expiresAt === undefined || e.interval === undefined || e.maxSpend === undefined || e.cosignAbove === undefined) {
         cannot(subject, field, e.rule, "the record keeps no limits from before the change");
         continue;
       }
@@ -160,9 +160,10 @@ export function verifyDeployment(d: DeploymentRecord): Verification {
         agent: e.agent,
         float: e.float,
         expiresAt: e.expiresAt,
+        interval: e.interval,
         maxSpend: e.maxSpend,
         cosignAbove: e.cosignAbove,
-        maxTokenFloor: e.maxTokenFloor ?? v.maxTokenFloor,
+        maxTokenFloor: e.maxTokenFloor ?? 0n,
       };
       pin(subject, field, e.rule, hashOf(agentRuleScriptOf(before, ctx)));
     }

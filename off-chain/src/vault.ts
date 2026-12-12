@@ -195,8 +195,10 @@ export type VaultDeployment = {
     agent: string;
     float: string;
     expiresAt?: number;
+    interval?: number;
     maxSpend?: bigint;
     cosignAbove?: bigint;
+    /** Absent means 0, as on the vault. */
     maxTokenFloor?: bigint;
   }[];
   /** What the vault's deployment produced, which `verify-deployment` derives again. */
@@ -1329,11 +1331,14 @@ export class Vault {
       agent: d.agent,
       float: d.float,
       expiresAt: d.expiresAt,
+      interval: d.interval,
       maxSpend: d.maxSpend,
       cosignAbove: d.cosignAbove,
-      ...(d.maxTokenFloor !== undefined ? { maxTokenFloor: d.maxTokenFloor } : {}),
+      maxTokenFloor: d.maxTokenFloor ?? 0n,
     }];
-    return { built, deployment: { ...next, refs: kept, ...(earlier ? { earlier } : {}) } };
+    // The address and wallet stay; the spender scripts are the new ones.
+    const pinned = d.pinned ? { ...d.pinned, rule: hashOf(ns.rule), allowList: hashOf(ns.allowList), feeCap: hashOf(ns.feeCap) } : undefined;
+    return { built, deployment: { ...next, refs: kept, ...(earlier ? { earlier } : {}), ...(pinned ? { pinned } : {}) } };
   }
 
   /** Close the vault: burn its NFT, unregister its scripts, owner takes all. */

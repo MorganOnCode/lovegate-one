@@ -89,21 +89,29 @@ describe.runIf(hasBundledBlueprint())("verifyDeployment on the preprod record", 
     expect(failures(d).map((c) => `${c.subject}: ${c.field}`)).toEqual(["protocol Settings: address"]);
   });
 
-  it("fails on a tampered earlier agent_rule hash or earlier limits", () => {
+  it("fails on a tampered earlier agent_rule hash, period or limits", () => {
     const d = record();
     d.vaults[0]!.earlier![0]!.rule = d.vaults[1]!.pinned!.rule;
     expect(failures(d).map((c) => `${c.subject}: ${c.field}`)).toEqual(["vault agent-1: earlier agent_rule script"]);
-    const e = record();
-    e.vaults[0]!.earlier![0]!.maxSpend = 60_000_000n;
-    expect(failures(e).map((c) => `${c.subject}: ${c.field}`)).toEqual(["vault agent-1: earlier agent_rule script"]);
+    for (const change of [
+      (x: NonNullable<DeploymentRecord["vaults"][0]["earlier"]>[0]) => (x.maxSpend = 60_000_000n),
+      (x: NonNullable<DeploymentRecord["vaults"][0]["earlier"]>[0]) => (x.interval = 3_600_000),
+      (x: NonNullable<DeploymentRecord["vaults"][0]["earlier"]>[0]) => (x.maxTokenFloor = 1n),
+    ]) {
+      const e = record();
+      change(e.vaults[0]!.earlier![0]!);
+      expect(failures(e).map((c) => `${c.subject}: ${c.field}`)).toEqual(["vault agent-1: earlier agent_rule script"]);
+    }
   });
 
   it("fails on an earlier agent_rule whose limits the record lacks", () => {
-    const d = record();
-    delete d.vaults[0]!.earlier![0]!.maxSpend;
-    const failed = failures(d);
-    expect(failed.map((c) => `${c.subject}: ${c.field}`)).toEqual(["vault agent-1: earlier agent_rule script"]);
-    expect(failed[0]!.derived).toMatch(/^cannot derive/);
+    for (const field of ["maxSpend", "interval"] as const) {
+      const d = record();
+      delete d.vaults[0]!.earlier![0]![field];
+      const failed = failures(d);
+      expect(failed.map((c) => `${c.subject}: ${c.field}`)).toEqual(["vault agent-1: earlier agent_rule script"]);
+      expect(failed[0]!.derived).toMatch(/^cannot derive/);
+    }
   });
 
   it("fails on a drip registration whose hash or vault name was altered", () => {
