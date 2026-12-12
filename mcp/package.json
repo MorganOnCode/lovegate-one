@@ -26,5 +26,8 @@
     "vitest": "^2.0.0",
     "dotenv": "^16.4.0",
     "@meshsdk/core": "2.0.1"
+  },
+  "overrides": {
+    "undici": "6.29.1"
   }
 }
