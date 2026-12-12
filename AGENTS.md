@@ -34,7 +34,7 @@ agentic-defi/
 ├── app/                        # Vite + Node — LG1: homepage (app/home) and user app (just app). Does not replace frontend/
 ├── mcp/                        # MCP server — the agent's vault as tools (just -f mcp/Justfile serve <name>)
 ├── guardian/                   # LG1 Guardian — spend rules, Claude judge, verdict log (just -f guardian/Justfile watch)
-├── config/                     # Reference lists nothing loads (mainnet stablecoins: not deployed, not tested)
+├── config/                     # Reference lists nothing loads (LG1 mainnet budgets: not deployed or tested)
 ├── blueprint/                  # CIP-57 Plutus blueprint (plutus.json lands here after on-chain build)
 ├── spec/                       # Protocol specification (plain Markdown, not executed)
 └── README.md
