@@ -64,7 +64,7 @@ Pictured: the live vault agent-1 in the treasury console, read from preprod.
 | `just build`, `just test`, `just frontend` | All three run from the repository root; see [Run it](#run-it) |
 | Tests | 56 Aiken unit and property tests, off-chain unit tests, and a devnet suite that sends attacks to a node; the [attack catalogue](spec/agent-vault.md#attack-catalogue) names the test that sends each attack and lists those no test sends yet; see [Tests](#tests) |
 | Deployed on a testnet | Two vaults, the fee and fleet Settings and a drip on preprod, with every transaction linked in [Deployed on preprod](#deployed-on-preprod); `just verify-deployment` checks the record against the blueprint offline |
-| Specification and security | [`spec/agent-vault.md`](spec/agent-vault.md): actors, transactions, invariants, threat model and a numbered [attack catalogue](spec/agent-vault.md#attack-catalogue) (A1 to A47), each attack tied to the script that refuses it and, where one exists, the test that sends it |
+| Specification and security | [`spec/agent-vault.md`](spec/agent-vault.md): actors, transactions, invariants, threat model and a numbered [attack catalogue](spec/agent-vault.md#attack-catalogue) (A1 to A48), each attack tied to the script that refuses it and, where one exists, the test that sends it |
 | Business pitch with profitability | [`pitch/pitch.pdf`](pitch/pitch.pdf), [`pitch/one-pager.pdf`](pitch/one-pager.pdf) and the [talk track](pitch/talk-track.md) |
 | Team | Morgan ([@MorganOnCode](https://github.com/MorganOnCode)) |
 
@@ -405,7 +405,7 @@ protocol's.
 ## Tests
 
 The [attack catalogue](spec/agent-vault.md#attack-catalogue) in the spec
-numbers every attack (A1 to A47), names the script that refuses it and the
+numbers every attack (A1 to A48), names the script that refuses it and the
 unit or devnet test that sends it, and lists the attacks no test sends yet.
 
 - `on-chain/validators/agent_rule.test.ak`: unit tests for each check of the

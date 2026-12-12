@@ -19,7 +19,7 @@ one own script, the **agent rule**, which every vault runs on every spend.
 | Owner (operator) | An Ed25519 key: the wallet admin and the fleet Settings authority | Create, fund, reconfigure, freeze and close vaults; co-sign large spends |
 | Agent | An Ed25519 key per vault, and the float address | Spend from its own vault inside the rule; spend its float freely |
 | Seller | An address on the vault's allow-list | Receive payments |
-| Protocol | The key that governs the protocol Settings instance, and the treasury address | Propose a new fee config, which applies only after the Settings delay and only below the ceilings |
+| Protocol | The key that governs the protocol Settings instance, and the treasury address | Propose a new fee config, which applies only after the Settings delay; agent spends accept it only within the ceilings |
 
 ## Assets and on-chain objects
 
@@ -232,10 +232,14 @@ float plus the budget per period.
 3. A single spend above `cosign_above` needs the owner's signature.
 4. Every agent spend pays the treasury at least what the fee config asks, in an
    output tagged to that vault.
-5. The protocol cannot raise the fee above the ceilings, cannot change it
-   faster than the Settings delay, and cannot move vault funds or stop the
-   owner closing a vault. It can stop agent spends: a missing, malformed or
-   over-ceiling fee config makes every refill fail until it is fixed.
+5. The protocol cannot make a vault pay a fee above the ceilings, cannot
+   change the fee faster than the Settings delay, and cannot move vault funds
+   or stop the owner closing a vault. The Settings accept any fee config after
+   the delay; the ceilings are checked on each agent spend. It can stop agent
+   spends: a missing or malformed fee config, or a rate or ADA floor above the
+   ceiling, makes every refill fail until it is fixed; a token floor above a
+   token vault's `max_token_floor` stops only the vaults of that token whose
+   cap it passes.
 6. The owner can always close a vault and take all its funds back, whatever
    state the fee config is in.
 
@@ -258,8 +262,9 @@ sellers.
 - **A stolen owner (admin) key.** The admin can close a vault and send
   everything anywhere; no rule runs. The admin key must be kept offline.
 - **A closed or broken fee config.** If the protocol closes its Settings
-  instance or sets values above the ceilings, agent spends fail until it is
-  fixed. Funds are never stuck: the owner's `Close` does not read it.
+  instance or sets a rate or ADA floor above the ceilings, every agent spend
+  fails until it is fixed (a token floor above a vault's cap stops only that
+  token's vaults with a lower cap). Funds are never stuck: the owner's `Close` does not read it.
 - **Post-quantum attackers.** All keys are Ed25519.
 - **Unaudited code.** The ContractsLibrary is a preview release, and this rule
   has not been audited.
@@ -336,7 +341,9 @@ attacks run inside one test, which passes only when all four are refused.
 ### Protocol fee config (the protocol against the vault)
 
 The protocol can set a config above the ceilings (the library's Settings do
-not check it); what fails is every vault spend that reads it.
+not check it); what fails is the vault spend that reads it. A rate or ADA
+floor above the ceiling fails every vault's spends; a token floor fails only
+the spends of vaults budgeting that token whose `max_token_floor` it passes.
 
 | ID | Attack | Refused by | Tests that send it |
 |---|---|---|---|
@@ -351,7 +358,7 @@ not check it); what fails is every vault spend that reads it.
 |---|---|---|---|
 | A26 | The rule is registered with a state other than `{ 0, 0 }` | `agent_rule` | Unit `register_with_spent_state_rejected` |
 | A27 | The rule is registered with a zero period length | `agent_rule` | Unit `register_with_zero_interval_rejected` |
-| A28 | The rule is unregistered while the vault still lists it (the owner's `UpdatePermissions` and `Close` remove it from the vault first, and may unregister it) | `agent_rule` | Unit `unregister_out_of_band_rejected` |
+| A28 | The rule is unregistered on its own: the transaction neither removes it from the vault nor registers it again (the owner's `UpdatePermissions` and `Close` remove it from the vault, and may unregister it) | `agent_rule` | Unit `unregister_out_of_band_rejected` |
 
 ### ContractsLibrary scripts on a vault spend
 
@@ -383,12 +390,13 @@ so it can be named; none is shown to be refused until a test sends it.
 | A39 | A spend with an unbounded validity range (rule 1 asks for finite bounds) | `agent_rule` | None yet |
 | A40 | A spend reads a fee config that does not decode, or has a negative rate or floor | `agent_rule` | None yet (only a missing config, A21, and values above the ceilings, A22 to A24, are tested) |
 | A41 | A vault spend whose transaction fee is above the fee cap | `fee_cap` | None yet |
-| A42 | The agent's key signs `UpdatePermissions` or `Close` | `smart_wallet` (admin key) | None yet |
-| A43 | The agent's key signs a fleet Settings change, such as an unfreeze | ContractsLibrary Settings | None yet |
-| A44 | The protocol's key spends or closes a vault | `smart_wallet`, `agent_rule` | None yet |
+| A42 | `UpdatePermissions` or `Close` signed by the agent's key, without the owner's admin key | `smart_wallet` (admin key) | None yet |
+| A43 | A fleet Settings change, such as an unfreeze, signed by the agent's key without the owner's | ContractsLibrary Settings (its authority key) | None yet |
+| A44 | A vault `Spend` signed by the protocol's key, without the agent's | `agent_rule` (rule 1) | None yet |
 | A45 | An agent spend leaves out one of the vault's listed spender scripts | `smart_wallet` (every listed spender runs) | None yet |
 | A46 | An agent spend does not continue the vault at its address with its NFT | `smart_wallet` (the vault survives) | None yet |
 | A47 | The new budget state names a period other than the spend's | `agent_rule` (rule 2, the exact new state) | None yet (A9 tests an understated total, not the period field) |
+| A48 | A vault `Close` signed by the protocol's key, without the owner's admin key (no agent rule runs on `Close`) | `smart_wallet` (admin key) | None yet |
 
 The threat model's **Not protected** list (the float, a stolen owner key, a
 broken fee config, post-quantum attackers, unaudited code) names risks the
