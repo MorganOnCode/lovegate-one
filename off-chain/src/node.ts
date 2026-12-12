@@ -15,6 +15,7 @@ import {
 
 import { type DeploymentRecord, parseDeployment, serializeDeployment } from "./deployment.js";
 import { FLEET_CHANGED_EXIT, isPendingId, type PendingCosign, PRE_SIGN_EXIT, queueRow, type QueueRow, RefusedBeforeSigning } from "./agent.js";
+import { waitForTx } from "./chain-wait.js";
 import { fleetIdentity } from "./demo/live-boundary.js";
 import { blockfrostAt, blockfrostUrlServes, DEFAULT_PER_SECOND, demeterUrl, failureText, httpsBaseUrl, pacedBlockfrost, requestRate } from "./providers.js";
 import { describeProvider, mergeEnvSources, type ProviderConfig, providerEnvFile, readEnvFile } from "./provider-env.js";
