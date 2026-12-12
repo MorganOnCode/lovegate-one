@@ -172,7 +172,10 @@ closes it with a NUL byte, which no JSON allows, before its own line. The
 guardian keeps a flag, a coverage notice, a meter notice or a dropped queue
 entry in memory only once its line is written, so a retry and a restart agree.
 A failed fleet read and a failed log write are reported apart: only a read
-that fails is logged as a fleet that could not be read. A one-shot watch
+that fails is logged as a fleet that could not be read. A poll whose verdict
+could not be written starts no judge call; the next poll's verdict queues its
+spends as read then, and the delivery timer still writes an answer already
+given. A one-shot watch
 exits 1 when a judgement cannot be written; a daemon reports
 it, keeps the answer in memory and tries every 5 seconds, on a timer of its
 own that a stalled chain read cannot hold back, to write that same line,

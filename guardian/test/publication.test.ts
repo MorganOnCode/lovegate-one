@@ -138,6 +138,31 @@ describe("retrying what could not be written", () => {
     expect(log.read().filter((l) => l.type === "verdict")).toHaveLength(1);
   });
 
+  it("asks the judge nothing on a poll whose verdict was not written, and judges the corrected spend once its verdict is", async () => {
+    const reading = fromRecording(recorded());
+    // The newest spend is first read without its amount, then with it.
+    const newest = reading.vaults.flatMap((v) => v.spends).sort((x, y) => y.time - x.time)[0];
+    const unread = { ...reading, vaults: reading.vaults.map((v) => ({ ...v, spends: v.spends.map((x) => (x === newest ? { ...x, outflow: undefined } : x)) })) };
+    const log = failingLog();
+    const meter = freshMeter();
+    let calls = 0;
+    const judge: Judge = { model: JUDGE_MODEL, judge: async () => (calls++, { risk: 10, reason: "routine", freeze: false }) };
+    const g = new Guardian({ log, network: "preprod", fleet: "f", judge, meter, now: () => reading.at });
+    // A ledger row the meter cannot trust holds the judge back, so the spends stay queued.
+    writeFileSync(meter.path, "not a ledger row\n");
+    await (await poll(g, async () => unread, false, () => {})).judging;
+    writeFileSync(meter.path, "");
+    log.failNext = "verdict";
+    await (await poll(g, async () => reading, false, () => {})).judging;
+    expect(calls).toBe(0);
+    await (await poll(g, async () => reading, false, () => {})).judging;
+    expect(calls).toBe(1);
+    const revs = (type: "verdict" | "judgement") =>
+      log.read().flatMap((l) => (l.type === "verdict" && type === "verdict" ? l.queued : l.type === "judgement" && type === "judgement" ? l.spends : []).filter((x) => x.txHash === newest.txHash).map((x) => x.rev));
+    // Judged once, at the revision queued with its amount known.
+    expect(revs("judgement")).toEqual([revs("verdict").at(-1)]);
+  });
+
   it("logs a failed read as a fleet that could not be read, and a daemon goes on when that line fails too", async () => {
     const log = failingLog();
     const g = new Guardian({ log, network: "preprod", fleet: "f", now: () => Date.parse("2026-12-13T09:00:00Z") });

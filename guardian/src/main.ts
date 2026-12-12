@@ -114,14 +114,16 @@ export function judgeBeside(guardian: Pick<Guardian, "judgeWaiting">, reading: F
  * meter notice is written when next due, and a judge's answer is kept for
  * keepDelivering.
  */
-export function logStep(what: string, write: () => void, once: boolean): void {
+export function logStep(what: string, write: () => void, once: boolean): boolean {
   try {
     write();
+    return true;
   } catch (e) {
     if (e instanceof Stop) throw e;
     const message = describeFailure(what, e);
     if (once) throw new Stop(message);
     console.error(`${new Date().toISOString()}  ${message}`);
+    return false;
   }
 }
 
@@ -161,13 +163,18 @@ export async function poll(guardian: Pick<Guardian, "pass" | "readFailed" | "jud
     if (once) throw new Stop(message);
     return { judging: Promise.resolve() };
   }
-  logStep("writing the poll's log lines", () => {
+  const wrote = logStep("writing the poll's log lines", () => {
     const v = guardian.pass(reading);
     if (v) show(v);
   }, once);
-  const judging = judgeBeside(guardian, reading, once, show);
   const failed = reading.vaults.filter((v) => v.error);
   for (const v of failed) console.error(`${new Date().toISOString()}  ${v.terms.name} could not be read: ${v.error}`);
+  // No new judge work on a poll whose verdict was not written: the queue still
+  // holds the spends' earlier revisions and rule hits, and the next poll's
+  // verdict queues them as read now. keepDelivering still writes an answer
+  // already given.
+  if (!wrote) return { judging: Promise.resolve() };
+  const judging = judgeBeside(guardian, reading, once, show);
   if (once && failed.length > 0) {
     await judging;
     throw new Stop(`${failed.length} of ${reading.vaults.length} vaults could not be read`);
