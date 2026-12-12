@@ -187,6 +187,17 @@ describe("waiting for a refill whose vault output an owner's limits change spent
     expect(await addressReflects(indexer({ current: [REFILL, 3] }), VAULT, REFILL)).toBe(true);
     const yaci = Object.assign(Object.create(YaciProvider.prototype) as object, incomplete(indexer({ current: [REFILL, 3] })));
     expect(await addressReflects(yaci as ChainProvider, VAULT, REFILL)).toBe(true);
+    // A public answer that names a sibling's spent status but not the listed output's.
+    const partial = { ...own, outputs: [{ ...own.outputs[0], consumed_by_tx: null }, own.outputs[1]] };
+    const answering = (provider: ChainProvider, answer: unknown) => {
+      const get = provider.get.bind(provider);
+      return Object.assign(provider, { get: (url: string) => (url === `txs/${REFILL}/utxos` ? Promise.resolve(answer) : get(url)) });
+    };
+    expect(await addressReflects(answering(indexer({ current: [REFILL, 3] }), partial), VAULT, REFILL)).toBe(false);
+    // Yaci's store naming a spender of the listed output: the listing is behind.
+    const named = { ...own, outputs: [own.outputs[0], { ...own.outputs[1], consumed_by_tx: LIMITS }] };
+    const yaciNamed = Object.assign(Object.create(YaciProvider.prototype) as object, answering(indexer({ current: [REFILL, 3] }), named));
+    expect(await addressReflects(yaciNamed as ChainProvider, VAULT, REFILL)).toBe(false);
   });
 
   // A lookup that does not find the refill yet, an index

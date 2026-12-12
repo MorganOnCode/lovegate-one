@@ -328,7 +328,11 @@ export class AgentClient {
           : 0n;
       const spendable = v.balance - keep;
       const outflow = async (want: bigint) => (await this.vault.quote(want, {}, fees)).outflow;
-      const float = (await this.floatHoldings()).budget;
+      // Sized from the same float outputs the refill is built and checked on.
+      const float = floatNow.utxos
+        .flatMap((u) => u.output.amount)
+        .filter((a) => a.unit === this.unit)
+        .reduce((sum, a) => sum + BigInt(a.quantity), 0n);
       const target = this.opts.floatTarget !== undefined && this.opts.floatTarget > float ? this.opts.floatTarget - float : 0n;
       let want = missing;
       if (target > missing) {

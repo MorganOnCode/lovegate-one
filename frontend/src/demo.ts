@@ -664,6 +664,16 @@ function settled(kind: string, path: string | undefined): void {
   }
 }
 
+/** Whether the signer's record of press `p` is job `id`; false when it cannot say. */
+async function pressRanAs(p: Pressed, id: string): Promise<boolean> {
+  try {
+    const res = await fetch(`/api/owner/requests/${p.requestId}`);
+    return res.ok && ((await res.json()) as { id?: unknown }).id === id;
+  } catch {
+    return false;
+  }
+}
+
 async function recoverRequest(p: Pressed): Promise<void> {
   try {
     const res = await fetch(`/api/owner/requests/${p.requestId}`);
@@ -765,6 +775,13 @@ async function acknowledge(box: HTMLElement): Promise<void> {
       return;
     }
     S.signerUnresolved = null;
+    // A press this browser kept ends only with its own job: checking another
+    // job, such as a replacement fleet's, leaves it locked under its own fleet.
+    const p = remembered();
+    if (p && !(await pressRanAs(p, held.id))) {
+      lockUnknown(`the "${p.kind}" press`, true, () => void recoverRequest(p), "", p.target?.fleet ?? null);
+      return;
+    }
   }
   remember(null);
   S.unresolved = null;

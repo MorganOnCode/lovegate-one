@@ -332,7 +332,8 @@ function spentReads(provider: ChainProvider, refs: Iterable<string>): number {
  * still lists it shows that view is from before the spend; an output it
  * gives no answer for, or a malformed one, is a no, as is an answer that
  * leaves the field out (an incomplete answer from a public provider). Only
- * Yaci's store, which has no such field, is taken to report no spend.
+ * Yaci's store, which has no such field, may leave it out; a spender it
+ * does name counts there too.
  */
 async function noneReportedSpent(provider: ChainProvider, refs: string[], r: Reads): Promise<boolean> {
   if (provider instanceof KoiosProvider) {
@@ -345,10 +346,13 @@ async function noneReportedSpent(provider: ChainProvider, refs: string[], r: Rea
     r.n++;
     const t = (await provider.get(`txs/${tx}/utxos`)) as { hash?: unknown; outputs?: { output_index?: unknown; consumed_by_tx?: unknown }[] };
     if (t?.hash !== tx || !Array.isArray(t.outputs)) return false;
-    const names = !(provider instanceof YaciProvider);
+    // Yaci's store may leave the field out; any value it does give, like any
+    // Blockfrost answer, must be an explicit null.
+    const mayOmit = provider instanceof YaciProvider;
     for (const ref of refs.filter((x) => x.startsWith(`${tx}#`))) {
       const out = t.outputs.find((o) => `${tx}#${o?.output_index}` === ref);
-      if (!out || (names && out.consumed_by_tx !== null)) return false;
+      if (!out) return false;
+      if (!(mayOmit && !("consumed_by_tx" in out)) && out.consumed_by_tx !== null) return false;
     }
   }
   return true;
