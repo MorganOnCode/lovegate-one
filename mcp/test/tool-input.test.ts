@@ -7,8 +7,9 @@ import { vaultServer } from "../src/server.js";
 
 // Tool arguments come from the agent's MCP client, so the server must refuse
 // arguments of the wrong type or format before anything reaches the vault,
-// and keep answering afterwards. The seller address has no length rule: a
-// long one is the vault's and the ledger's to refuse. The vault client stands
+// and keep answering afterwards. The seller address must hold at least one
+// character but has no maximum length: a long one is the vault's and the
+// ledger's to refuse. The vault client stands
 // in for one that records each request it is asked to send.
 
 type Result = { content: { text: string }[]; isError?: boolean };
@@ -87,7 +88,8 @@ describe("tool input validation", () => {
     const schema = (name: string) => tools.find((t) => t.name === name)!.inputSchema;
     expect(schema("vault_refill")).toMatchObject({ required: ["amount"], additionalProperties: false });
     expect(schema("vault_refill").properties).toEqual({ amount: { type: "string", pattern: "^[0-9]+$" } });
-    expect(schema("vault_pay")).toMatchObject({ required: ["to", "amount"], additionalProperties: false });
-    expect(Object.keys(schema("vault_pay").properties ?? {})).toEqual(["to", "amount"]);
+    expect(schema("vault_pay")).toMatchObject({ additionalProperties: false });
+    expect(new Set(schema("vault_pay").required)).toEqual(new Set(["to", "amount"]));
+    expect(new Set(Object.keys(schema("vault_pay").properties ?? {}))).toEqual(new Set(["to", "amount"]));
   });
 });
