@@ -109,8 +109,10 @@ export function judgeBeside(guardian: Pick<Guardian, "judgeWaiting">, reading: F
 
 /**
  * One log-writing step of a watch. A failure stops a one-shot watch; a daemon
- * reports it and goes on, keeping in memory whatever it could not write, so
- * the next poll writes it once the disk takes writes again.
+ * reports it and goes on. Nothing unwritten is lost by going on: a verdict's
+ * spends stay undecided and are decided again on the next poll, a coverage or
+ * meter notice is written when next due, and a judge's answer is kept for
+ * keepDelivering.
  */
 export function logStep(what: string, write: () => void, once: boolean): void {
   try {
@@ -121,6 +123,56 @@ export function logStep(what: string, write: () => void, once: boolean): void {
     if (once) throw new Stop(message);
     console.error(`${new Date().toISOString()}  ${message}`);
   }
+}
+
+/** How often a daemon tries again to write a judge's answer it holds. */
+export const DELIVERY_MS = 5_000;
+
+/**
+ * Tries every `everyMs` to write a judge's answer whose line could not be
+ * written, on its own timer: a fleet read that stalls on the provider never
+ * holds back a freeze the judge has already given. Returns its stop.
+ */
+export function keepDelivering(guardian: Pick<Guardian, "republish">, everyMs = DELIVERY_MS, show = print): () => void {
+  const timer = setInterval(() => logStep("publishing the judgement", () => {
+    const again = guardian.republish();
+    if (again) show(again);
+  }, false), everyMs);
+  timer.unref();
+  return () => clearInterval(timer);
+}
+
+/**
+ * One poll of a watch: read the fleet, then write what the reading shows and
+ * start the judge beside it. Reading and writing fail apart, so a full disk is
+ * not logged as a provider outage, nor an outage as a full disk. Returns the
+ * judge's turn wrapped, since a returned promise would be awaited with the
+ * poll, and the next poll does not wait for the judge.
+ */
+export async function poll(guardian: Pick<Guardian, "pass" | "readFailed" | "judgeWaiting">, readFleetNow: () => Promise<FleetReading>, once: boolean, show = print): Promise<{ judging: Promise<void> }> {
+  let reading: FleetReading;
+  try {
+    reading = await readFleetNow();
+  } catch (e) {
+    if (e instanceof Stop) throw e;
+    const message = describeFailure("reading the fleet", e);
+    console.error(`${new Date().toISOString()}  reading failed: ${message}`);
+    logStep("writing the coverage line", () => guardian.readFailed(message), once);
+    if (once) throw new Stop(message);
+    return { judging: Promise.resolve() };
+  }
+  logStep("writing the poll's log lines", () => {
+    const v = guardian.pass(reading);
+    if (v) show(v);
+  }, once);
+  const judging = judgeBeside(guardian, reading, once, show);
+  const failed = reading.vaults.filter((v) => v.error);
+  for (const v of failed) console.error(`${new Date().toISOString()}  ${v.terms.name} could not be read: ${v.error}`);
+  if (once && failed.length > 0) {
+    await judging;
+    throw new Stop(`${failed.length} of ${reading.vaults.length} vaults could not be read`);
+  }
+  return { judging };
 }
 
 /** The record at `file`, refused when it is for another network or, given one, another fleet. */
@@ -155,36 +207,17 @@ async function watch(): Promise<void> {
   const cache: HistoryCache = new Map();
   guardian.start([...first.vaults.map((v) => v.name), ...firstBroken.map((b) => b.name)]);
   console.log(`Watching fleet ${fleet} on ${sourceOf(env)}; judge ${guardian.judgeOn ? "on" : "off (no ANTHROPIC_API_KEY)"}; log ${log.path}`);
-  let judging: Promise<unknown> = Promise.resolve();
+  let judging: Promise<void> = Promise.resolve();
+  // A one-shot watch fails on an unwritten answer instead of holding it.
+  if (!has("once")) keepDelivering(guardian);
   for (;;) {
-    // A judge's answer that could not be written goes out first, with no chain read.
-    logStep("publishing the judgement", () => {
-      const again = guardian.republish();
-      if (again) print(again);
-    }, has("once"));
-    try {
+    ({ judging } = await poll(guardian, async () => {
       // The record is read again each poll, so added vaults, new limits and
       // limits changes count from the next poll on.
       const { d, broken } = loadRecord(file, label, fleet);
       network ??= await resolveNetwork(env, provider);
-      const reading = await readFleet({ provider, network }, d, jobs, cache, undefined, broken);
-      const failed = reading.vaults.filter((v) => v.error);
-      const v = guardian.pass(reading);
-      if (v) print(v);
-      // The judge runs beside the polls; the next poll does not wait for it.
-      judging = judgeBeside(guardian, reading, has("once"));
-      for (const v of failed) console.error(`${new Date().toISOString()}  ${v.terms.name} could not be read: ${v.error}`);
-      if (has("once") && failed.length > 0) {
-        await judging;
-        throw new Stop(`${failed.length} of ${reading.vaults.length} vaults could not be read`);
-      }
-    } catch (e) {
-      if (e instanceof Stop) throw e;
-      const message = describeFailure("reading the fleet", e);
-      console.error(`${new Date().toISOString()}  reading failed: ${message}`);
-      logStep("writing the coverage line", () => guardian.readFailed(message), has("once"));
-      if (has("once")) throw new Stop(message);
-    }
+      return readFleet({ provider, network }, d, jobs, cache, undefined, broken);
+    }, has("once")));
     if (has("once")) {
       await judging;
       return;

@@ -171,9 +171,12 @@ short, even one whose JSON is whole, is never published: the next append
 closes it with a NUL byte, which no JSON allows, before its own line. The
 guardian keeps a flag, a coverage notice, a meter notice or a dropped queue
 entry in memory only once its line is written, so a retry and a restart agree.
-A one-shot watch exits 1 when a judgement cannot be written; a daemon reports
-it, keeps the answer in memory and writes that same line on its next turn,
-even before the chain can be read again, paying for no new call; a crash
+A failed fleet read and a failed log write are reported apart: only a read
+that fails is logged as a fleet that could not be read. A one-shot watch
+exits 1 when a judgement cannot be written; a daemon reports
+it, keeps the answer in memory and tries every 5 seconds, on a timer of its
+own that a stalled chain read cannot hold back, to write that same line,
+paying for no new call; a crash
 loses the kept answer, and after a restart its spends, still queued in the
 log, go to the judge again. A spend's revision already at the judge is never
 trimmed from the queue, so the log never calls a judged spend skipped. A queue trim whose skip line could not be written is done again

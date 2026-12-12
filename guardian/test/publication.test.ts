@@ -6,7 +6,8 @@ import { fromRecording, readingAt } from "../src/chain.js";
 import { Guardian, JUDGE_QUEUE_MAX, type LogLine } from "../src/guardian.js";
 import { JUDGE_MODEL, type Judge, type JudgeAnswer } from "../src/judge.js";
 import { VerdictLog } from "../src/log.js";
-import { judgeBeside, logStep } from "../src/main.js";
+import { judgeBeside, keepDelivering, poll } from "../src/main.js";
+import type { FleetReading } from "../src/model.js";
 import { drainStart, freshLog, freshMeter, recorded, replayedDrain } from "./recorded.js";
 
 // Intent: review of the guardian: what the guardian remembers matches what it
@@ -97,7 +98,7 @@ describe("retrying what could not be written", () => {
     expect(log.read().filter((l) => l.type === "judgement").map((l) => l.action)).toEqual(["freeze"]);
   });
 
-  it("delivers a kept freeze with no chain reading once the disk recovers, and a daemon outlives each failed write", async () => {
+  it("delivers a kept freeze on its own timer while a fleet read stalls, once the disk recovers", async () => {
     const reading = fromRecording(recorded());
     const log = failingLog();
     let calls = 0;
@@ -106,20 +107,46 @@ describe("retrying what could not be written", () => {
     g.pass(reading);
     log.broken = true;
     await expect(judgeBeside(g, reading, false, () => {})).resolves.toBeUndefined();
-    const republish = (once: boolean) => logStep("publishing the judgement", () => void g.republish(), once);
-    const coverage = () => logStep("writing the coverage line", () => g.readFailed("reading the fleet failed (ECONNREFUSED)"), false);
-    // The disk stays full over several polls: the daemon reports each failure and keeps going.
-    for (let poll = 0; poll < 3; poll++) {
-      expect(() => republish(false)).not.toThrow();
-      expect(coverage).not.toThrow();
+    // The next fleet read never answers, as with a provider that hangs.
+    void poll(g, () => new Promise<FleetReading>(() => {}), false, () => {});
+    const shown: string[] = [];
+    const stop = keepDelivering(g, 10, (j) => shown.push(j.action));
+    try {
+      // The disk stays full for several tries; each is reported and the timer keeps going.
+      await new Promise((r) => setTimeout(r, 60));
+      expect(shown).toEqual([]);
+      log.broken = false;
+      for (let i = 0; i < 100 && shown.length === 0; i++) await new Promise((r) => setTimeout(r, 10));
+    } finally {
+      stop();
     }
-    expect(() => republish(true)).toThrow("publishing the judgement failed (ENOSPC)");
-    log.broken = false;
-    republish(false);
-    coverage();
-    expect(calls).toBe(1);
+    expect([shown, calls]).toEqual([["freeze"], 1]);
     expect(log.read().filter((l) => l.type === "judgement").map((l) => l.action)).toEqual(["freeze"]);
-    expect(log.read().filter((l) => l.type === "coverage").map((l) => l.type === "coverage" && l.error)).toContain("reading the fleet failed (ECONNREFUSED)");
+  });
+
+  it("logs a failed write as a write failure, never as a fleet that could not be read", async () => {
+    const reading = fromRecording(recorded());
+    const log = failingLog();
+    const g = new Guardian({ log, network: "preprod", fleet: "f", now: () => reading.at });
+    log.failNext = "verdict";
+    await expect(poll(g, async () => reading, true, () => {})).rejects.toThrow("writing the poll's log lines failed (ENOSPC)");
+    log.failNext = "verdict";
+    await poll(g, async () => reading, false, () => {});
+    expect(log.read().filter((l) => l.type === "coverage" && l.error !== undefined)).toEqual([]);
+    // The next poll decides the spends whose verdict was not written.
+    await poll(g, async () => reading, false, () => {});
+    expect(log.read().filter((l) => l.type === "verdict")).toHaveLength(1);
+  });
+
+  it("logs a failed read as a fleet that could not be read, and a daemon goes on when that line fails too", async () => {
+    const log = failingLog();
+    const g = new Guardian({ log, network: "preprod", fleet: "f", now: () => Date.parse("2026-12-13T09:00:00Z") });
+    const refused = () => Promise.reject(Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }));
+    log.broken = true;
+    await expect(poll(g, refused, false, () => {})).resolves.toBeDefined();
+    log.broken = false;
+    await poll(g, refused, false, () => {});
+    expect(log.read().flatMap((l) => (l.type === "coverage" ? [l.error] : []))).toEqual(["reading the fleet failed (ECONNREFUSED)"]);
   });
 
   it("never leaves a spend at the judge to the rules when the queue overflows during the call", async () => {
