@@ -417,9 +417,9 @@
       <tr><td>Native multisig</td><td>No: humans sign each payment</td><td>Human review of each payment</td><td>Treasury signers</td></tr>
       <tr><td>Hot wallet, refilled by hand</td><td>Yes</td><td>Its whole balance, kept small by topping up by hand</td><td>Agent</td></tr>
       <tr><td>Service applying limits off-chain</td><td>Yes</td><td>The service's word</td><td>Service</td></tr>
-      <tr><td>Citax Vault agent card, per its README</td><td>Yes</td><td>On-chain spend and period limits</td><td>Company admin; the agent holds the card's key</td></tr>
-      <tr class="hl"><td>LG1 vault</td><td>Yes</td><td>On-chain, per period</td><td>Treasury; the agent holds only its own key</td></tr>
-      <tr class="hl"><td>Only in LG1, per Citax's README</td><td colspan="3">MCP tools, a self-refilling float, one switch that freezes vault spends, a co-sign queue for large refills, a CSV trail of agent spends, a vesting drip into agent vaults</td></tr>
+      <tr><td>Other agent wallets</td><td>Yes</td><td>On-chain spend and period limits</td><td>Owner; the agent holds its own key</td></tr>
+      <tr class="hl"><td>LG1 vault</td><td>Yes</td><td>On-chain: the float plus one period's budget</td><td>Treasury; the agent holds only its own key</td></tr>
+      <tr class="hl"><td>How LG1 differs from other agent wallets</td><td colspan="3">One switch freezes a whole fleet; loss limited to the float plus one period's budget; a cold treasury drips into the vault; a disbursement trail for DAO treasuries</td></tr>
     </table>
     <div class="small">
       <p class="label">We do not claim</p>

@@ -67,20 +67,19 @@ Pictured: the live vault agent-1 in the treasury console, read from preprod.
 | Business pitch with profitability | [`pitch/pitch.pdf`](pitch/pitch.pdf), [`pitch/one-pager.pdf`](pitch/one-pager.pdf) and the [talk track](pitch/talk-track.md) |
 | Team | Morgan ([@MorganOnCode](https://github.com/MorganOnCode)) |
 
-## What only LG1 does
+## How LG1 differs from other agent wallets
 
-Citax Vault, another entry in this hackathon, also puts AI agents on
-ContractsLibrary smart accounts with on-chain spending limits and an
-allow-list, and cites the same AlphaGrowth audit sections. Its treasury side
-offers M-of-N partial signing, milestone escrow and linear vesting payroll.
-This is what LG1 adds for agents, compared with what the
-[Citax Vault README](https://github.com/Niquinhoo/DevExHackathonCitax#readme)
-describes; it is a reading of that README, not of its code.
+Several agent wallets put on-chain spending limits and a recipient allow-list
+on a ContractsLibrary smart account. LG1 has those too: a budget per period,
+key expiry, the allow-list and the fee cap. These four things set it apart.
 
-| | LG1 | Citax Vault |
-|---|---|---|
-| On-chain agent limits | Budget per period, key expiry, recipient allow-list, fee cap | Spending limit, period limit, allow-list, fee cap |
-| **Only in LG1** | **MCP tools**: a model gets its vault as four tools<br>**Self-refilling float**: agents refill themselves and pay sellers over HTTP 402<br>**One-switch fleet freeze**: the owner stops every agent's vault spends at once<br>**Co-sign queue**: an agent refill above a set amount waits for the owner's co-sign<br>**Disbursement trail CSV**: each confirmed agent spend from a vault, with who signed where the provider serves it and a note when the history is incomplete<br>**Drip feed**: vesting locks that pay into an agent's vault on a schedule | Its README describes none of these for its agent cards; its multisig signs treasury batches, and its vesting pays people |
+| | What it means for the owner |
+|---|---|
+| **One switch freezes a whole fleet** | One fleet Settings change stops every agent's vault spends from the next spend on, without touching each vault; the owner can still close any vault |
+| **Loss limited to float plus budget** | A hijacked agent takes at most its small float plus one period's budget, until its key expires or the owner freezes the fleet |
+| **A cold treasury drips into the vault** | The treasury signs one linear vesting lock that pays into an agent's vault on a schedule; anyone can crank each release, so no treasury key signs a top-up |
+| **A disbursement trail for DAO treasuries** | A CSV of each confirmed agent spend from a vault, with who signed where the provider serves it and a note when the history is incomplete |
+| Also | MCP tools that give a model its vault as four tools; a self-refilling float that pays sellers over HTTP 402; a co-sign queue for refills above a set amount |
 
 It is built first for DAO and team treasuries whose agents spend the treasury's
 money: the treasury keeps the owner key, sets each agent's budget, and gets a
