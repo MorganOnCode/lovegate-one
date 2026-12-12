@@ -37,7 +37,10 @@ history reads whole. A vault that cannot be set up or read is recorded with
 its error and its last known spends, and the other vaults are still read; so
 is a malformed entry in the record: the record's own fields are read as one
 whole and each vault entry on its own, so a null entry or a budget that is
-not a number is that vault's failure. A history read that stopped partway counts
+not a whole number of zero or more (blank and negative included) is that
+vault's failure, while an explicit zero budget is kept. Entries that share a
+name, or whose name matches another entry's place label (`entry 3`), are all
+listed as failures, never judged by each other's terms. A history read that stopped partway counts
 as a failed read, not a quiet gap, and a provider that cannot be reached at
 all is a failed reading in the log, retried on the next poll. No words of a
 provider's error are kept, because a provider address can hold its key: a
@@ -108,9 +111,11 @@ through a fixed JSON schema: `risk` from 0 to 100, a plain `reason` and
   instruction to it. The only text it reads besides its own prompt is the
   owner's optional one-line job description of each agent, read only from the
   owner's jobs file (`GUARDIAN_JOBS`), never from a deployment record or a
-  recording. A replayed recording is checked field by field before anything
-  is judged: signer roles must be agent, owner or other, and amounts whole
-  numbers.
+  recording; only the file's own entries whose value is text count. A
+  replayed recording is checked field by field before anything is judged:
+  signer roles must be agent, owner or other, amounts and budgets whole
+  numbers written as text, vault names distinct, and every spend time one a
+  date can hold.
 - Each call sends the 40 newest waiting spends at most, and only those are
   marked judged; the rest keep waiting. It asks for at most 1,500 output
   tokens. Its cost ceiling counts one input token per byte of the request plus
@@ -146,13 +151,13 @@ through a fixed JSON schema: `risk` from 0 to 100, a plain `reason` and
 One JSON object per line, only ever appended to, one log per network and fleet
 (`guardian/verdicts/<network>-<fleet>.jsonl`). A log of another network or
 fleet is refused, and only one running guardian writes a log at a time: the
-writer holds a lock named by the log file's device and inode, in one folder
-per account user (`/tmp/lg1-guardian-<uid>`), so every path to one log meets
-the same lock whatever temporary folder a process was given. The lock is a
-listening socket: the system stops it listening the moment its process ends,
-however it ends, on Linux and macOS alike. A dead holder's socket file is
-never removed, since removing it could race another guardian; the next
-guardian takes the next numbered socket path and starts at once.
+writer holds an exclusive `flock` on the log file itself for its whole life.
+The kernel keeps the lock on the file, so every path to one log meets it; it
+is taken atomically and dropped the moment its holder ends, however it ends,
+on Linux and macOS alike, leaving nothing to clean up. A small `perl` process
+(standard on both) holds it while the guardian's pipe to it stays open; a
+starting guardian waits up to two seconds for a lock that a just-ended one is
+releasing, and a guardian whose lock holder ends stops writing.
 
 - `start`: a watch began, its network, fleet, the kind of chain source, its
   vaults, whether the judge is on and any judge start time.

@@ -1,5 +1,5 @@
 import { execFile, spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -33,39 +33,56 @@ describe("separate processes", () => {
     expect(answers.filter((a) => !a.ok).map((a) => a.kind)).toEqual(["gap", "gap", "gap"]);
   }, 20_000);
 
+  /** A separate node process that claims the log, says "held", and holds it until killed or told "release". */
+  const holderOf = (path: string) => {
+    const child = spawn(process.execPath, ["--input-type=module", "-e", `import { VerdictLog } from ${JSON.stringify(dist + "log.js")};
+      const log = new VerdictLog(${JSON.stringify(path)});
+      try { await log.claim(); process.stdout.write("held\\n"); } catch (e) { process.stdout.write("refused\\n"); process.exit(0); }
+      process.stdin.on("data", () => { log.release(); process.stdout.write("released\\n"); });
+      setInterval(() => {}, 60_000);`]);
+    // Killed whatever the test's outcome, so a failing check leaves no process behind.
+    onTestFinished(() => void child.kill("SIGKILL"));
+    const said = (word: string) =>
+      new Promise<void>((done, fail) => {
+        let text = "";
+        child.stdout.on("data", (d: Buffer) => (text += d.toString()).includes(word) && done());
+        child.once("exit", (code) => fail(new Error(`the holder exited with ${code} before saying ${word}: ${text}`)));
+      });
+    const first = new Promise<string>((done) => child.stdout.once("data", (d: Buffer) => done(d.toString().trim())));
+    return { child, said, first };
+  };
+
   it("refuse a second writer of one log, by any path to it, while the first runs, and allow one after it is killed", async () => {
     const dir = tmp();
     const path = join(dir, "fleet.jsonl");
-    // The holder runs with a temporary folder of its own: the lock must not depend on it.
-    const holder = spawn(process.execPath, ["--input-type=module", "-e", `import { VerdictLog } from ${JSON.stringify(dist + "log.js")};
-      await new VerdictLog(${JSON.stringify(path)}).claim(); process.stdout.write("held"); setInterval(() => {}, 60_000);`], { env: { ...process.env, TMPDIR: tmp() } });
-    // Killed whatever the test's outcome, so a failing check leaves no process behind.
-    onTestFinished(() => void holder.kill("SIGKILL"));
-    await new Promise<void>((done, fail) => {
-      holder.stdout.once("data", () => done());
-      holder.once("exit", (code) => fail(new Error(`the holder exited with ${code} before holding the log`)));
-    });
+    const holder = holderOf(path);
+    await holder.said("held");
     await expect(new VerdictLog(path).claim()).rejects.toThrow(/another running guardian/);
     // Another spelling of the same file meets the same lock.
     symlinkSync(path, join(dir, "alias.jsonl"));
     await expect(new VerdictLog(join(dir, "sub", "..", "alias.jsonl")).claim()).rejects.toThrow(/another running guardian/);
-    // Killed outright, with no chance to clean up: its socket stops answering and the next
-    // guardian starts at once, with nothing for a person to remove.
-    holder.kill("SIGKILL");
-    await new Promise((done) => holder.once("exit", done));
+    // Killed outright, with no chance to clean up: the system drops its lock and
+    // the next guardian starts at once, with nothing for a person to remove.
+    holder.child.kill("SIGKILL");
+    await new Promise((done) => holder.child.once("exit", done));
     const next = new VerdictLog(path);
     await expect(next.claim()).resolves.toBeUndefined();
-    // While it holds, the dead holder's socket file is no way in for a third,
-    // nor is that file's place once someone removes it by hand.
-    await expect(new VerdictLog(path).claim()).rejects.toThrow(/another running guardian/);
-    const { dev, ino } = statSync(path);
-    unlinkSync(`/tmp/lg1-guardian-${process.getuid!()}/log-${dev}-${ino}.0.sock`);
-    await expect(new VerdictLog(path).claim()).rejects.toThrow(/another running guardian/);
     next.release();
-    const after = new VerdictLog(path);
-    await expect(after.claim()).resolves.toBeUndefined();
-    after.release();
-  });
+  }, 30_000);
+
+  it("give the log to exactly one of four guardians starting at once, and hand it to a waiting one on release", async () => {
+    const path = join(tmp(), "fleet.jsonl");
+    const four = [holderOf(path), holderOf(path), holderOf(path), holderOf(path)];
+    const answers = await Promise.all(four.map((h) => h.first));
+    expect(answers.filter((a) => a === "held")).toHaveLength(1);
+    expect(answers.filter((a) => a === "refused")).toHaveLength(3);
+    // A contender that starts as the holder releases waits for the lock and gets it.
+    const owner = four[answers.indexOf("held")];
+    const contender = holderOf(path);
+    owner.child.stdin.write("release\n");
+    await owner.said("released");
+    expect(await contender.first).toBe("held");
+  }, 30_000);
 });
 
 // Each CLI run loads the off-chain package and the Claude SDK: over a second
@@ -116,7 +133,7 @@ describe("the CLI's network boundary", { timeout: 30_000 }, () => {
     const r = await run(process.execPath, [dist + "main.js", "watch", "--once", "--deployment", record, "--log", log], { cwd: dir, env: { ...keyless, INDEXER_URL: "http://127.0.0.1:9" } }).catch((e) => e);
     expect(r.code).toBe(1);
     const start = JSON.parse(readFileSync(log, "utf-8").split("\n")[0]);
-    expect(start.vaults).toEqual(["agent-1", "agent-2", "vault 1"]);
+    expect(start.vaults).toEqual(["agent-1", "agent-2", "entry 1"]);
   });
 
   it("refuses replay with a judge start time that is not a time", async () => {

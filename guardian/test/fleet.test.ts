@@ -20,12 +20,33 @@ describe("a fleet read from its record over several polls", () => {
     vaults: [null, published.vaults[0], { ...published.vaults[1], name: "agent-bad", maxSpend: "thirty" }, published.vaults[1]],
   });
 
+  // Intent: review of the guardian: a budget that is blank or negative is no
+  // budget, while an explicit zero is one; and no two vaults share a decision key.
+  it("refuses blank and negative budgets, keeps a zero one, and keeps ambiguous names out of decisions", () => {
+    const [v1, v2] = published.vaults;
+    const { record, broken } = parseFleetRecord(JSON.stringify({
+      ...published,
+      vaults: [
+        { ...v1, name: "agent-blank", maxSpend: "" },
+        { ...v1, name: "agent-negative", maxSpend: "-5" },
+        { ...v1, name: "agent-zero", maxSpend: "0" },
+        { ...v2, name: "agent-twin" },
+        { ...v2, name: "agent-twin" },
+        { ...v2, name: undefined },
+        { ...v2, name: "entry 6" },
+      ],
+    }));
+    expect(record.vaults.map((v) => [v.name, v.maxSpend])).toEqual([["agent-zero", 0n]]);
+    expect(broken.map((b) => b.name)).toEqual(["entry 1 (agent-blank)", "entry 2 (agent-negative)", "entry 4 (agent-twin)", "entry 5 (agent-twin)", "entry 6", "entry 7 (entry 6)"]);
+    expect(broken.filter((b) => b.error.endsWith("another entry has the same name")).map((b) => b.name)).toEqual(["entry 4 (agent-twin)", "entry 5 (agent-twin)", "entry 7 (entry 6)"]);
+  });
+
   it("isolates malformed entries, reuses unchanged histories and judges a changed vault", async () => {
     const { record, broken } = parseFleetRecord(text);
     expect(record.vaults.map((v) => v.name)).toEqual(["agent-1", "agent-2"]);
     expect(broken).toEqual([
-      { name: "vault 1", error: "reading the vault's entry in the record failed: its fields are not a whole vault entry" },
-      { name: "agent-bad", error: "reading the vault's entry in the record failed (SyntaxError)" },
+      { name: "entry 1", error: "reading the vault's entry in the record failed: its budget is not a whole number of zero or more" },
+      { name: "entry 3 (agent-bad)", error: "reading the vault's entry in the record failed: its budget is not a whole number of zero or more" },
     ]);
 
     const historyReads: string[] = [];
@@ -63,9 +84,9 @@ describe("a fleet read from its record over several polls", () => {
     expect(verdict?.spends.map((s) => [s.vault, s.amount])).toEqual([["agent-1", "2000000"]]);
     const coverage = log.read().flatMap((l) => (l.type === "coverage" ? [{ read: l.read, reused: l.reused, failed: l.incomplete.filter((v) => v.gaps.some((x) => x.includes("failed"))).map((v) => v.vault) }] : []));
     expect(coverage).toEqual([
-      { read: ["agent-1", "agent-2"], reused: [], failed: ["vault 1", "agent-bad"] },
-      { read: ["agent-1", "agent-2"], reused: ["agent-1"], failed: ["vault 1", "agent-bad"] },
-      { read: ["agent-1", "agent-2"], reused: [], failed: ["vault 1", "agent-bad"] },
+      { read: ["agent-1", "agent-2"], reused: [], failed: ["entry 1", "entry 3 (agent-bad)"] },
+      { read: ["agent-1", "agent-2"], reused: ["agent-1"], failed: ["entry 1", "entry 3 (agent-bad)"] },
+      { read: ["agent-1", "agent-2"], reused: [], failed: ["entry 1", "entry 3 (agent-bad)"] },
     ]);
   });
 });

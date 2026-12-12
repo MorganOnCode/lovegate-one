@@ -168,6 +168,41 @@ describe("the Claude judge", () => {
     expect(fromRecording(withJob).vaults[2].terms.job).toBeUndefined();
   });
 
+  // Intent: review of the guardian: a recording that a replay could only
+  // partly judge, or that names two vaults alike, is refused before any call.
+  it("refuses a recording with a time past the Date range, a numeric budget or two vaults of one name, before any judge call", async () => {
+    let calls = 0;
+    const counting: Judge = { model: JUDGE_MODEL, judge: async () => (calls++, { risk: 1, reason: "r", freeze: false }) };
+    const late = recorded();
+    late.vaults[2].spends.push({ ...late.vaults[2].spends[0], txHash: "late", time: 8.64e15 });
+    const numeric = recorded();
+    (numeric.vaults[2].terms as { maxSpend: unknown }).maxSpend = 30_000_000;
+    const twins = recorded();
+    twins.vaults[1].terms = { ...twins.vaults[1].terms, name: twins.vaults[2].terms.name };
+    for (const [rec, why] of [[late, /spend 10 of vault 3/], [numeric, /vault 3 has terms/], [twins, /two vaults are named/]] as const) {
+      await expect(replay(rec, freshLog(), { judge: counting, meter: freshMeter() })).rejects.toThrow(why);
+    }
+    expect(calls).toBe(0);
+    // A spend with no outflow field reads like one recorded as null: unknown.
+    const missing = recorded();
+    delete (missing.vaults[2].spends[0] as { outflow?: unknown }).outflow;
+    expect(fromRecording(missing).vaults[2].spends[0].outflow).toBeUndefined();
+  });
+
+  // Intent: review of the guardian: only the jobs file's own text entries are
+  // owner descriptions; nothing inherited or non-text reaches the judge.
+  it("reads only the jobs file's own text entries", async () => {
+    const { ownerJobs, jobFor } = await import("../src/chain.js");
+    const jobs = ownerJobs(JSON.parse('{"agent-3": "buys test data", "agent-1": 7, "agent-2": ""}'));
+    expect([jobFor(jobs, "agent-3"), jobFor(jobs, "agent-1"), jobFor(jobs, "agent-2"), jobFor(jobs, "toString"), jobFor(jobs, "__proto__")]).toEqual(["buys test data", undefined, undefined, undefined, undefined]);
+    expect(() => ownerJobs(["agent-3"])).toThrow(/not an object/);
+    // The replay hands the judge only that text.
+    const inputs: JudgeInput[] = [];
+    const seeing: Judge = { model: JUDGE_MODEL, judge: async (i) => (inputs.push(i), { risk: 1, reason: "r", freeze: false }) };
+    await replay(replayedDrain(drainStart()), freshLog(), { judge: seeing, meter: freshMeter() }, drainStart(), ownerJobs({ "agent-3": "buys test data", toString: 5 }));
+    expect(new Set(inputs.flatMap((i) => i.agents.map((a) => a.ownerJobDescription)))).toEqual(new Set(["buys test data", null]));
+  });
+
   // Intent: review of the guardian: when the meter stops the judge for a
   // reason other than pacing, the log says so once, and once when it allows calls again.
   it("logs a lasting meter refusal once, and when calls are allowed again", async () => {

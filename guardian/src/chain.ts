@@ -25,7 +25,7 @@ export function termsOf(d: DeploymentRecord, v: VaultEntry, jobs: Record<string,
     float: v.float,
     knownPayees: [v.float, ...v.sellers],
     limitsChangedAt: limitsChanges(d, v.name),
-    ...(jobs[v.name] ? { job: jobs[v.name] } : {}),
+    ...(jobFor(jobs, v.name) ? { job: jobFor(jobs, v.name) } : {}),
   };
 }
 
@@ -35,6 +35,22 @@ export function spendsOf(name: string, h: VaultHistory): Spend[] {
   return h.spends
     .filter((s) => s.time !== undefined)
     .map((s) => ({ vault: name, txHash: s.txHash, time: s.time!, outflow: s.outflow, payout: s.payout, recipients: s.recipients, signedBy: s.signedBy }));
+}
+
+/**
+ * The owner's job descriptions as the guardian uses them: only the file's own
+ * entries whose value is text, in an object with no inherited keys.
+ */
+export function ownerJobs(raw: unknown): Record<string, string> {
+  const jobs: Record<string, string> = Object.create(null);
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Plain("the jobs file is not an object of vault names to job descriptions");
+  for (const [name, job] of Object.entries(raw)) if (typeof job === "string" && job.trim() !== "") jobs[name] = job;
+  return jobs;
+}
+
+/** The owner's job description of one vault, if their jobs file has one of its own. */
+export function jobFor(jobs: Record<string, string>, name: string): string | undefined {
+  return Object.hasOwn(jobs, name) && typeof jobs[name] === "string" ? jobs[name] : undefined;
 }
 
 /** A vault entry the record holds but the guardian cannot use, by its name or place, and why. */
@@ -50,18 +66,31 @@ export function parseFleetRecord(text: string): { record: DeploymentRecord; brok
   const raw = JSON.parse(text) as { vaults?: unknown } | null;
   if (typeof raw !== "object" || raw === null || !Array.isArray(raw.vaults)) throw new Plain("the record holds no list of vaults");
   const record = parseDeployment(JSON.stringify({ ...raw, vaults: [] }));
-  const broken: BrokenEntry[] = [];
-  raw.vaults.forEach((entry: unknown, i: number) => {
+  const read = raw.vaults.map((entry: unknown, i: number) => {
     const named = (entry as { name?: unknown } | null)?.name;
-    const name = typeof named === "string" && named !== "" ? named : `vault ${i + 1}`;
+    const name = typeof named === "string" && named !== "" ? named : undefined;
+    // "entry 3 (agent-1)": by place, so it never stands for a vault's own name.
+    const label = `entry ${i + 1}${name === undefined ? "" : ` (${name})`}`;
     try {
+      // Checked before the record's reviver turns it into a number: it would read "" as 0.
+      const budget = (entry as { maxSpend?: unknown } | null)?.maxSpend;
+      if (typeof budget !== "string" || !DECIMAL.test(budget)) throw new Plain("its budget is not a whole number of zero or more");
       const v = parseDeployment(JSON.stringify({ vaults: [entry] })).vaults[0];
       checkEntry(v);
-      record.vaults.push(v);
+      return { name, label, v };
     } catch (e) {
-      broken.push({ name, error: describeFailure("reading the vault's entry in the record", e) });
+      return { name, label, error: describeFailure("reading the vault's entry in the record", e) };
     }
   });
+  // Decisions are keyed by vault name, so a name two entries share, or one a
+  // broken entry's label takes, could judge one vault by another's terms.
+  const uses = new Map<string, number>();
+  for (const r of read) for (const n of new Set([r.name, r.error ? r.label : undefined])) if (n !== undefined) uses.set(n, (uses.get(n) ?? 0) + 1);
+  const broken: BrokenEntry[] = [];
+  for (const r of read) {
+    if (r.v && uses.get(r.v.name) === 1) record.vaults.push(r.v);
+    else broken.push({ name: r.label, error: r.error ?? "reading the vault's entry in the record failed: another entry has the same name" });
+  }
   return { record, broken };
 }
 
@@ -210,6 +239,8 @@ export function toRecording(r: FleetReading, network: string, source: string): R
 }
 
 const ROLES = new Set(["agent", "owner", "other"]);
+/** The latest time a Date can hold, in ms. */
+const LAST_TIME = 8.64e15;
 const DECIMAL = /^\d+$/;
 
 /**
@@ -224,6 +255,9 @@ export function fromRecording(input: unknown): FleetReading {
   };
   const isStrings = (x: unknown) => Array.isArray(x) && x.every((y) => typeof y === "string");
   const isNumber = (x: unknown) => typeof x === "number" && Number.isFinite(x);
+  // Every spend time is checked before the first poll: a replay rounds it up to a poll and
+  // writes it as a date, which past the Date range would fail after earlier batches were judged.
+  const isTime = (x: unknown) => isNumber(x) && (x as number) > 0 && (x as number) <= LAST_TIME - 60_000;
   const rec = input as Recording;
   if (typeof rec !== "object" || rec === null || !Array.isArray(rec.vaults)) bad("no list of vaults");
   const at = Date.parse(rec.recordedAt);
@@ -232,10 +266,12 @@ export function fromRecording(input: unknown): FleetReading {
     at,
     vaults: rec.vaults.map((v, i) => {
       const t = v?.terms;
-      if (typeof t !== "object" || t === null || typeof t.name !== "string" || typeof t.unit !== "string" || !DECIMAL.test(String(t.maxSpend)) ||
+      if (typeof t !== "object" || t === null || typeof t.name !== "string" || typeof t.unit !== "string" || typeof t.maxSpend !== "string" || !DECIMAL.test(t.maxSpend) ||
         !isNumber(t.interval) || t.interval <= 0 || !isNumber(t.expiresAt) || typeof t.float !== "string" || !isStrings(t.knownPayees) ||
         !Array.isArray(t.limitsChangedAt) || !t.limitsChangedAt.every(isNumber)) bad(`vault ${i + 1} has terms it cannot read`);
       if (typeof v.complete !== "boolean" || !isStrings(v.gaps) || !Array.isArray(v.spends)) bad(`vault ${i + 1} has no history it can read`);
+      // Verdicts are keyed by vault name: two vaults of one name could be judged by each other's terms.
+      if (rec.vaults.some((w, k) => k < i && w?.terms?.name === t.name)) bad(`two vaults are named ${JSON.stringify(t.name)}`);
       return {
         terms: { name: t.name, unit: t.unit, maxSpend: BigInt(t.maxSpend), interval: t.interval, expiresAt: t.expiresAt, float: t.float, knownPayees: t.knownPayees, limitsChangedAt: t.limitsChangedAt },
         complete: v.complete,
@@ -243,14 +279,14 @@ export function fromRecording(input: unknown): FleetReading {
         spends: v.spends.map((s, j) => {
           const amount = (x: unknown) => x === null || x === undefined || (typeof x === "string" && DECIMAL.test(x));
           const signers = s?.signedBy === "unknown" || (Array.isArray(s?.signedBy) && s.signedBy.every((r) => ROLES.has(r)));
-          if (typeof s !== "object" || s === null || typeof s.txHash !== "string" || !isNumber(s.time) || !amount(s.outflow) || !amount(s.payout) || !isStrings(s.recipients) || !signers) {
+          if (typeof s !== "object" || s === null || typeof s.txHash !== "string" || !isTime(s.time) || !amount(s.outflow) || !amount(s.payout) || !isStrings(s.recipients) || !signers) {
             bad(`spend ${j + 1} of vault ${i + 1} has fields it cannot read`);
           }
           return {
             vault: t.name,
             txHash: s.txHash,
             time: s.time,
-            outflow: s.outflow === null ? undefined : BigInt(s.outflow),
+            outflow: s.outflow === null || s.outflow === undefined ? undefined : BigInt(s.outflow),
             payout: s.payout === null || s.payout === undefined ? undefined : BigInt(s.payout),
             recipients: s.recipients,
             signedBy: s.signedBy === "unknown" ? "unknown" : [...s.signedBy],

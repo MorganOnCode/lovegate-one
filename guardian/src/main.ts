@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import type { DeploymentRecord } from "agentic-defi-off-chain";
 import { createProvider, deploymentName, loadEnv, providerEnvFile, resolveNetwork } from "agentic-defi-off-chain/node";
 
-import { fleetId, parseFleetRecord, readFleet, toRecording, type BrokenEntry, type HistoryCache, type Recording } from "./chain.js";
+import { fleetId, ownerJobs, parseFleetRecord, readFleet, toRecording, type BrokenEntry, type HistoryCache, type Recording } from "./chain.js";
 import { Guardian, type Judgement, type Verdict } from "./guardian.js";
 import { ClaudeJudge, type Judge } from "./judge.js";
 import { VerdictLog } from "./log.js";
@@ -48,7 +48,12 @@ function judgeFromArg(): number | undefined {
 
 function jobsFromEnv(): Record<string, string> {
   const path = (process.env.GUARDIAN_JOBS ?? "").trim();
-  return path && existsSync(path) ? (JSON.parse(readFileSync(path, "utf-8")) as Record<string, string>) : {};
+  if (!path || !existsSync(path)) return ownerJobs({});
+  try {
+    return ownerJobs(JSON.parse(readFileSync(path, "utf-8")));
+  } catch {
+    throw new Stop(`GUARDIAN_JOBS names ${path}, which is not a JSON object of vault names to job descriptions`);
+  }
 }
 
 function print(v: Verdict | Judgement): void {

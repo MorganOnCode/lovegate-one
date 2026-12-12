@@ -1,4 +1,4 @@
-import { fromRecording, readingAt, type Recording } from "./chain.js";
+import { fromRecording, jobFor, readingAt, type Recording } from "./chain.js";
 import { Guardian, type Judgement, type Verdict } from "./guardian.js";
 import type { Judge } from "./judge.js";
 import type { VerdictLog } from "./log.js";
@@ -32,7 +32,7 @@ export async function replay(
 
 async function run(rec: Recording, log: VerdictLog, judge: { judge: Judge; meter: JudgeMeter } | undefined, judgeFrom: number | undefined, jobs: Record<string, string>) {
   const read = fromRecording(rec);
-  const full = { ...read, vaults: read.vaults.map((v) => (jobs[v.terms.name] ? { ...v, terms: { ...v.terms, job: jobs[v.terms.name] } } : v)) };
+  const full = { ...read, vaults: read.vaults.map((v) => (jobFor(jobs, v.terms.name) ? { ...v, terms: { ...v.terms, job: jobFor(jobs, v.terms.name) } } : v)) };
   let clock = 0;
   const guardian = new Guardian({ log, network: rec.network, fleet: `replay:${rec.recordedAt}`, judge: judge?.judge, meter: judge?.meter, judgeFrom, now: () => clock });
   const times = [...new Set(full.vaults.flatMap((v) => v.spends.map((s) => Math.ceil(s.time / POLL_MS) * POLL_MS)))].sort((a, b) => a - b);
