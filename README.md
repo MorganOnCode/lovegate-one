@@ -12,6 +12,7 @@
 
 <p>
   <a href="https://lovegate.one/"><b>Open the site and demo: lovegate.one</b></a> ·
+  <a href="docs/video/lg1-submission-3min.mp4"><b>Watch the 3-minute video</b></a> ·
   <a href="pitch/pitch.pdf"><b>Read the pitch (PDF)</b></a> ·
   <a href="#run-it"><b>Run it: <code>just frontend</code></b></a> ·
   <a href="https://preprod.adastat.net/addresses/addr_test1wr4pwc9qesdek4nqk5d7tyntwqsy6w5f4kvc5hw5xcl2kjg304uph"><b>Live vault on preprod</b></a>
