@@ -141,6 +141,8 @@ const S = {
    * locked here until this page's operator checks the chain.
    */
   unresolvedSeen: false,
+  /** Counts each notice lockUnknown shows, so an answer is applied only to the notice it was about. */
+  lockGen: 0,
   /** Hashes already drawn, so each payment or refill moves a coin once. */
   seen: new Set<string>(),
   /** Spends the hero's history has read; a refill it has not read asks for a new reading. */
@@ -426,9 +428,10 @@ async function readSigner(d: DeploymentRecord): Promise<void> {
       // was made for says so, never one now serving a replacement fleet, and
       // only for this browser's own press when it ran as that very job.
       const id = S.unresolvedJob;
+      const gen = S.lockGen;
       S.unresolvedSeen = false;
       void pressEndsWith(id).then((ends) => {
-        if (!ends || S.unresolvedJob !== id || !S.unresolved) return;
+        if (!ends || S.lockGen !== gen || !S.unresolved) return;
         remember(null);
         S.unresolved = null;
         S.unresolvedJob = null;
@@ -717,6 +720,7 @@ async function recoverRequest(p: Pressed): Promise<void> {
  */
 function lockUnknown(what: string, missing: boolean, retry: () => void, failure = "", fleet: string | null = null): void {
   S.job = null;
+  S.lockGen++;
   S.unresolved = what;
   S.unresolvedFleet = fleet;
   S.unresolvedSeen = false;
@@ -756,7 +760,13 @@ function lockUnknown(what: string, missing: boolean, retry: () => void, failure 
  * ran for, before owner actions come back here.
  */
 async function acknowledge(box: HTMLElement): Promise<void> {
+  // The operator checked the notice shown at this press: a reply that comes
+  // back after another notice replaced it says nothing about that one.
+  const gen = S.lockGen;
+  const checked = S.unresolvedJob;
+  const superseded = () => S.lockGen !== gen;
   if (S.d) await readSignerShared(S.d);
+  if (superseded()) return;
   if (!S.signerReadOk) {
     // A failed or other-fleet read leaves the last hold known, which may be
     // stale either way: nothing is turned back on from it.
@@ -771,7 +781,7 @@ async function acknowledge(box: HTMLElement): Promise<void> {
     box.replaceChildren("This press was made for another fleet than this page shows; check it from a page showing that fleet. Owner actions stay off.");
     return;
   }
-  if (held && held.id !== S.unresolvedJob) {
+  if (held && held.id !== checked) {
     // The signer now holds a job this notice did not name: the check the
     // operator made was not of it, so it stays locked and is named instead.
     S.unresolvedJob = held.id;
@@ -791,13 +801,14 @@ async function acknowledge(box: HTMLElement): Promise<void> {
     } catch {
       ok = false;
     }
+    if (superseded()) return;
     if (!ok) {
       box.replaceChildren("The signer did not take the check; owner actions stay off. Reload the page and try again.");
       return;
     }
     S.signerUnresolved = null;
   }
-  if (!(await pressEndsWith(S.unresolvedJob))) return;
+  if (!(await pressEndsWith(checked)) || superseded()) return;
   remember(null);
   S.unresolved = null;
   S.unresolvedJob = null;
