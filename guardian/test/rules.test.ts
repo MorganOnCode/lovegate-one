@@ -60,6 +60,8 @@ describe("the six rules", () => {
     expect(fired(v, next(v, 3600_000, { recipients: [stranger], payout: 7_500_001n }))).toContain("new-payee");
     expect(fired(v, next(v, 3600_000, { recipients: [seller], payout: 7_500_001n }))).toContain("new-payee");
     expect(fired(v, next(v, 3600_000, { recipients: [v.terms.float], payout: 8n * ADA }))).not.toContain("new-payee");
+    // Two new payees: neither one's share is known, so neither is guessed from their sum.
+    expect(fired(v, next(v, 3600_000, { recipients: [stranger, seller], payout: 8n * ADA }))).not.toContain("new-payee");
     // Paid together with a known payee, the new payee's share is unknown.
     const known = v.spends.flatMap((s) => s.recipients).find((r) => r !== v.terms.float) ?? v.terms.float;
     expect(fired(v, next(v, 3600_000, { recipients: [known, stranger], payout: 8n * ADA }))).not.toContain("new-payee");

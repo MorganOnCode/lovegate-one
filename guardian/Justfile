@@ -1,7 +1,7 @@
 # Guardian component: LG1 Guardian reads every vault's spend history, scores
 # new spends with six fixed rules and, when ANTHROPIC_API_KEY is set, a Claude
-# judge, and appends each verdict to verdicts/<network>.jsonl. Part of
-# agentic-defi.
+# judge, and appends each verdict to verdicts/<network>-<fleet>.jsonl. Part
+# of agentic-defi.
 #
 # It imports the off-chain package (../off-chain, built into its dist/) for
 # the chain reader and holds no wallet key. Its tests replay recorded preprod
@@ -16,8 +16,10 @@ _offchain:
 build: _offchain _install
     @npm run --silent build
 
+# The tests run the built CLI too, so they build first.
 test: _offchain _install
     @npm run --silent typecheck
+    @npm run --silent build
     @npm run --silent test
 
 # Watch the deployment record of the network in ../.env, reading every vault
@@ -27,7 +29,8 @@ watch *args: build
     @node dist/main.js watch {{args}}
 
 # Replay a recorded fleet reading through the guardian, as its polls would
-# have seen it, e.g. just -f guardian/Justfile replay test/fixtures/preprod-live.json
+# have seen it, e.g. just -f guardian/Justfile replay test/fixtures/preprod-live.json;
+# --judge-from <ISO time> sends only later spends to the judge.
 replay file *args: build
     @node dist/main.js replay {{quote(file)}} {{args}}
 

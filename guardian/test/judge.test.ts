@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -53,7 +53,7 @@ describe("the Claude judge", () => {
     expect(body.model).toBe("claude-opus-5-5");
     expect(body.max_tokens).toBe(JUDGE_MAX_TOKENS);
     expect(body.output_config).toMatchObject({ effort: "low", format: { type: "json_schema" } });
-    expect(body.fallbacks).toBe("default");
+    expect(body.fallbacks).toEqual([{ model: "claude-opus-4-8" }]);
     const sent = JSON.stringify(bodies);
     for (const v of fromRecording(rec).vaults) {
       expect(sent).not.toContain(v.terms.name);
@@ -65,6 +65,14 @@ describe("the Claude judge", () => {
     }
     // Vaults go by their place in the reading: agent-1 is agent-A, agent-3 agent-C.
     expect(sent).toMatch(/agent-A|agent-C/);
+  });
+
+  it("sends only the drill's spends to the judge when it starts at the drill", async () => {
+    const { judge, bodies } = claudeStandIn({ risk: 95, reason: "r", freeze: true });
+    const { judgements } = await replay(replayedDrain(drainStart()), freshLog(), { judge, meter: freshMeter() }, drainStart());
+    expect(judgements.length).toBeGreaterThan(0);
+    expect(judgements.flatMap((j) => j.spends).every((s) => s.txHash.startsWith("drain-"))).toBe(true);
+    expect(bodies).toHaveLength(judgements.length);
   });
 
   it("writes a rule freeze before the judge answers", async () => {
@@ -167,6 +175,12 @@ describe("the judge meter", () => {
     expect(calls).toEqual([]);
   });
 
+  it("allows no call while a line of its ledger cannot be read", () => {
+    const file = meterFile();
+    writeFileSync(file, '{"at":1797156000000,"usd":0.1}\n{"at":17971');
+    expect(new JudgeMeter(file, () => Date.parse("2026-12-13T12:00:00Z")).reserve(0.01).ok).toBe(false);
+  });
+
   it("stops at $4 and at 200 calls a UTC day, and starts again the next day", () => {
     let now = Date.parse("2026-12-13T00:00:00Z");
     const m = new JudgeMeter(meterFile(), () => (now += 31_000));
@@ -190,20 +204,92 @@ describe("the judge meter", () => {
     const spends = reading.vaults.flatMap((v) => v.spends);
     const { judgeInput } = await import("../src/judge.js");
     const usd = worstCaseUsd(judgeInput(reading.vaults, spends, [], t));
-    // 1,500 output tokens at $20 a million is $0.03; 40 spends of input add about a cent.
-    expect(usd).toBeGreaterThan(0.03);
-    expect(usd).toBeLessThan(0.05);
+    // Output alone: 1,500 tokens at $20 and at $25 a million, the judge and its fallback: $0.0675.
+    expect(usd).toBeGreaterThan(0.0675);
+    expect(usd).toBeLessThan(0.2);
   });
 
-  it("sends at most the 40 newest waiting spends in one call", async () => {
+  it("counts a job description by its bytes, so wide characters cost what they can", async () => {
     const { judgeInput } = await import("../src/judge.js");
     const reading = fromRecording(recorded());
+    const withJob = (job: string) => ({ ...reading, vaults: reading.vaults.map((v) => (v.terms.name === "agent-3" ? { ...v, terms: { ...v.terms, job } } : v)) });
+    const spends = reading.vaults.find((v) => v.terms.name === "agent-3")!.spends.slice(-1);
+    const ascii = worstCaseUsd(judgeInput(withJob("x".repeat(100)).vaults, spends, [], reading.at));
+    const wide = worstCaseUsd(judgeInput(withJob("\u{1F4B8}".repeat(50)).vaults, spends, [], reading.at));
+    // 50 four-byte characters against 100 one-byte ones: 100 more bytes, each a possible token at $4 and $5 a million.
+    expect(wide - ascii).toBeCloseTo(100 * 9 / 1_000_000, 10);
+  });
+
+  it("sends the 40 newest waiting spends, settles exactly those, and keeps the rest waiting", async () => {
+    const reading = fromRecording(recorded());
     const agent3 = reading.vaults.find((v) => v.terms.name === "agent-3")!;
-    // 50 waiting spends: agent-3's recorded ones, repeated a minute apart.
-    const waiting = Array.from({ length: 50 }, (_, i) => ({ ...agent3.spends[i % agent3.spends.length], txHash: `w${i}`, time: reading.at - (50 - i) * 60_000 }));
-    const input = judgeInput(reading.vaults, waiting, [], reading.at);
-    const sent = input.agents.flatMap((a) => a.newSpends);
-    expect(sent).toHaveLength(40);
-    expect(Math.max(...sent.map((s) => s.minutesBeforeReading))).toBe(40);
+    // 50 new spends: agent-3's recorded ones, repeated a minute apart in the last hour.
+    const extra = Array.from({ length: 50 }, (_, i) => ({ ...agent3.spends[i % agent3.spends.length], txHash: `w${i}`, time: reading.at - (50 - i) * 60_000 }));
+    const r = { ...reading, vaults: reading.vaults.map((v) => (v === agent3 ? { ...v, spends: [...v.spends, ...extra] } : v)) };
+    const calls: JudgeInput[] = [];
+    const judge: Judge = { model: JUDGE_MODEL, judge: async (i) => (calls.push(i), { risk: 1, reason: "r", freeze: false }) };
+    const g = new Guardian({ log: freshLog(), network: "preprod", fleet: "f", judge, meter: freshMeter(), now: () => r.at });
+    g.pass(r);
+    const first = await g.judgeWaiting(r);
+    expect(calls[0].agents.flatMap((a) => a.newSpends)).toHaveLength(40);
+    expect(first?.spends).toHaveLength(40);
+    const second = await g.judgeWaiting(r);
+    const settled = [...first!.spends, ...second!.spends].map((s) => s.txHash);
+    expect(new Set(settled).size).toBe(settled.length);
+    expect(settled.filter((t) => t.startsWith("w"))).toHaveLength(50);
+  });
+});
+
+// Intent: review of the guardian: a spend whose amount is read after the judge
+// saw it unread is judged again, across a restart and a call already running.
+describe("an amount read after the judge saw it unread", () => {
+  const withUnread = () => {
+    const r = fromRecording(recorded());
+    const last = r.vaults.find((v) => v.terms.name === "agent-3")!.spends.at(-1)!;
+    const unread = { ...r, vaults: r.vaults.map((v) => ({ ...v, spends: v.spends.map((s) => (s === last ? { ...s, outflow: undefined, payout: undefined } : s)) })) };
+    return { r, unread, last };
+  };
+  const counting = () => {
+    const calls: JudgeInput[] = [];
+    return { calls, judge: { model: JUDGE_MODEL, judge: async (i: JudgeInput) => (calls.push(i), { risk: 1, reason: "r", freeze: false }) } as Judge };
+  };
+
+  it("goes to the judge again after a restart", async () => {
+    const { r, unread, last } = withUnread();
+    const log = freshLog();
+    const meter = freshMeter();
+    const a = counting();
+    const g1 = new Guardian({ log, network: "preprod", fleet: "f", judge: a.judge, meter, now: () => r.at });
+    g1.pass(unread);
+    await g1.judgeWaiting(unread);
+    g1.pass(r);
+    const b = counting();
+    const g2 = new Guardian({ log, network: "preprod", fleet: "f", judge: b.judge, meter, now: () => r.at });
+    const j = await g2.judgeWaiting(r);
+    expect(j?.spends.map((s) => s.txHash)).toEqual([last.txHash]);
+  });
+
+  it("keeps waiting when it arrives while a call about it runs", async () => {
+    const { r, unread, last } = withUnread();
+    let release!: (a: JudgeAnswer) => void;
+    const slow: Judge = { model: JUDGE_MODEL, judge: () => new Promise((res) => (release = res)) };
+    const g = new Guardian({ log: freshLog(), network: "preprod", fleet: "f", judge: slow, meter: freshMeter(), now: () => r.at });
+    g.pass(unread);
+    const running = g.judgeWaiting(unread);
+    g.pass(r);
+    release({ risk: 1, reason: "r", freeze: false });
+    await running;
+    const next = g.judgeWaiting(r);
+    release({ risk: 1, reason: "r", freeze: false });
+    expect((await next)?.spends.map((s) => s.txHash)).toEqual([last.txHash]);
+  });
+
+  it("never judges history, even once its amount is read", () => {
+    const { r, unread } = withUnread();
+    const later = r.at + 2 * 3600_000;
+    const log = freshLog();
+    const g = new Guardian({ log, network: "preprod", fleet: "f", now: () => later });
+    expect(g.pass({ ...unread, at: later })).toBeUndefined();
+    expect(g.pass({ ...r, at: later + 20_000 })).toBeUndefined();
   });
 });

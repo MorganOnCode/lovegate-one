@@ -1,4 +1,4 @@
-import { JUDGE_FREEZE_RISK, judgeInput, worstCaseUsd, type Judge } from "./judge.js";
+import { JUDGE_FREEZE_RISK, JUDGE_MAX_SPENDS, judgeInput, worstCaseUsd, type Judge } from "./judge.js";
 import type { VerdictLog } from "./log.js";
 import type { JudgeMeter } from "./meter.js";
 import { spendKey, type FleetReading, type Spend } from "./model.js";
@@ -58,11 +58,11 @@ export type Judgement = {
   judge: JudgeRecord;
 };
 
-export type StartLine = { type: "start"; at: string; network: string; fleet: string; vaults: string[]; judge: string };
+export type StartLine = { type: "start"; at: string; network: string; fleet: string; source: string; vaults: string[]; judge: string };
 /** Spends taken as history: seen, counted in baselines, never judged. */
 export type BaselineLine = { type: "baseline"; at: string; summary: string; spends: SpendLine[] };
-/** A change in how much of the fleet the guardian can see. */
-export type CoverageLine = { type: "coverage"; at: string; summary: string; incomplete: { vault: string; gaps: string[] }[]; error?: string };
+/** A change in how much of the fleet the guardian can see: which vaults it read, which have gaps. */
+export type CoverageLine = { type: "coverage"; at: string; summary: string; read: string[]; incomplete: { vault: string; gaps: string[] }[]; error?: string };
 export type LogLine = Verdict | Judgement | StartLine | BaselineLine | CoverageLine;
 
 export type GuardianOptions = {
@@ -73,46 +73,55 @@ export type GuardianOptions = {
   judge?: Judge;
   /** Required with a judge: the shared ledger of paid calls. */
   meter?: JudgeMeter;
+  /** Where the chain is read from, for the start line, e.g. "preprod via Blockfrost". */
+  source?: string;
+  /** Spends before this POSIX ms time are decided by the rules alone, never sent to the judge. */
+  judgeFrom?: number;
   /** The guardian's clock for its lines, POSIX ms; replays pass the chain's time. */
   now?: () => number;
 };
+
+/** A spend waiting for the judge: its place in the queue and the rule hits that came with it. */
+type Waiting = { rev: number; time: number; hits: RuleHit[] };
 
 export class Guardian {
   /** Spends judged with a known amount: never judged again. */
   private readonly settled = new Set<string>();
   /** Spends judged while their amount was unreadable: judged again once it is read. */
   private readonly provisional = new Set<string>();
-  /** Spends waiting for the judge, oldest first. */
-  private waiting: string[] = [];
+  /** Spends waiting for the judge, by identity. */
+  private readonly waiting = new Map<string, Waiting>();
+  private rev = 0;
   private readonly flags: Flag[] = [];
-  private coverage = coverageKey([]);
+  private coverage = "";
   private judging = false;
   private readonly now: () => number;
 
   constructor(private readonly opts: GuardianOptions) {
     if (opts.judge && !opts.meter) throw new Error("A judge needs a meter");
     this.now = opts.now ?? Date.now;
-    const judged = new Set<string>();
+    opts.log.claim();
+    // Lines in the order written: a judgement settles the spends queued
+    // before it, and a spend queued again later (its amount read since) waits again.
     for (const line of opts.log.read()) {
       if (line.type === "start") {
         if (line.network !== opts.network || line.fleet !== opts.fleet) {
           throw new Error(`${opts.log.path} is the log of fleet ${line.fleet} on ${line.network}, not ${opts.fleet} on ${opts.network}`);
         }
       } else if (line.type === "coverage") {
-        this.coverage = coverageKey(line.incomplete, line.error);
+        this.coverage = coverageKey(line.read ?? [], line.incomplete, line.error);
       } else if (line.type === "judgement") {
-        for (const s of line.spends) judged.add(spendKey(s));
+        for (const s of line.spends) this.waiting.delete(spendKey(s));
+      } else if (line.type === "baseline") {
+        for (const s of line.spends) this.settled.add(spendKey(s));
       } else {
         for (const s of line.spends) {
           this.markKey(spendKey(s), s.amount !== null);
-          if (line.type === "verdict" && line.judge.status === "queued") this.waiting.push(spendKey(s));
+          if (line.judge.status === "queued") this.waiting.set(spendKey(s), { rev: ++this.rev, time: Date.parse(s.time), hits: hitsFor(line.rules, s) });
         }
-        if (line.type === "verdict") {
-          for (const h of line.rules) if (h.rule !== RULES.fleetWave) this.flags.push({ vault: h.vault, time: h.time });
-        }
+        for (const h of line.rules) if (h.rule !== RULES.fleetWave) this.flags.push({ vault: h.vault, time: h.time });
       }
     }
-    this.waiting = [...new Set(this.waiting.filter((k) => !judged.has(k)))];
   }
 
   get judgeOn(): boolean {
@@ -126,6 +135,7 @@ export class Guardian {
       at: this.iso(),
       network: this.opts.network,
       fleet: this.opts.fleet,
+      source: this.opts.source ?? "a recording",
       vaults,
       judge: this.opts.judge ? `on (${this.opts.judge.model})` : "off: no API key, the rules alone decide",
     });
@@ -133,7 +143,7 @@ export class Guardian {
 
   /** Records a reading that failed as a whole, once per distinct failure. */
   readFailed(error: string): void {
-    this.noteCoverage([], error);
+    this.noteCoverage([], [], error);
   }
 
   /**
@@ -144,7 +154,7 @@ export class Guardian {
   pass(reading: FleetReading): Verdict | undefined {
     const units = new Map(reading.vaults.map((v) => [v.terms.name, v.terms.unit]));
     const incomplete = reading.vaults.filter((v) => !v.complete).map((v) => ({ vault: v.terms.name, gaps: v.gaps }));
-    this.noteCoverage(incomplete);
+    this.noteCoverage(reading.vaults.filter((v) => !v.error).map((v) => v.terms.name), incomplete);
     const unseen = reading.vaults
       .flatMap((v) =>
         v.spends.filter((s) => {
@@ -163,7 +173,8 @@ export class Guardian {
         summary: `Took ${old.length} spend${old.length === 1 ? "" : "s"} older than ${HISTORY_MS / 60_000} minutes as history, not judged.`,
         spends: old.map((s) => spendLine(s, units)),
       });
-      for (const s of old) this.markKey(spendKey(s), s.outflow !== undefined);
+      // History is settled whatever could be read of it: a days-old spend never freezes the fleet.
+      for (const s of old) this.settled.add(spendKey(s));
     }
     const fresh = unseen.filter((s) => !old.includes(s));
     if (fresh.length === 0) return undefined;
@@ -195,7 +206,7 @@ export class Guardian {
     };
     this.opts.log.append(verdict);
     for (const s of fresh) this.markKey(spendKey(s), s.outflow !== undefined);
-    if (this.opts.judge) this.queue(fresh.map(spendKey));
+    if (this.opts.judge) this.queue(fresh.filter((s) => s.time >= (this.opts.judgeFrom ?? -Infinity)), hits);
     return verdict;
   }
 
@@ -206,14 +217,18 @@ export class Guardian {
    */
   async judgeWaiting(reading: FleetReading): Promise<Judgement | undefined> {
     const judge = this.opts.judge;
-    if (!judge || this.judging || this.waiting.length === 0) return undefined;
+    if (!judge || this.judging || this.waiting.size === 0) return undefined;
     const byKey = new Map(reading.vaults.flatMap((v) => v.spends.map((s) => [spendKey(s), s] as const)));
-    const keys = this.waiting.filter((k) => byKey.has(k));
-    if (keys.length === 0) return undefined;
-    const spends = keys.map((k) => byKey.get(k)!);
-    const vaults = new Set(spends.map((s) => s.vault));
-    const recent = this.flagsAsHits(reading.at, vaults);
-    const input = judgeInput(reading.vaults, spends, recent, reading.at);
+    // The batch is chosen once: the newest waiting spends the reading holds,
+    // up to what one call takes. Exactly these are sent and settled.
+    const batch = [...this.waiting.entries()]
+      .filter(([k]) => byKey.has(k))
+      .sort((a, b) => a[1].time - b[1].time)
+      .slice(-JUDGE_MAX_SPENDS);
+    if (batch.length === 0) return undefined;
+    const spends = batch.map(([k]) => byKey.get(k)!);
+    const hits = [...new Map(batch.flatMap(([, w]) => w.hits).map((h) => [`${h.rule}:${h.vault}:${h.txHash ?? h.time}`, h])).values()];
+    const input = judgeInput(reading.vaults, spends, hits, reading.at);
     if (!this.opts.meter!.reserve(worstCaseUsd(input)).ok) return undefined;
     this.judging = true;
     let record: JudgeRecord;
@@ -239,25 +254,17 @@ export class Guardian {
       judge: record,
     };
     this.opts.log.append(line);
-    const done = new Set(keys);
-    this.waiting = this.waiting.filter((k) => !done.has(k));
+    // A spend queued again while the call ran (its amount read since) keeps waiting.
+    for (const [k, w] of batch) if (this.waiting.get(k)?.rev === w.rev) this.waiting.delete(k);
     return line;
   }
 
-  /** The rule hits of the last HISTORY_MS on `vaults`, as context for the judge. */
-  private flagsAsHits(at: number, vaults: Set<string>): RuleHit[] {
-    return this.opts.log
-      .read()
-      .flatMap((l) => (l.type === "verdict" ? l.rules : []))
-      .filter((h) => vaults.has(h.vault) && h.time >= at - HISTORY_MS);
-  }
-
-  private queue(keys: string[]): void {
-    this.waiting = [...new Set([...this.waiting, ...keys])];
-    const over = this.waiting.length - JUDGE_QUEUE_MAX;
+  private queue(spends: Spend[], hits: RuleHit[]): void {
+    for (const s of spends) this.waiting.set(spendKey(s), { rev: ++this.rev, time: s.time, hits: hitsFor(hits, s) });
+    const over = this.waiting.size - JUDGE_QUEUE_MAX;
     if (over <= 0) return;
-    const dropped = this.waiting.slice(0, over);
-    this.waiting = this.waiting.slice(over);
+    const dropped = [...this.waiting.entries()].sort((a, b) => a[1].time - b[1].time).slice(0, over).map(([k]) => k);
+    for (const k of dropped) this.waiting.delete(k);
     this.opts.log.append({
       type: "judgement",
       at: this.iso(),
@@ -278,8 +285,8 @@ export class Guardian {
     }
   }
 
-  private noteCoverage(incomplete: { vault: string; gaps: string[] }[], error?: string): void {
-    const key = coverageKey(incomplete, error);
+  private noteCoverage(read: string[], incomplete: { vault: string; gaps: string[] }[], error?: string): void {
+    const key = coverageKey(read, incomplete, error);
     if (key === this.coverage) return;
     this.coverage = key;
     this.opts.log.append({
@@ -288,8 +295,9 @@ export class Guardian {
       summary: error
         ? `The fleet could not be read: ${error}`
         : incomplete.length === 0
-          ? "Every vault's history reads as complete again."
-          : `Not every spend can be seen: ${incomplete.map((v) => v.vault).join(", ")} ${incomplete.length === 1 ? "has" : "have"} gaps in their history.`,
+          ? `Read ${read.join(", ")}; every history reads as complete.`
+          : `Read ${read.length === 0 ? "no vault" : read.join(", ")}; not every spend can be seen: ${incomplete.map((v) => v.vault).join(", ")} ${incomplete.length === 1 ? "has" : "have"} gaps.`,
+      read,
       incomplete,
       ...(error ? { error } : {}),
     });
@@ -300,8 +308,13 @@ export class Guardian {
   }
 }
 
-function coverageKey(incomplete: { vault: string; gaps: string[] }[], error?: string): string {
-  return JSON.stringify({ incomplete, error: error ?? null });
+function coverageKey(read: string[], incomplete: { vault: string; gaps: string[] }[], error?: string): string {
+  return JSON.stringify({ read, incomplete, error: error ?? null });
+}
+
+/** The hits about this spend: its own, and the fleet wave its vault completed. */
+function hitsFor(hits: RuleHit[], s: { vault: string; txHash: string }): RuleHit[] {
+  return hits.filter((h) => h.vault === s.vault && (h.txHash === s.txHash || h.txHash === undefined));
 }
 
 function spendLine(s: Spend, units: Map<string, string>): SpendLine {

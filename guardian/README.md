@@ -26,7 +26,7 @@ than `../deployments/<network>.json`, and `--log` another log file.
 
 | Variable | Effect |
 |---|---|
-| `ANTHROPIC_API_KEY` | Turns the Claude judge on (`claude-opus-5-5`, low effort). Every guardian process on the computer shares one meter, `verdicts/judge-meter.jsonl`: at most one call per 30 s, 200 calls and $4 a day, each counted at its worst-case cost before it is sent |
+| `ANTHROPIC_API_KEY` | Turns the Claude judge on (`claude-opus-5-5`, low effort). Every guardian process of the account shares one meter, `~/.config/lg1-guardian/judge-meter.jsonl` (`GUARDIAN_METER` moves it): at most one call per 30 s, 200 calls and $4 a day, each counted at its worst-case cost before it is sent |
 | `GUARDIAN_JOBS` | A JSON file mapping vault names to the owner's one-line job description of each agent, which the judge reads |
 
 `test/fixtures/preprod-live.json` is the live demo's three preprod vaults as

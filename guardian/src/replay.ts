@@ -17,10 +17,12 @@ export async function replay(
   rec: Recording,
   log: VerdictLog,
   judge?: { judge: Judge; meter: JudgeMeter },
+  /** Spends before this POSIX ms time go to the rules alone, so a drill's paid calls go to the drill. */
+  judgeFrom?: number,
 ): Promise<{ verdicts: Verdict[]; judgements: Judgement[] }> {
   const full = fromRecording(rec);
   let clock = 0;
-  const guardian = new Guardian({ log, network: rec.network, fleet: `replay:${rec.recordedAt}`, judge: judge?.judge, meter: judge?.meter, now: () => clock });
+  const guardian = new Guardian({ log, network: rec.network, fleet: `replay:${rec.recordedAt}`, judge: judge?.judge, meter: judge?.meter, judgeFrom, now: () => clock });
   const times = [...new Set(full.vaults.flatMap((v) => v.spends.map((s) => Math.ceil(s.time / POLL_MS) * POLL_MS)))].sort((a, b) => a - b);
   clock = times[0] ?? full.at;
   guardian.start(full.vaults.map((v) => v.terms.name));

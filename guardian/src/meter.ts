@@ -1,8 +1,12 @@
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync } from "node:fs";
-import { dirname } from "node:path";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+
+import { OwnedLock } from "./lock.js";
 
 // The judge's spending meter: a ledger of every paid call attempt, shared by
-// every guardian process on this computer (watch and replay, any fleet). An
+// every guardian process of this computer's account (watch and replay, any
+// fleet, any checkout), kept outside every working copy. An
 // attempt is written before it is sent, at its worst-case cost, on the wall
 // clock, so a crash, a retry or a second process can never spend past the
 // limits the owner chose: $4 and 200 calls per UTC day, 30 seconds apart.
@@ -10,8 +14,10 @@ import { dirname } from "node:path";
 export const JUDGE_DAILY_USD = 4;
 export const JUDGE_DAILY_CAP = 200;
 export const JUDGE_MIN_GAP_MS = 30_000;
-/** A lock older than this was left by a process that died holding it. */
-const STALE_LOCK_MS = 10_000;
+/** The ledger's one place for the account; GUARDIAN_METER moves it. */
+export function meterPath(): string {
+  return process.env.GUARDIAN_METER?.trim() || join(homedir(), ".config", "lg1-guardian", "judge-meter.jsonl");
+}
 
 export type Reservation = { ok: true } | { ok: false; note: string };
 
@@ -27,6 +33,7 @@ export class JudgeMeter {
       const now = this.clock();
       const today = new Date(now).toISOString().slice(0, 10);
       const rows = this.rows();
+      if (rows === undefined) return { ok: false, note: `the judge meter at ${this.path} has a line it cannot read, so no call is allowed until it is checked` };
       const last = rows.reduce((m, r) => Math.max(m, r.at), -Infinity);
       const todays = rows.filter((r) => new Date(r.at).toISOString().slice(0, 10) === today);
       const spent = todays.reduce((n, r) => n + r.usd, 0);
@@ -39,42 +46,34 @@ export class JudgeMeter {
     });
   }
 
-  private rows(): { at: number; usd: number }[] {
+  /** Every reservation, or undefined when any line cannot be read: an unread line may be a spent call. */
+  private rows(): { at: number; usd: number }[] | undefined {
     if (!existsSync(this.path)) return [];
-    return readFileSync(this.path, "utf-8")
-      .split("\n")
-      .flatMap((l) => {
-        try {
-          const r = JSON.parse(l) as { at: number; usd: number };
-          return Number.isFinite(r.at) && Number.isFinite(r.usd) ? [r] : [];
-        } catch {
-          return [];
-        }
-      });
+    const rows: { at: number; usd: number }[] = [];
+    for (const l of readFileSync(this.path, "utf-8").split("\n")) {
+      if (l === "") continue;
+      try {
+        const r = JSON.parse(l) as { at: number; usd: number };
+        if (!Number.isFinite(r.at) || !Number.isFinite(r.usd)) return undefined;
+        rows.push(r);
+      } catch {
+        return undefined;
+      }
+    }
+    return rows;
   }
 
   private locked<T>(fn: () => T): T {
-    const lock = `${this.path}.lock`;
-    mkdirSync(dirname(lock), { recursive: true });
+    const lock = new OwnedLock(`${this.path}.lock`);
     const deadline = Date.now() + 5_000;
-    for (;;) {
-      try {
-        closeSync(openSync(lock, "wx"));
-        break;
-      } catch {
-        try {
-          if (Date.now() - statSync(lock).mtimeMs > STALE_LOCK_MS) rmSync(lock, { force: true });
-        } catch {
-          // Another process removed it first.
-        }
-        if (Date.now() > deadline) throw new Error(`the judge meter at ${this.path} stayed locked`);
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
-      }
+    while (!lock.tryTake()) {
+      if (Date.now() > deadline) throw new Error(`the judge meter at ${this.path} stayed locked`);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
     }
     try {
       return fn();
     } finally {
-      rmSync(lock, { force: true });
+      lock.release();
     }
   }
 }

@@ -57,17 +57,26 @@ export async function readFleet(input: ChainInput, d: DeploymentRecord, jobs: Re
   for (const v of d.vaults) {
     const vault = new Vault(input, v, ctx);
     const key = `${v.name}:${v.seedUtxo.txHash}#${v.seedUtxo.outputIndex}:${vault.ruleHash}`;
-    const current = await vault.read();
-    const tip = current ? `${current.utxo.input.txHash}#${current.utxo.input.outputIndex}` : "closed";
-    const cached = cache.get(key);
-    let h: VaultHistory;
-    if (cached && cached.tip === tip && cached.history.complete) {
-      h = cached.history;
-    } else {
-      h = await vaultHistory(vault, d.protocol.treasury);
-      cache.set(key, { tip, history: h });
+    const terms = termsOf(d, v.name, jobs);
+    try {
+      const current = await vault.read();
+      const tip = current ? `${current.utxo.input.txHash}#${current.utxo.input.outputIndex}` : "closed";
+      const cached = cache.get(key);
+      let h: VaultHistory;
+      if (cached && cached.tip === tip && cached.history.complete) {
+        h = cached.history;
+      } else {
+        h = await vaultHistory(vault, d.protocol.treasury);
+        cache.set(key, { tip, history: h });
+      }
+      vaults.push({ terms, spends: spendsOf(v.name, h), complete: h.complete, gaps: h.gaps });
+    } catch (e) {
+      // One vault that cannot be read is a gap in what the guardian sees, not
+      // a reason to stop watching the others.
+      const error = e instanceof Error ? e.message : String(e);
+      const last = cache.get(key)?.history;
+      vaults.push({ terms, spends: last ? spendsOf(v.name, last) : [], complete: false, gaps: [`it could not be read: ${error}`], error });
     }
-    vaults.push({ terms: termsOf(d, v.name, jobs), spends: spendsOf(v.name, h), complete: h.complete, gaps: h.gaps });
   }
   return { at: Date.now(), vaults };
 }

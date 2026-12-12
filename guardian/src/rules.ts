@@ -126,9 +126,9 @@ function newPayee(t: VaultTerms, prior: Spend[], s: Spend): RuleHit | undefined 
   // seller's first payment is still a first payment.
   const known = new Set([t.float, ...prior.flatMap((x) => x.recipients)]);
   const fresh = s.recipients.filter((r) => !known.has(r));
-  // The history gives one payout per spend, not per payee: when it also paid a
-  // known payee, the new payee's share is unknown, so it is not guessed.
-  if (fresh.length === 0 || fresh.length < s.recipients.length) return undefined;
+  // The history gives one payout per spend, not per payee: with any other
+  // payee beside the new one, its share is unknown, so it is not guessed.
+  if (fresh.length !== 1 || s.recipients.length !== 1) return undefined;
   if (s.payout * NEW_PAYEE_SHARE.den <= t.maxSpend * NEW_PAYEE_SHARE.num) return undefined;
   const share = percent(s.payout, t.maxSpend);
   return {

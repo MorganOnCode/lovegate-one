@@ -22,8 +22,9 @@ From the deployment record it takes each vault's terms: budget per period,
 period length, key expiry, float, allow-listed sellers and the times of its
 limits changes. It reads the record again on every poll, so an added vault, new
 limits or a limits change count from the next poll. It watches one fleet: a
-record that names another fleet stops it. It runs on test networks only and
-refuses mainnet before it connects.
+record for another network or fleet stops it. It runs on test networks only and
+refuses mainnet before it connects. A vault that cannot be read is logged as a
+gap and the other vaults are still judged.
 
 It reads every vault every 20 seconds. A vault whose current output is the one
 its last complete history ended at is not read again in full. A spend is judged
@@ -32,7 +33,8 @@ spend is judged: spends already in the log are not judged again, also after a
 restart. A spend whose amount could not be read is judged with the amount
 unknown, never as zero, and judged again once its amount can be read. A spend first seen more
 than an hour after its block is history, not news: it is logged as baseline,
-counts towards the vault's habits, and is not judged. So a guardian starting
+counts towards the vault's habits, and is never judged, even if its amount is
+read later. So a guardian starting
 on a fleet with days of spends, or back from a long stop, does not freeze over
 them.
 
@@ -47,7 +49,7 @@ verdict `freeze` on its own.
 | `burn-speed` | The vault's outflow within the last tenth of a period (2.4 hours for a daily budget, 6 minutes for an hourly one), this spend included, is over half the period's budget |
 | `fleet-wave` | Two or more different vaults were flagged by the other rules within 10 minutes of each other |
 | `size-jump` | The spend is over 5 times the median of the vault's earlier spends |
-| `new-payee` | The spend pays only addresses that are not the float and were never paid before, an allow-listed seller's first payment included, and its payout (the outflow less the protocol fee) is over a quarter of the period's budget. When it also pays a known payee, the new payee's share is unknown and the rule does not guess it |
+| `new-payee` | The spend pays exactly one address, which is not the float and was never paid before, an allow-listed seller's first payment included, and its payout (the outflow less the protocol fee) is over a quarter of the period's budget. With more than one payee, each one's share is unknown and the rule does not guess it |
 | `cadence` | The spends in the last hour are over 3 times the most spends in any one earlier hour |
 | `near-change` | The spend comes within an hour after a limits change, or within the last hour before the agent key expires |
 
@@ -64,8 +66,8 @@ hold exactly for large token amounts too.
 ## The judge
 
 When `ANTHROPIC_API_KEY` is set, the spends of each verdict also go to a
-Claude judge (`claude-opus-5-5`, low effort, with the server-side fallback on a
-refusal). It runs beside the polls: a rule verdict is written as soon as the
+Claude judge (`claude-opus-5-5`, low effort, with the server-side fallback to
+`claude-opus-4-8` on a refusal). It runs beside the polls: a rule verdict is written as soon as the
 spends are read, and the judge's answer follows as its own line. It answers
 through a fixed JSON schema: `risk` from 0 to 100, a plain `reason` and
 `freeze`. Its freeze counts only at risk 80 or more.
@@ -80,15 +82,21 @@ through a fixed JSON schema: `risk` from 0 to 100, a plain `reason` and
   hash, vault name or metadata reaches it, so nothing on chain can carry an
   instruction to it. The only text it reads besides its own prompt is the
   owner's optional one-line job description of each agent.
-- Each call sends at most the 40 newest waiting spends and asks for at most
-  1,500 output tokens, so its cost has a ceiling: about 3 to 4 cents at the
-  model's list prices.
-- A meter shared by every guardian process on the computer records each call
-  before it is sent, at that ceiling, on the wall clock. It allows one call
+- Each call sends the 40 newest waiting spends at most, and only those are
+  marked judged; the rest keep waiting. It asks for at most 1,500 output
+  tokens. Its cost ceiling counts one input token per byte of the request plus
+  2,000 for framing, the full output, and the same again at the fallback
+  model's prices, as a refusal can bill both: about 14 cents.
+- A meter shared by every guardian process of the computer's account
+  (`~/.config/lg1-guardian/judge-meter.jsonl`) records each call before it is
+  sent, at that ceiling, on the wall clock, under a lock only its owner
+  releases. An unreadable line in it stops all calls until it is checked. It allows one call
   per 30 seconds, 200 calls and $4 per UTC day. A refused call leaves the
   spends waiting; they are sent on a later poll. Waiting spends are kept in the
   log, so a restart does not lose them; past 200 waiting, the oldest are left
-  to the rules and logged as such. A failed call is not retried.
+  to the rules and logged as such. A failed call is not retried. A replay can
+  start the judge at a given time (`--judge-from`), so a drill's calls go to
+  the drill.
 - With no key, no budget left, a call that fails, or an answer outside the
   schema, the rules alone decide, and the log records why.
 
@@ -96,9 +104,10 @@ through a fixed JSON schema: `risk` from 0 to 100, a plain `reason` and
 
 One JSON object per line, only ever appended to, one log per network and fleet
 (`guardian/verdicts/<network>-<fleet>.jsonl`). A log of another network or
-fleet is refused.
+fleet is refused, and only one running guardian writes a log at a time.
 
-- `start`: a watch began, its network, fleet, vaults and whether the judge is on.
+- `start`: a watch began, its network, fleet, where it reads the chain from,
+  its vaults and whether the judge is on.
 - `baseline`: spends taken as history.
 - `verdict`: the rules' decision on new spends: the guardian's time, `action`
   (`watch` or `freeze`), `decidedBy` (`rules` or none), a plain summary, the
@@ -106,15 +115,16 @@ fleet is refused.
   any vault whose history could not be checked as complete.
 - `judgement`: the judge's decision on the spends it settles: `action`,
   `decidedBy` (`judge` or none), its risk and reason, or why it gave none.
-- `coverage`: how much of the fleet can be seen changed: a vault's history has
-  gaps, or the whole reading failed, or it reads as complete again. Written once
-  per change, also on polls with no new spends.
+- `coverage`: which vaults were read and which have gaps, or that the whole
+  reading failed. Written at the first reading and at each change, also on polls
+  with no new spends.
 
 A freeze is any `verdict` or `judgement` line with `action` `freeze`.
 
 The log is the guardian's memory and its output: it decides which spends are
-already judged, which flags still count towards a fleet wave and how many
-judge calls were made today.
+already decided, which flags still count towards a fleet wave and which spends
+still wait for the judge. The judge's call count and spending are kept in the
+meter, not here.
 
 ## Invariants
 
@@ -122,7 +132,7 @@ judge calls were made today.
 - The judge's calls never pass 30 seconds apart, 200 a day or $4 a day, across every guardian process on the computer.
 - The judge's input holds no address, transaction hash or vault name.
 - Earlier log lines are never rewritten; each run only appends.
-- A spend is judged at most once per log.
+- The rules decide a spend once per log, and once more if its amount was unread and is read later; history is never decided.
 
 ## Threat model
 

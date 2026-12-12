@@ -45,6 +45,8 @@ export type VaultReading = {
   /** False when the history reader could not check the history as whole. */
   complete: boolean;
   gaps: string[];
+  /** Set when this vault could not be read at all this time; its spends are the last ones read, if any. */
+  error?: string;
 };
 
 /** Every vault of a fleet as read at one moment. */

@@ -2,16 +2,33 @@ import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, 
 import { dirname } from "node:path";
 
 import type { LogLine } from "./guardian.js";
+import { OwnedLock } from "./lock.js";
 
 // The verdict log: one JSON object per line, only ever appended to. It is the
-// guardian's memory across restarts (which spends it already judged, which
-// vaults it flagged, how many judge calls it made today) and the feed the
-// freeze executor and the LG1 panel read.
+// guardian's memory across restarts (which spends it already decided, which
+// vaults it flagged, which spends still wait for the judge) and the feed the
+// freeze executor and the LG1 panel read. One guardian writes a log at a time.
 
 const bigints = (_k: string, v: unknown) => (typeof v === "bigint" ? v.toString() : v);
 
 export class VerdictLog {
-  constructor(readonly path: string) {}
+  private readonly writer: OwnedLock;
+  constructor(readonly path: string) {
+    this.writer = new OwnedLock(`${path}.writer`);
+  }
+
+  /**
+   * Makes this the log's only writer while this process runs; throws when a
+   * guardian in another running process writes it. Two writers would each
+   * decide the same spends.
+   */
+  claim(): void {
+    if (!this.writer.tryTake(true)) throw new Error(`${this.path} is being written by another running guardian`);
+  }
+
+  release(): void {
+    this.writer.release();
+  }
 
   append(line: LogLine): void {
     mkdirSync(dirname(this.path), { recursive: true });

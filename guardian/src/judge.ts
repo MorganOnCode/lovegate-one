@@ -18,19 +18,40 @@ const JOB_CHARS = 200;
 const REASON_CHARS = 400;
 /** Output cap per call, thinking included: what bounds a call's output cost. */
 export const JUDGE_MAX_TOKENS = 1500;
-/** The newest new spends one call sends; older waiting ones are listed as judged with them. */
+/** The most spends one call sends; the guardian picks the batch. */
 export const JUDGE_MAX_SPENDS = 40;
-/** List prices of the judge model, US dollars per token. */
-const USD_PER_INPUT_TOKEN = 4 / 1_000_000;
-const USD_PER_OUTPUT_TOKEN = 20 / 1_000_000;
+/** The model that answers when the judge model declines, named so its price is known. */
+export const FALLBACK_MODEL = "claude-opus-4-8";
+/** List prices, US dollars per token: the judge model, then the fallback. */
+const PRICES = [
+  { input: 4 / 1_000_000, output: 20 / 1_000_000 },
+  { input: 5 / 1_000_000, output: 25 / 1_000_000 },
+];
+/** Tokens the API adds around a request: role framing and the schema's instructions. */
+const FRAMING_TOKENS = 2_000;
+
+/** The exact request the judge sends for this input. */
+export function judgeRequest(input: JudgeInput) {
+  return {
+    model: JUDGE_MODEL,
+    max_tokens: JUDGE_MAX_TOKENS,
+    betas: ["server-side-fallback-2026-07-01"],
+    fallbacks: [{ model: FALLBACK_MODEL }],
+    system: SYSTEM_PROMPT,
+    output_config: { effort: "low" as const, format: { type: "json_schema" as const, schema: ANSWER_SCHEMA as unknown as Record<string, unknown> } },
+    messages: [{ role: "user" as const, content: JSON.stringify(input) }],
+  };
+}
 
 /**
- * The most a call with this input can cost. Input tokens are taken as one per
- * two characters, more than JSON of numbers takes, and output as the full cap.
+ * The most this request can cost. No token holds less than one byte, so the
+ * request's UTF-8 bytes plus the API's framing bound its input tokens; output
+ * is the full cap. A decline can bill the judge model and then the fallback
+ * for the same request, so both are counted.
  */
 export function worstCaseUsd(input: JudgeInput): number {
-  const chars = SYSTEM_PROMPT.length + JSON.stringify(input).length + JSON.stringify(ANSWER_SCHEMA).length;
-  return Math.ceil(chars / 2) * USD_PER_INPUT_TOKEN + JUDGE_MAX_TOKENS * USD_PER_OUTPUT_TOKEN;
+  const tokens = Buffer.byteLength(JSON.stringify(judgeRequest(input)), "utf8") + FRAMING_TOKENS;
+  return PRICES.reduce((usd, p) => usd + tokens * p.input + JUDGE_MAX_TOKENS * p.output, 0);
 }
 
 export type JudgeAnswer = { risk: number; reason: string; freeze: boolean };
@@ -98,7 +119,8 @@ const round = (n: number, places = 2) => Math.round(n * 10 ** places) / 10 ** pl
  * or a rule hit, under a label by its place in the reading.
  */
 export function judgeInput(reading: VaultReading[], waiting: Spend[], hits: RuleHit[], at: number): JudgeInput {
-  const fresh = [...waiting].sort((a, b) => a.time - b.time).slice(-JUDGE_MAX_SPENDS);
+  if (waiting.length > JUDGE_MAX_SPENDS) throw new Error(`the judge takes at most ${JUDGE_MAX_SPENDS} spends a call`);
+  const fresh = [...waiting].sort((a, b) => a.time - b.time);
   const labels = new Map(reading.map((v, i) => [v.terms.name, `agent-${String.fromCharCode(65 + (i % 26))}${i >= 26 ? Math.floor(i / 26) : ""}`]));
   const involved = new Set([...fresh.map((s) => s.vault), ...hits.map((h) => h.vault)]);
   const agents: AgentStats[] = [];
@@ -168,7 +190,7 @@ export function parseAnswer(text: string): JudgeAnswer {
   return { risk: a.risk!, reason: a.reason!.slice(0, REASON_CHARS), freeze: a.freeze! };
 }
 
-/** The judge on the Claude API, with the server-side fallback on a refusal. */
+/** The judge on the Claude API, with the server-side fallback to FALLBACK_MODEL on a refusal. */
 export class ClaudeJudge implements Judge {
   readonly model = JUDGE_MODEL;
   private readonly client: Anthropic;
@@ -180,15 +202,7 @@ export class ClaudeJudge implements Judge {
   }
 
   async judge(input: JudgeInput): Promise<JudgeAnswer> {
-    const res = await this.client.beta.messages.create({
-      model: this.model,
-      max_tokens: JUDGE_MAX_TOKENS,
-      betas: ["server-side-fallback-2026-07-01"],
-      fallbacks: "default",
-      system: SYSTEM_PROMPT,
-      output_config: { effort: "low", format: { type: "json_schema", schema: ANSWER_SCHEMA as unknown as Record<string, unknown> } },
-      messages: [{ role: "user", content: JSON.stringify(input) }],
-    });
+    const res = await this.client.beta.messages.create(judgeRequest(input));
     if (res.stop_reason === "refusal") throw new Error("the judge model declined to answer");
     if (res.stop_reason === "max_tokens") throw new Error("the judge's answer was cut off");
     const text = res.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
