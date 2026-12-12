@@ -155,8 +155,8 @@ who signed each earlier spend by the terms then in force.
 The agent pays sellers from its float, refilling the float from the vault when
 it is short (CLI `pay`, MCP `vault_pay`). A float payment is a plain output
 with no datum and no redeemer, so the client pays only an address whose
-payment part is a key, and refuses a script address before it reads the chain
-or sends a refill. At a script address, a validator that expects a datum could
+payment part is a key. It refuses a script address before the payment reads
+the float or the vault and before any refill is built or sent. At a script address, a validator that expects a datum could
 never spend the payment, and the funds would be locked for good. An address
 holds only the script's hash, so the client cannot tell such a validator from
 one that accepts a datum-less output, or from a native multisig script, and it

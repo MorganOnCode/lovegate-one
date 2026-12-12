@@ -617,8 +617,11 @@ vault to the float; above the co-sign amount it waits for the owner),
 `vault_pay` (pay an approved seller from the float, refilling first when
 needed; it refuses any other payee and pays nothing while the fleet is frozen) and
 `vault_pending` (its refills waiting for the owner, and until when). Amounts
-are in the budget asset's smallest unit. The vault enforces every limit on
-chain, so a model calling the tools can spend no more than the key may. A
+are in the budget asset's smallest unit. The vault enforces its limits on
+chain, so a model calling the tools can spend no more than the key may.
+`vault_pay` also refuses a script address, because a payment from the float
+carries no datum and could be locked there for good; that refusal is a client
+check, not an on-chain rule. A
 refused call answers with its error and a `refusal`: the `rule` that refused
 it (such as `budget-per-period`, `vault-balance` or `fleet-freeze`), whether the
 client or the chain refused it (`by`), `why`, and what to try instead

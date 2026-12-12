@@ -2,7 +2,6 @@ import {
   type BuiltTx,
   core,
   type InsufficientFundsDetails,
-  deserializeAddress,
   metadata,
   type MetadataValueInput,
   deserializeDatum,
@@ -163,20 +162,38 @@ export type PayResult =
  */
 export function assertKeyPaymentAddress(to: string, networkId: number): void {
   if (!to.startsWith(networkId === 0 ? "addr_test1" : "addr1")) throw new Error(`${to} is not an address on this network`);
-  let parts: { pubKeyHash: string; scriptHash: string };
+  let address: core.Address;
   try {
-    parts = deserializeAddress(to);
+    address = core.Address.fromBech32(to);
   } catch {
     throw new Error(`${to} is not a valid address`);
   }
-  if (parts.scriptHash !== "" || parts.pubKeyHash === "") {
+  // The decoder reads the header byte and does not compare it with the
+  // printed prefix, so the network and kind are checked from the bytes too.
+  if (address.getNetworkId() !== networkId) throw new Error(`${to} is not an address on this network`);
+  const type = address.getType();
+  if (SCRIPT_PAYMENT.has(type)) {
     throw new Error(
       `${to} is a script address: a contract, not a key, decides who may spend what it holds. ` +
         "A payment from the float carries no datum, and a contract that needs one can never release it, so the " +
         "funds could be locked for good. The float pays key addresses only.",
     );
   }
+  if (!KEY_PAYMENT.has(type)) throw new Error(`${to} is not a payment address`);
 }
+
+const KEY_PAYMENT = new Set<number>([
+  core.AddressType.BasePaymentKeyStakeKey,
+  core.AddressType.BasePaymentKeyStakeScript,
+  core.AddressType.PointerKey,
+  core.AddressType.EnterpriseKey,
+]);
+const SCRIPT_PAYMENT = new Set<number>([
+  core.AddressType.BasePaymentScriptStakeKey,
+  core.AddressType.BasePaymentScriptStakeScript,
+  core.AddressType.PointerScript,
+  core.AddressType.EnterpriseScript,
+]);
 
 /** What a vault's float holds: the budget asset and lovelace. */
 export async function floatHoldings(vault: Vault): Promise<{ budget: bigint; lovelace: bigint }> {

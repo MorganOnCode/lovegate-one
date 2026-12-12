@@ -1,4 +1,4 @@
-import { pubKeyAddress, scriptAddress, serializeAddressObj } from "@meshsdk/core";
+import { core, pubKeyAddress, scriptAddress, serializeAddressObj } from "@meshsdk/core";
 import { describe, expect, it } from "vitest";
 
 import { assertKeyPaymentAddress } from "./agent.js";
@@ -42,5 +42,21 @@ describe("assertKeyPaymentAddress", () => {
     expect(() => assertKeyPaymentAddress(FLOAT, 1)).toThrow(`${FLOAT} is not an address on this network`);
     const broken = `${FLOAT.slice(0, -1)}${FLOAT.endsWith("v") ? "w" : "v"}`;
     expect(() => assertKeyPaymentAddress(broken, 0)).toThrow(`${broken} is not a valid address`);
+  });
+
+  it("refuses an address whose header and printed prefix name different networks", () => {
+    // The float's key as an enterprise address: header 0x60 is testnet, 0x61 mainnet.
+    const testnet = core.hexToBech32("addr_test", `60${FLOAT_KEY}`);
+    const mainnetBytes = core.hexToBech32("addr_test", `61${FLOAT_KEY}`);
+    expect(() => assertKeyPaymentAddress(testnet, 0)).not.toThrow();
+    expect(() => assertKeyPaymentAddress(mainnetBytes, 0)).toThrow(`${mainnetBytes} is not an address on this network`);
+    const mainnetPrefix = core.hexToBech32("addr", `60${FLOAT_KEY}`);
+    expect(() => assertKeyPaymentAddress(mainnetPrefix, 0)).toThrow(`${mainnetPrefix} is not an address on this network`);
+  });
+
+  it("refuses a reward address printed with a payment prefix", () => {
+    // Header 0xe0: the float's stake key as a testnet reward address.
+    const reward = core.hexToBech32("addr_test", `e0${FLOAT_STAKE}`);
+    expect(() => assertKeyPaymentAddress(reward, 0)).toThrow(`${reward} is not a payment address`);
   });
 });

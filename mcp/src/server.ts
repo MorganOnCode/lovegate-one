@@ -16,9 +16,11 @@ import { z } from "zod";
 import { refusalOf } from "./refusal.js";
 
 // The vault's agent side as MCP tools. The server holds only the agent's key:
-// every limit is enforced on chain by the vault, so a model that calls these
-// tools can spend no more than the vault lets the key spend, and a refill
-// above the co-sign amount waits for the owner.
+// the vault's limits are enforced on chain, so a model that calls these tools
+// can spend no more than the vault lets the key spend, and a refill above the
+// co-sign amount waits for the owner. Which addresses vault_pay pays from the
+// float is a client check only (script addresses are refused); the float is
+// the agent's own key-held address.
 
 /** Amounts cross the protocol as decimal strings of the budget asset's smallest unit. */
 const units = z.string().regex(/^[0-9]+$/, "a whole number of the budget asset's smallest unit (lovelace for ADA)");
