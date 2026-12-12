@@ -16,6 +16,7 @@ import {
   redeemCall,
   RefillHold,
   reserveRefill,
+  sendRefill,
   roundStep,
   signCallKeepingReserve,
 } from "./live-round.js";
@@ -300,6 +301,36 @@ describe("a refill sent but not seen landing", () => {
     expect(() => refills.dispatching(H, until)).toThrow(`transaction ${"9c".repeat(32)} is not settled yet; nothing was sent`);
   });
 
+  // The fee held before a refill's bytes leave is the fee of
+  // the refill built, even when the fee Settings change between the quote
+  // and the build. Each read of the Settings below returns the next one: the
+  // 1.14 ADA protocol fee of this demo's refills, then a raised 1.52 ADA.
+  it("holds the fee of the refill it built, from the same read of the fee Settings", async () => {
+    const hold = newHold();
+    const settings = ["1140000", "1520000"];
+    let reads = 0;
+    const read = (fees?: string) => fees ?? settings[Math.min(reads++, settings.length - 1)]!;
+    let heldFee: string | undefined;
+    let builtFee: bigint | undefined;
+    await sendRefill(
+      hold,
+      {
+        feeSettings: async () => read(),
+        refillCost: async (_a, fees) => ({ feeFromVault: BigInt(read(fees)) }),
+        requestRefill: async (amount, fees) => {
+          const fee = BigInt(read(fees));
+          builtFee = fee;
+          hold.dispatching(H, until);
+          heldFee = hold.open?.fee;
+          return { status: "submitted", txHash: H, amount, fee };
+        },
+      },
+      6n * ADA,
+      { what: "a refill of 6.00 ADA", wait: async () => {}, log: () => {} },
+    );
+    expect([heldFee, builtFee]).toEqual(["1140000", 1_140_000n]);
+  });
+
   it("holds nothing for a request that waits for the owner, and passes on a failure before anything was sent", async () => {
     const hold = newHold();
     await hold.send(async () => ({ status: "needs-cosign" }));
@@ -484,7 +515,7 @@ describe("a round's status line", () => {
   });
 });
 
-// Review finding: a confirmed movement is said before its hold goes, so an
+// A confirmed movement is said before its hold goes, so an
 // interruption in between says it again (the panel counts it once by hash)
 // rather than never; a movement the previous buyer already reported is not
 // said a second time.
@@ -530,7 +561,7 @@ describe("what landed while held", () => {
   });
 });
 
-// Review finding: the seller says "payment already used" while its first
+// The seller says "payment already used" while its first
 // check of a payment is still running, and that check can fail; only an
 // answer naming the payment as served, or used by a completed receipt,
 // lets the agent stop asking for it.

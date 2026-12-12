@@ -128,6 +128,8 @@ const S = {
   signerLatest: null as string | null,
   /** A job of unknown outcome the signer holds every press but a freeze for, and the fleet it ran for. */
   signerUnresolved: null as { id: string; fleet: string } | null,
+  /** The last signer read was a well-formed answer for the fleet shown. */
+  signerReadOk: false,
   /** The job the page's lock names, when it names one. */
   unresolvedJob: null as string | null,
   /**
@@ -398,7 +400,15 @@ async function readSigner(d: DeploymentRecord): Promise<void> {
   S.signer = Boolean(shown && fleetIdentity(shown) === fleetIdentity(d) && info?.fleet && info.fleet === fleetIdentity(shown) && info.connection?.startsWith(`${network} via `));
   S.signerFleet = S.signer && shown ? fleetIdentity(shown) : null;
   S.depositVault = S.signer ? (info?.depositVault ?? null) : null;
-  if (info) {
+  // Only an answer that states its hold, either way, says anything about it:
+  // a missing or malformed field is no evidence that nothing is held.
+  const shaped = Boolean(
+    info &&
+      (info.latest === null || typeof info.latest === "string") &&
+      (info.unresolved === null || (typeof info.unresolved === "string" && typeof info.unresolvedFleet === "string")),
+  );
+  S.signerReadOk = shaped && S.signer;
+  if (info && shaped) {
     S.signerLatest = typeof info.latest === "string" ? info.latest : "none";
     S.signerUnresolved = typeof info.unresolved === "string" && typeof info.unresolvedFleet === "string" ? { id: info.unresolved, fleet: info.unresolvedFleet } : null;
     // The signer holds every press after a job of unknown outcome, whichever
@@ -409,8 +419,8 @@ async function readSigner(d: DeploymentRecord): Promise<void> {
       S.unresolvedSeen = true;
     } else if (S.signerUnresolved && S.unresolved && S.signerUnresolved.id === S.unresolvedJob) {
       S.unresolvedSeen = true;
-    } else if (!S.signerUnresolved && S.unresolvedJob && S.unresolved && S.unresolvedSeen) {
-      // Another page acknowledged it.
+    } else if (S.signerReadOk && !S.signerUnresolved && S.unresolvedJob && S.unresolved && S.unresolvedSeen) {
+      // Another page acknowledged it: only this fleet's own signer says so.
       S.unresolved = null;
       S.unresolvedJob = null;
       S.unresolvedSeen = false;
@@ -711,6 +721,12 @@ function lockUnknown(what: string, missing: boolean, retry: () => void, failure 
  */
 async function acknowledge(box: HTMLElement): Promise<void> {
   if (S.d) await readSignerShared(S.d);
+  if (!S.signerReadOk) {
+    // A failed or other-fleet read leaves the last hold known, which may be
+    // stale either way: nothing is turned back on from it.
+    box.replaceChildren("The signer could not be read for this fleet; owner actions stay off. Reload the page and try again.");
+    return;
+  }
   const held = S.signerUnresolved;
   if (held && held.id !== S.unresolvedJob) {
     // The signer now holds a job this notice did not name: the check the
@@ -727,7 +743,8 @@ async function acknowledge(box: HTMLElement): Promise<void> {
     let ok = false;
     try {
       const res = await fetch(`/api/owner/acknowledge/${held.id}`, { method: "POST", headers: { "x-owner-fleet": held.fleet } });
-      ok = res.ok;
+      const body: unknown = res.ok ? await res.json() : null;
+      ok = (body as { acknowledged?: unknown } | null)?.acknowledged === held.id;
     } catch {
       ok = false;
     }

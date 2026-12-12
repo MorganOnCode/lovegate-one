@@ -283,7 +283,7 @@ describe("the owner signer", () => {
     expect(s.kept()).toMatchObject({ kind: "cosign", hash: OTHER, confirmed: false });
   });
 
-  // Review finding: a record replaced while the chain is read for a kept
+  // A record replaced while the chain is read for a kept
   // co-sign is another fleet's, whose empty queue says nothing of it; the
   // confirmed co-sign's bookkeeping stays owed to its own fleet.
   it("keeps a co-sign confirmed during its chain lookup while the record turned to another fleet meanwhile", async () => {
@@ -299,7 +299,7 @@ describe("the owner signer", () => {
     expect(s.kept()).toEqual({ fleet: FLEET, kind: "cosign", vault: null, hash: ID, confirmed: true, signed: true });
   });
 
-  // Review finding: a decline admitted on one reading of the signer must
+  // A decline admitted on one reading of the signer must
   // not remove a request after another owner action began and ended while
   // the decline waited for the chain.
   it("declines nothing when another owner action ran while the decline waited for the chain", async () => {

@@ -19,7 +19,8 @@ import { describe, expect, it } from "vitest";
 import { AgentClient, cosignAndSubmit, type PendingCosign } from "../src/agent.js";
 import { hasBundledBlueprint } from "../src/blueprint.js";
 import { chainSlot, refillSeen, sendCallPayment, txLookup } from "../src/demo/live-call.js";
-import { absentOrUnknown, ADA as LIVE_ADA, FLOAT_FEE_RESERVE, RefillHold, reserveRefill, roundStep, type Seen } from "../src/demo/live-round.js";
+import { absentOrUnknown, ADA as LIVE_ADA, FLOAT_FEE_RESERVE, RefillHold, reserveRefill, roundStep, type Seen, sendRefill } from "../src/demo/live-round.js";
+import { waitForRefill, waitPast } from "../src/node.js";
 import {
   ADA_BUDGET,
   type BudgetAsset,
@@ -180,6 +181,40 @@ const lovelaceAt = async (provider: YaciProvider, address: string) =>
     },
     15 * 60_000,
   );
+  // A refill built right after a payment, from the same
+  // long-lived agent wallet, as the live agent's reserve branch builds it
+  // (sendRefill through the refill hold's watched provider), must not spend
+  // the float output that payment already spent.
+  it(
+    "builds and lands a refill from the float right after a payment from it, with the same wallet",
+    async () => {
+      const { provider, network, input, ctx, seller, agent, deployment, vault } = await liveVault("12");
+      const payments = new RefillHold(() => chainSlot(provider));
+      const refills = new RefillHold(() => chainSlot(provider));
+      refills.shareWith(payments);
+      const sellerBefore = await lovelaceAt(provider, seller.address);
+      const call = await sendCallPayment(payments, { network, provider }, agent.wallet, seller.address, LIVE_ADA, await chainSlot(provider));
+      if ("refused" in call || call.status !== "submitted") throw new Error(`expected an answered submit, got ${JSON.stringify(call)}`);
+      // Confirmed where the next build reads, as the live agent confirms a payment.
+      await waitPast(provider, call.txHash, [agent.address]);
+      expect((await payments.check((h) => txLookup(provider, h))).state).toBe("landed");
+      expect(await lovelaceAt(provider, seller.address)).toBe(sellerBefore + LIVE_ADA);
+
+      const client = new AgentClient(new Vault({ ...input, provider: refills.watch(provider) }, deployment, ctx), agent.wallet);
+      const vaultBefore = (await vault.read())!.lovelace;
+      const quote = await client.refillCost(5n * ADA);
+      const lines: string[] = [];
+      await sendRefill(refills, client, 5n * ADA, { what: "a refill of 5.00 ADA", why: "the float is near its fee reserve", wait: (h) => waitForRefill(provider, h, vault), log: (l) => lines.push(l) });
+      console.log(lines.join("\n"));
+      const landed = lines.find((l) => /^refill [0-9a-f]{64} landed: /.test(l));
+      expect(landed).toBeDefined();
+      expect(refills.open).toBeUndefined();
+      expect((await vault.read())!.lovelace).toBe(vaultBefore - quote.outflow);
+      expect((await provider.fetchAddressUTxOs(agent.address)).some((u) => u.input.txHash === landed!.slice(7, 71))).toBe(true);
+    },
+    15 * 60_000,
+  );
+
   it(
     "holds a refill whose submit answer is lost and sends no second one",
     async () => {

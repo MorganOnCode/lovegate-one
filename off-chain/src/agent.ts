@@ -10,6 +10,8 @@ import {
   serializeRewardAddress,
   signedKeyHashes,
   TxBuilder,
+  type Signer,
+  type UTxO,
   type TxWallet,
   utxosAfter,
 } from "@meshsdk/core";
@@ -160,7 +162,7 @@ export async function floatHoldings(vault: Vault): Promise<{ budget: bigint; lov
 export class AgentClient {
   constructor(
     readonly vault: Vault,
-    readonly wallet: TxWallet,
+    readonly wallet: TxWallet & Signer,
     readonly opts: {
       /** Where refills that need the owner's co-sign are handed over. */
       onCosign?: (p: PendingCosign) => Promise<void>;
@@ -203,9 +205,18 @@ export class AgentClient {
     };
   }
 
-  /** The quote for a refill of `amount`: what leaves the vault, fee included. */
-  async refillCost(amount: bigint): Promise<SpendQuote> {
-    return this.vault.quote(amount);
+  /**
+   * The quote for a refill of `amount`: what leaves the vault, fee included.
+   * Priced from `fees` when given, so the quote and a refill built from the
+   * same snapshot agree even if the fee Settings change in between.
+   */
+  async refillCost(amount: bigint, fees?: FeeSnapshot): Promise<SpendQuote> {
+    return this.vault.quote(amount, {}, fees);
+  }
+
+  /** One read of the protocol's fee Settings, for `refillCost` and `requestRefill`. */
+  async feeSettings(): Promise<FeeSnapshot> {
+    return this.vault.protocol.fetch();
   }
 
   /**
@@ -214,14 +225,26 @@ export class AgentClient {
    * owner; otherwise it is submitted at once.
    */
   async requestRefill(amount: bigint, fees?: FeeSnapshot): Promise<RefillResult> {
-    return this.sendRefill(amount, await this.vault.prepareSpend(this.wallet, amount, { fees }));
+    return this.sendRefill(amount, await this.vault.prepareSpend(await this.floatPayer(), amount, { fees }));
+  }
+
+  /**
+   * The float as the payer of a build: its change address, and its outputs
+   * as the vault's chain provider lists them now, the reader that saw the
+   * agent's last transaction land. The wallet's own read can come from
+   * another reader still listing an input that transaction spent, and the
+   * node refuses a build that spends it again. The wallet signs the build.
+   */
+  private async floatPayer(changeAddress?: string): Promise<{ changeAddress: string; utxos: UTxO[] }> {
+    const address = changeAddress ?? (await new TxBuilder({ network: this.vault.input.network, provider: this.vault.input.provider }).readPayer(this.wallet)).changeAddress;
+    return { changeAddress: address, utxos: await readAddressUTxOs(this.vault.input.provider, address) };
   }
 
   private async sendRefill(
     amount: bigint,
     { built, quote, validUntil }: { built: BuiltTx; quote: SpendQuote; validUntil: number },
   ): Promise<RefillResult> {
-    await built.sign();
+    await built.sign({ signers: this.wallet });
     if (built.missing.some((k) => k.keyHash === this.vault.deployment.owner)) {
       const pending: PendingCosign = {
         id: built.txHash,
@@ -263,7 +286,7 @@ export class AgentClient {
     if (!to.startsWith(net.networkId === 0 ? "addr_test1" : "addr1")) throw new ClientRefusal("network", `${to} is not an address on this network`);
     const builder = () => new TxBuilder({ network: this.vault.input.network, provider: this.vault.input.provider });
     const payParts = [output({ address: to, value: [{ unit: this.unit, quantity: amount.toString() }] })];
-    const payer = await builder().readPayer(this.wallet);
+    const payer = await builder().readPayer(await this.floatPayer());
     // What the payment lacks from these float outputs, or null when it builds.
     const lacks = async (utxos: typeof payer.utxos): Promise<InsufficientFundsDetails | null> => {
       try {
@@ -319,7 +342,7 @@ export class AgentClient {
             `A refill of ${want} ${this.unit} with its fee exceeds the budget left this period (${left}) or what the vault can pay (${spendable})`,
           );
         }
-        const prepared = await this.vault.prepareSpend(this.wallet, want, { fees });
+        const prepared = await this.vault.prepareSpend(await this.floatPayer(payer.changeAddress), want, { fees });
         const after = utxosAfter(payer.utxos, prepared.built, (o) => o.address === payer.changeAddress);
         const still = await lacks(after);
         if (!still) {
@@ -339,8 +362,8 @@ export class AgentClient {
         return { status: "refill-unconfirmed", refill, reason: err instanceof Error ? err.message : String(err) };
       }
     }
-    const built: BuiltTx = await builder().build(payParts, { payer: this.wallet });
-    await built.sign();
+    const built: BuiltTx = await builder().build(payParts, { payer: await this.floatPayer(payer.changeAddress) });
+    await built.sign({ signers: this.wallet });
     await built.submit();
     return { status: "paid", txHash: built.txHash, refill };
   }

@@ -228,11 +228,15 @@ export function liveStatus(lines: string[], now: number): LiveStatus {
         hash: x[1],
         ...(landed ? { amount: landed.amount, fee: landed.fee } : {}),
       });
-    } else if ((x = new RegExp(`^sent a refill of the float \\((${HASH})\\) but did not see it land in time; no payment this round$`).exec(text))) {
+    } else if (
+      (x = new RegExp(`^sent a refill of the float \\((${HASH})\\) but did not see it land in time; no payment this round$`).exec(text)) ??
+      (x = new RegExp(`^refill (${HASH}) was sent but not seen landing in time; outcome unknown, not sent again$`).exec(text))
+    ) {
+      // Still held and still being checked: the agent runs on, spending nothing.
       refill = null;
-      s.state = "error";
+      s.state = "confirming";
       s.payment = null;
-      s.doing = "Its last refill's outcome is not known yet";
+      s.doing = `Checking the chain for its refill ${short(x[1]!)}`;
       did(at, "sent a refill it has not seen land", x[1]);
       event({ at, kind: "info", text: "It sent a refill from the vault but did not see it land in time; its outcome is not known yet.", hash: x[1] });
     } else if ((x = new RegExp(`^signed the payment: (${HASH})$`).exec(text))) {

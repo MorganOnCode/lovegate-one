@@ -105,7 +105,9 @@ export async function inputSpender(provider: ChainProvider, ref: string): Promis
     }
     const t = (await provider.get(`txs/${tx}/utxos`)) as { hash?: unknown; outputs?: { output_index?: unknown; consumed_by_tx?: unknown }[] };
     const out = t?.hash === tx && Array.isArray(t.outputs) ? t.outputs.find((o) => o?.output_index === index) : undefined;
-    return typeof out?.consumed_by_tx === "string" ? out.consumed_by_tx : out?.consumed_by_tx === null ? null : undefined;
+    // Only a transaction hash names a spender: any other value proves nothing.
+    const by = out?.consumed_by_tx;
+    return typeof by === "string" && /^[0-9a-f]{64}$/.test(by) ? by : by === null ? null : undefined;
   } catch {
     return undefined;
   }

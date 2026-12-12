@@ -1,8 +1,9 @@
 import { KoiosProvider } from "@meshsdk/core";
 import { describe, expect, it } from "vitest";
 
+import { MAX_READS } from "../chain-wait.js";
 import { addressReflects } from "../node.js";
-import { refillSeen, txLookup } from "./live-call.js";
+import { inputSpender, refillSeen, txLookup } from "./live-call.js";
 import type { Seen } from "./live-round.js";
 
 // A held refill is
@@ -200,7 +201,7 @@ describe("whether a held refill is seen", () => {
       }
       expect(answers.at(-1)).toBe(true);
       expect(answers.length).toBeGreaterThan(2);
-      expect(Math.max(...perCheck)).toBeLessThanOrEqual(10);
+      expect(Math.max(...perCheck)).toBeLessThanOrEqual(MAX_READS);
     });
 
     it("goes on inside a block holding more of the address's transactions than three pages", async () => {
@@ -532,6 +533,89 @@ describe("a held refill read through Koios", () => {
     expect(await refillSeen(koiosOver(sameBlock, limitsAgain) as never, H, vault)).toBe(true);
   });
 
+  // Koios can list a transaction before the one whose output
+  // it spends, and omit valid_contract from both answers; its validity is
+  // then read (fetchTxInfo, from the matching tx_cbor) once it spends a
+  // followed output, not only when first read.
+  it("reads a same-block descendant's validity once its parent makes it relevant, when Koios omits it", async () => {
+    const { valid_contract: _v1, ...limitsRow } = info[limits]!;
+    const { valid_contract: _v2, ...againRow } = info[limitsAgain]!;
+    const k = koiosOver(sameBlock, limitsAgain);
+    const post = k.post.bind(k);
+    Object.assign(k, {
+      post: (url: string, body: { _tx_hashes?: string[] }) =>
+        url === "tx_info" && body._tx_hashes?.[0] === limits ? Promise.resolve([limitsRow]) : url === "tx_info" && body._tx_hashes?.[0] === limitsAgain ? Promise.resolve([againRow]) : post(url, body as never),
+      fetchTxInfo: async (hash: string) => ({ hash, validContract: true }),
+    });
+    expect(await addressReflects(k as never, vault.address, H)).toBe(true);
+  });
+
+  // Koios's utxo_info must say an output is unspent; a row
+  // that leaves is_spent out says nothing.
+  it("is not seen while Koios's utxo_info leaves out whether the listed output is spent", async () => {
+    const k = koiosOver(sameBlock, limitsAgain);
+    const post = k.post.bind(k);
+    Object.assign(k, {
+      post: async (url: string, body: { _utxo_refs?: string[] }) =>
+        url === "utxo_info" ? (body._utxo_refs ?? []).map((ref) => ({ tx_hash: ref.slice(0, 64), tx_index: Number(ref.slice(65)) })) : post(url, body as never),
+    });
+    expect(await addressReflects(k as never, vault.address, H)).toBe(false);
+  });
+
+  // A transaction that spends a followed output but whose
+  // outcome lookup does not find it yet is asked again, and the search does
+  // not pass its block meanwhile: its continuation is what a later block's
+  // transaction spends.
+  it("does not pass a block while a transaction in it that spends a followed output has an unknown outcome", async () => {
+    const spender = "3d2f0c3b5e6a7d8e9f00112233445566778899aabbccddeeff00112233445599";
+    const { valid_contract: _v, ...limitsRow } = info[limits]!;
+    info[spender] = { ...info[limitsAgain], tx_hash: spender, ...at(4_118_231), inputs: [{ tx_hash: limits, tx_index: 0 }, { tx_hash: funding, tx_index: 7 }] };
+    const k = koiosOver([{ tx_hash: H, ...listedAt(4_118_230) }, { tx_hash: limits, ...listedAt(4_118_230) }, { tx_hash: spender, ...listedAt(4_118_231) }], spender);
+    const post = k.post.bind(k);
+    // The outcome lookup (tx_info without inputs) does not find the limits change at first.
+    let lookups = 0;
+    Object.assign(k, {
+      post: async (url: string, body: { _tx_hashes?: string[]; _inputs?: boolean }) => {
+        if (url === "tx_info" && body._tx_hashes?.[0] === limits) return body._inputs ? [limitsRow] : lookups++ === 0 ? [] : [{ ...limitsRow, valid_contract: true }];
+        return post(url, body as never);
+      },
+    });
+    expect(await addressReflects(k as never, vault.address, H)).toBe(false);
+    expect(await addressReflects(k as never, vault.address, H)).toBe(true);
+  });
+
+  // Every request a check makes counts against its bound,
+  // Koios's validity fallback included (Mesh's fetchTxInfo: tx_info, then
+  // tx_cbor). Eight owner limits changes in a row, each spending the
+  // vault output of the one before, in blocks after the refill's, each
+  // answered without valid_contract.
+  it("keeps each check within its request bound when every followed transaction needs Koios's validity fallback", async () => {
+    const chainOf = Array.from({ length: 8 }, (_, i) => `${(i + 1).toString(16)}c${"0".repeat(61)}a`.slice(0, 64));
+    chainOf.forEach((tx_hash, i) => {
+      info[tx_hash] = {
+        tx_hash, block_hash: (4_118_240 + i).toString(16).padStart(64, "3"), block_height: 4_118_240 + i, tx_timestamp: 1_796_990_000 + 4_118_240 + i, tx_block_index: 0,
+        inputs: [{ tx_hash: i === 0 ? H : chainOf[i - 1], tx_index: i === 0 ? 1 : 0 }, { tx_hash: funding, tx_index: 10 + i }],
+        outputs: [toVault(0), { tx_index: 1, payment_addr: { bech32: owner } }],
+      };
+    });
+    const k = koiosOver([{ tx_hash: H, ...listedAt(4_118_230) }, ...chainOf.map((tx_hash, i) => ({ tx_hash, ...listedAt(4_118_240 + i) }))], chainOf.at(-1)!);
+    const post = k.post.bind(k);
+    let requests = 0;
+    Object.assign(k, {
+      post: (url: string, body: never) => (requests++, post(url, body)),
+      fetchTxInfo: async (hash: string) => ((requests += 2), { hash, validContract: true }),
+    });
+    const answers: boolean[] = [];
+    const perCheck: number[] = [];
+    while (answers.at(-1) !== true && answers.length < 40) {
+      const before = requests;
+      answers.push(await addressReflects(k as never, vault.address, H));
+      perCheck.push(requests - before);
+    }
+    expect(answers.at(-1)).toBe(true);
+    expect(Math.max(...perCheck)).toBeLessThanOrEqual(MAX_READS);
+  });
+
   it("goes on across checks to a spender past 20 deposits, on an address whose newest 1,000 transactions came after it", async () => {
     // 20 deposits to the
     // vault's address between the refill and the limits change that spent
@@ -551,5 +635,19 @@ describe("a held refill read through Koios", () => {
     while (answers.at(-1) !== true && answers.length < 20) answers.push(await refillSeen(koios as never, H, vault));
     expect(answers.at(-1)).toBe(true);
     expect(answers.length).toBeGreaterThan(2);
+  });
+});
+
+// A held transaction lapses when its input is spent by
+// another transaction, so only an actual transaction hash names that spender.
+describe("who spent a held transaction's input, on a Blockfrost-shaped index", () => {
+  const TX = "4d1e2c3b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f00f";
+  const SPENDER = "9c1f0c3b5e6a7d8e9f00112233445566778899aabbccddeeff00112233445566";
+  const index = (consumed_by_tx: unknown) => ({ get: async () => ({ hash: TX, outputs: [{ output_index: 0, consumed_by_tx }] }) });
+
+  it("is the transaction the index names, none when it says unspent, and unknown for any other answer", async () => {
+    expect(await inputSpender(index(SPENDER) as never, `${TX}#0`)).toBe(SPENDER);
+    expect(await inputSpender(index(null) as never, `${TX}#0`)).toBe(null);
+    for (const other of ["", "spent", SPENDER.slice(0, 63), 1]) expect(await inputSpender(index(other) as never, `${TX}#0`)).toBeUndefined();
   });
 });

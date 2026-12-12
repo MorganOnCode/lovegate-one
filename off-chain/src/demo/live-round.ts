@@ -488,9 +488,10 @@ export async function finishCall(
 }
 
 /** What the agent's refill path needs of its client (AgentClient). */
-export type RefillAgent = {
-  refillCost(amount: bigint): Promise<{ feeFromVault: bigint }>;
-  requestRefill(amount: bigint): Promise<{ status: "submitted"; txHash: string; amount: bigint; fee: bigint } | { status: "needs-cosign"; pending: { id: string } }>;
+export type RefillAgent<F = unknown> = {
+  feeSettings(): Promise<F>;
+  refillCost(amount: bigint, fees: F): Promise<{ feeFromVault: bigint }>;
+  requestRefill(amount: bigint, fees: F): Promise<{ status: "submitted"; txHash: string; amount: bigint; fee: bigint } | { status: "needs-cosign"; pending: { id: string } }>;
 };
 
 /**
@@ -503,16 +504,19 @@ export type RefillAgent = {
  * reads. A wait that fails leaves it held with its outcome unknown, never a
  * refusal and never sent again.
  */
-export async function sendRefill(
+export async function sendRefill<F>(
   hold: RefillHold,
-  agent: RefillAgent,
+  agent: RefillAgent<F>,
   amount: bigint,
   w: { what: string; why?: string; wait: (txHash: string) => Promise<void>; log: (line: string) => void },
 ): Promise<void> {
   const { log } = w;
   log(`building a refill of ${adaText(amount)} from the vault${w.why ? `: ${w.why}` : ""}`);
-  const fee = (await agent.refillCost(amount)).feeFromVault;
-  const r = await hold.send(() => agent.requestRefill(amount), { amount: amount.toString(), fee: fee.toString() }, (h) => log(`signed the refill: ${h}`));
+  // One read of the fee Settings prices the held fee and builds the refill,
+  // so a hold recovered after a lost answer names the fee that was sent.
+  const fees = await agent.feeSettings();
+  const fee = (await agent.refillCost(amount, fees)).feeFromVault;
+  const r = await hold.send(() => agent.requestRefill(amount, fees), { amount: amount.toString(), fee: fee.toString() }, (h) => log(`signed the refill: ${h}`));
   if (r.status === "unknown") return log(`${w.what}: sent as ${r.txHash}, outcome unknown; nothing more is sent until the chain shows it or its validity ends`);
   if (r.status === "needs-cosign") return log(`asked the owner to co-sign ${w.what}: ${r.pending.id}`);
   // The console's status feed (live-status.ts) reads the amount and the

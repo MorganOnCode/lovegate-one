@@ -39,14 +39,23 @@ export async function waitForTx(provider: ChainProvider, txHash: string, address
 }
 
 /**
- * Most reads one check of an address makes besides the address's outputs:
- * the frontier block's identity (on a search's first check, the
+ * Most requests one check of an address makes besides the address's
+ * outputs: the frontier block's identity (on a search's first check, the
  * transaction's own block and outputs instead), history pages, later
- * transactions, and, when the frontier moves, the new frontier block's
- * identity, the same history pages again and the old frontier's identity
- * again. The next check goes on from there.
+ * transactions and their outcomes, the spent report, and, when the frontier
+ * moves, the new frontier block's identity, the same history pages again and
+ * the old frontier's identity again. Every request counts, a provider's
+ * fallback ones included (see WORST); the next check goes on from there.
  */
-const MAX_READS = 10;
+export const MAX_READS = 20;
+/**
+ * The most requests one lookup can make. Koios's validity can need Mesh's
+ * fetchTxInfo (tx_info, then tx_cbor) after its own tx_info; Yaci's store
+ * names a transaction's block only by height, read again from blocks/<height>.
+ */
+const WORST = { koios: { block: 3, outcome: 3, moves: 1 }, blockfrost: { block: 2, outcome: 1, moves: 1 } };
+/** Requests made so far by one check. */
+type Reads = { n: number };
 /** The largest page of an address's transactions: Blockfrost's, and Koios's per response. */
 const PAGE = { blockfrost: 100, koios: 1000 };
 
@@ -55,7 +64,7 @@ const PAGE = { blockfrost: 100, koios: 1000 };
  * (`valid`): only a valid transaction spent its inputs and made its outputs.
  * Undefined until read; Blockfrost's moves do not say it.
  */
-type Moves = { spends: string[]; outputs: { ref: string; address: string }[]; valid?: boolean };
+type Moves = { tx: string; spends: string[]; outputs: { ref: string; address: string }[]; valid?: boolean };
 type Block = { height: number; hash: string };
 
 /**
@@ -90,14 +99,23 @@ const SEARCHES_MAX = 64;
 // names never changes, so each is read once.
 const ownMovesOf = new WeakMap<object, Map<string, Moves>>();
 
-/** `txMoves` of the transaction a search starts from, with whether its scripts passed, read once per provider. */
-async function ownMoves(provider: ChainProvider, txHash: string): Promise<Moves> {
+/**
+ * `txMoves` of the transaction a search starts from, with whether its
+ * scripts passed, read once per provider. An outcome lookup that does not
+ * find it (an index behind the one that listed it) is unknown and throws,
+ * so nothing is kept of it.
+ */
+async function ownMoves(provider: ChainProvider, txHash: string, r: Reads): Promise<Moves> {
   let known = ownMovesOf.get(provider);
   if (!known) ownMovesOf.set(provider, (known = new Map()));
   const hit = known.get(txHash);
   if (hit) return hit;
-  const moves = await txMoves(provider, txHash);
-  moves.valid ??= (await txOutcome(provider, txHash)) === "landed";
+  const moves = await txMoves(provider, txHash, r);
+  if (moves.valid === undefined) {
+    const outcome = await txOutcome(provider, txHash, r);
+    if (outcome === "absent") throw new Error(`the outcome of ${txHash} could not be read yet`);
+    moves.valid = outcome === "landed";
+  }
   known.set(txHash, moves);
   if (known.size > SEARCHES_MAX) known.delete(known.keys().next().value!);
   return moves;
@@ -123,7 +141,8 @@ export function absentOrUnknown(err: unknown): false | null {
  * from the transaction's matching tx_cbor. Neither saying is an unknown,
  * which throws.
  */
-async function koiosValid(p: KoiosProvider, txHash: string, v: unknown): Promise<boolean> {
+async function koiosValid(p: KoiosProvider, txHash: string, v: unknown, r: Reads): Promise<boolean> {
+  if (typeof v !== "boolean") r.n += 2;
   const valid = typeof v === "boolean" ? v : (await p.fetchTxInfo(txHash)).validContract;
   if (typeof valid !== "boolean") throw new Error(`the lookup of ${txHash} did not say whether its scripts passed`);
   return valid;
@@ -137,14 +156,15 @@ async function koiosValid(p: KoiosProvider, txHash: string, v: unknown): Promise
  * either. Mesh's fetchTxInfo also reads the outputs path, whose 404 could
  * come from that second read, so it is used only for Koios's validity.
  */
-export async function txOutcome(p: ChainProvider, txHash: string): Promise<"landed" | "failed" | "absent"> {
+export async function txOutcome(p: ChainProvider, txHash: string, r: Reads = { n: 0 }): Promise<"landed" | "failed" | "absent"> {
+  r.n++;
   if (p instanceof KoiosProvider) {
     const rows = (await p.post("tx_info", { _tx_hashes: [txHash] })) as { tx_hash?: unknown; valid_contract?: unknown }[];
     if (!Array.isArray(rows)) throw new Error("the transaction lookup answered something else");
     if (rows.length === 0) return "absent";
     const row = rows.find((r) => r?.tx_hash === txHash);
     if (!row) throw new Error("the transaction lookup answered for another transaction");
-    return (await koiosValid(p, txHash, row.valid_contract)) ? "landed" : "failed";
+    return (await koiosValid(p, txHash, row.valid_contract, r)) ? "landed" : "failed";
   }
   let tx: { hash?: unknown; valid_contract?: unknown; invalid?: unknown };
   try {
@@ -172,8 +192,9 @@ function blockfrostValid(tx: { valid_contract?: unknown; invalid?: unknown }): b
  * Koios's tx_info. "absent" only when the provider says plainly there is no
  * such transaction (a 404; on Koios, an empty answer); any other failure throws.
  */
-async function blockOf(provider: ChainProvider, txHash: string): Promise<(Block & { valid: boolean }) | "absent"> {
+async function blockOf(provider: ChainProvider, txHash: string, r: Reads): Promise<(Block & { valid: boolean }) | "absent"> {
   const koios = provider instanceof KoiosProvider;
+  r.n++;
   let tx: { hash?: unknown; tx_hash?: unknown; block?: unknown; block_hash?: unknown; block_height?: unknown; valid_contract?: unknown; invalid?: unknown } | undefined;
   try {
     if (koios) {
@@ -191,17 +212,19 @@ async function blockOf(provider: ChainProvider, txHash: string): Promise<(Block 
   // Yaci's store answers a transaction with its block height but not its
   // block's hash: the block at that height gives it.
   if (!koios && hash === undefined && tx?.hash === txHash && Number.isSafeInteger(tx?.block_height)) {
+    r.n++;
     const block = (await provider.get(`blocks/${tx.block_height}`)) as { hash?: unknown; height?: unknown } | undefined;
     if (block?.height === tx.block_height) hash = block?.hash;
   }
   if ((koios ? tx?.tx_hash : tx?.hash) !== txHash || typeof hash !== "string" || !/^[0-9a-f]{64}$/.test(hash) || !Number.isSafeInteger(tx?.block_height)) {
     throw new Error(`no block read for ${txHash}`);
   }
-  return { height: tx!.block_height as number, hash, valid: koios ? await koiosValid(provider as KoiosProvider, txHash, tx!.valid_contract) : blockfrostValid(tx!) === true };
+  return { height: tx!.block_height as number, hash, valid: koios ? await koiosValid(provider as KoiosProvider, txHash, tx!.valid_contract, r) : blockfrostValid(tx!) === true };
 }
 
 /** A transaction's spent inputs and its outputs, as `txHash#index`, each output with its address. */
-async function txMoves(provider: ChainProvider, txHash: string): Promise<Moves> {
+async function txMoves(provider: ChainProvider, txHash: string, r: Reads): Promise<Moves> {
+  r.n++;
   if (provider instanceof KoiosProvider) {
     // tx_info lists collateral and reference inputs apart from `inputs`.
     const [tx] = (await provider.post("tx_info", { _tx_hashes: [txHash], _inputs: true })) as {
@@ -212,6 +235,7 @@ async function txMoves(provider: ChainProvider, txHash: string): Promise<Moves> 
     }[];
     if (tx?.tx_hash !== txHash || !Array.isArray(tx.inputs) || !Array.isArray(tx.outputs)) throw new Error(`no inputs and outputs read for ${txHash}`);
     return {
+      tx: txHash,
       spends: tx.inputs.map((i) => `${i.tx_hash}#${i.tx_index}`),
       outputs: tx.outputs.map((o) => ({ ref: `${txHash}#${o.tx_index}`, address: String(o.payment_addr?.bech32) })),
       ...(typeof tx.valid_contract === "boolean" ? { valid: tx.valid_contract } : {}),
@@ -225,6 +249,7 @@ async function txMoves(provider: ChainProvider, txHash: string): Promise<Moves> 
   };
   if (tx?.hash !== txHash || !Array.isArray(tx.inputs) || !Array.isArray(tx.outputs)) throw new Error(`no inputs and outputs read for ${txHash}`);
   return {
+    tx: txHash,
     spends: tx.inputs.filter((i) => i.collateral !== true && i.reference !== true).map((i) => `${i.tx_hash}#${i.output_index}`),
     outputs: tx.outputs.filter((o) => o.collateral !== true).map((o) => ({ ref: `${txHash}#${o.output_index}`, address: String(o.address) })),
   };
@@ -243,9 +268,11 @@ async function historyPage(
   address: string,
   height: number,
   page: number,
-  index?: number,
+  index: number | undefined,
+  r: Reads,
 ): Promise<{ rows: { txHash: string; height: number; index?: number }[]; full: boolean }> {
   const koios = provider instanceof KoiosProvider;
+  r.n++;
   const size = koios ? PAGE.koios : PAGE.blockfrost;
   // Blockfrost's `from` takes a block and, after a colon, the index in it to start at.
   const rows = koios
@@ -293,33 +320,35 @@ function reflects(s: Pick<Search, "followed" | "consumed">, listed: Set<string>)
   return s.followed.size > 0 && [...s.followed].every((ref) => listed.has(ref)) && ![...s.consumed].some((ref) => listed.has(ref));
 }
 
-/** The reads `noneReportedSpent` makes for `refs`: one per transaction on Blockfrost, one in all on Koios. */
+/** The most reads `noneReportedSpent` makes for `refs`: one per transaction on Blockfrost, one in all on Koios. */
 function spentReads(provider: ChainProvider, refs: Iterable<string>): number {
   return provider instanceof KoiosProvider ? 1 : new Set([...refs].map((ref) => ref.slice(0, 64))).size;
 }
 
 /**
- * Whether the transaction index reports none of `refs` spent: Blockfrost's
- * consumed_by_tx on each one's transaction outputs, Koios's utxo_info
- * is_spent. An output it reports spent while the outputs view still lists it
- * shows that view is from before the spend. An output it gives no answer for
- * is a no; an index that names no spender at all (Yaci) reports none.
+ * Whether the transaction index reports none of `refs` spent: Koios's
+ * utxo_info is_spent false, Blockfrost's consumed_by_tx null on each one's
+ * transaction outputs. An output it reports spent while the outputs view
+ * still lists it shows that view is from before the spend; an output it
+ * gives no answer for, or a malformed one, is a no. An index that names no
+ * spender for any output of the transaction (Yaci's store has no such
+ * field) cannot report a spend, and reports none.
  */
-async function noneReportedSpent(provider: ChainProvider, refs: string[]): Promise<boolean> {
+async function noneReportedSpent(provider: ChainProvider, refs: string[], r: Reads): Promise<boolean> {
   if (provider instanceof KoiosProvider) {
+    r.n++;
     const rows = (await provider.post("utxo_info", { _utxo_refs: refs, _extended: false })) as { tx_hash?: unknown; tx_index?: unknown; is_spent?: unknown }[];
     if (!Array.isArray(rows)) return false;
-    return refs.every((ref) => {
-      const row = rows.find((r) => `${r?.tx_hash}#${r?.tx_index}` === ref);
-      return row !== undefined && row.is_spent !== true;
-    });
+    return refs.every((ref) => rows.find((row) => `${row?.tx_hash}#${row?.tx_index}` === ref)?.is_spent === false);
   }
   for (const tx of new Set(refs.map((ref) => ref.slice(0, 64)))) {
+    r.n++;
     const t = (await provider.get(`txs/${tx}/utxos`)) as { hash?: unknown; outputs?: { output_index?: unknown; consumed_by_tx?: unknown }[] };
     if (t?.hash !== tx || !Array.isArray(t.outputs)) return false;
-    for (const ref of refs.filter((r) => r.startsWith(`${tx}#`))) {
+    const names = t.outputs.some((o) => o !== null && typeof o === "object" && "consumed_by_tx" in o);
+    for (const ref of refs.filter((x) => x.startsWith(`${tx}#`))) {
       const out = t.outputs.find((o) => `${tx}#${o?.output_index}` === ref);
-      if (!out || typeof out.consumed_by_tx === "string") return false;
+      if (!out || (names && out.consumed_by_tx !== null)) return false;
     }
   }
   return true;
@@ -341,8 +370,10 @@ async function noneReportedSpent(provider: ChainProvider, refs: string[]): Promi
  * an empty list, which shows no such output either. Any other read that
  * fails is a no.
  *
- * Each check reads the address's outputs and at most MAX_READS more; the
- * next check goes on where this one stopped.
+ * Each check reads the address's outputs and makes at most MAX_READS more
+ * requests; the next check goes on where this one stopped. A transaction
+ * that spends a followed output but whose outcome cannot be read yet is
+ * kept and asked again: the search does not pass its block until it is known.
  */
 export async function addressReflects(provider: ChainProvider, address: string, txHash: string): Promise<boolean> {
   let searches = searchesOf.get(provider);
@@ -350,19 +381,18 @@ export async function addressReflects(provider: ChainProvider, address: string, 
   const key = `${address} ${txHash}`;
   const listed = new Set((await provider.fetchAddressUTxOs(address)).map((u) => `${u.input.txHash}#${u.input.outputIndex}`));
   if (listed.size === 0) return false;
-  let reads = 0;
+  const r: Reads = { n: 0 };
+  const c = provider instanceof KoiosProvider ? WORST.koios : WORST.blockfrost;
   // Listing an output of `txHash` shows it on chain: no block needs reading
   // when the view lists all it left here and none of what it spent, and the
   // index reports none of those outputs spent since.
   if ([...listed].some((ref) => ref.startsWith(`${txHash}#`))) {
     try {
-      if (!ownMovesOf.get(provider)?.has(txHash)) reads += provider instanceof KoiosProvider ? 1 : 2;
-      const own = await ownMoves(provider, txHash);
+      const own = await ownMoves(provider, txHash, r);
       if (own.valid !== true) return false;
       const followed = own.outputs.filter((o) => o.address === address).map((o) => o.ref);
       if (reflects({ followed: new Set(followed), consumed: new Set(own.spends) }, listed)) {
-        reads += spentReads(provider, followed);
-        if (await noneReportedSpent(provider, followed)) {
+        if (await noneReportedSpent(provider, followed, r)) {
           searches.delete(key);
           return true;
         }
@@ -380,20 +410,17 @@ export async function addressReflects(provider: ChainProvider, address: string, 
     // block must still be that one when new progress is kept.
     let anchor: { txHash: string; hash: string };
     if (kept) {
-      reads++;
-      const now = await blockOf(provider, kept.done.values().next().value!);
+      const now = await blockOf(provider, kept.done.values().next().value!, r);
       if (now === "absent" || now.hash !== kept.frontier.hash) {
         searches.delete(key);
         return false;
       }
       anchor = { txHash: kept.done.values().next().value!, hash: kept.frontier.hash };
     } else {
-      const cached = ownMovesOf.get(provider)?.has(txHash);
-      const own = await blockOf(provider, txHash);
+      const own = await blockOf(provider, txHash, r);
       // Only a transaction whose scripts passed moved its outputs.
       if (own === "absent" || own.valid !== true) return false;
-      const moves = await ownMoves(provider, txHash);
-      reads += 1 + (cached ? 0 : provider instanceof KoiosProvider ? 1 : 2);
+      const moves = await ownMoves(provider, txHash, r);
       kept = {
         followed: new Set(moves.outputs.filter((o) => o.address === address).map((o) => o.ref)),
         consumed: new Set(moves.spends),
@@ -410,25 +437,46 @@ export async function addressReflects(provider: ChainProvider, address: string, 
     const from = s.frontier.height;
     const fromIndex = s.next;
     const pages: { txHash: string; height: number; index?: number }[][] = [];
-    // Reads kept back: the frontier's identity, the same pages again and the
-    // anchor's identity (pages.length + 2), and one for the spent report.
-    const room = () => MAX_READS - reads - (pages.length + 2) - 1;
+    // Requests kept back: the new frontier's identity, the same pages again
+    // and the anchor's identity, and one for the spent report.
+    const room = () => MAX_READS - r.n - (pages.length + 2 * c.block) - 1;
     // The followed set the index last reported spent: not asked again until it changes.
     let refuted = "";
     /** Whether the view is past the followed outputs and the index reports none spent, within the reads left. */
     const past = async (): Promise<boolean> => {
       const followed = [...s.followed].sort();
       if (!reflects(s, listed) || followed.join() === refuted) return false;
-      const cost = spentReads(provider, followed);
-      if (cost > room() + 1) return false;
-      reads += cost;
-      if (await noneReportedSpent(provider, followed)) return true;
+      if (spentReads(provider, followed) > room() + 1) return false;
+      if (await noneReportedSpent(provider, followed, r)) return true;
       refuted = followed.join();
       return false;
+    };
+    /**
+     * Follow what spends a followed output, reading the outcome of each
+     * buffered transaction once it spends one, as often as following makes
+     * another relevant (a block's transactions come in any order, a
+     * descendant before its parent). An outcome not found yet stays unknown,
+     * asked again on a later check; false when one is left unknown.
+     */
+    const resolve = async (): Promise<boolean> => {
+      for (let again = true; again; ) {
+        again = false;
+        follow(s, address);
+        for (const t of s.unplaced) {
+          if (t.valid !== undefined || !t.spends.some((ref) => s.followed.has(ref))) continue;
+          if (room() < c.outcome) return false;
+          const outcome = await txOutcome(provider, t.tx, r);
+          if (outcome === "absent") continue;
+          t.valid = outcome === "landed";
+          again = true;
+        }
+      }
+      return !s.unplaced.some((t) => t.valid === undefined && t.spends.some((ref) => s.followed.has(ref)));
     };
     // What an earlier check followed may be listed now: each followed
     // output's transaction spent one descended from `txHash`'s, as its
     // inputs showed, so listed ones are on chain after it.
+    let settled = await resolve();
     if (await past()) {
       searches.delete(key);
       return true;
@@ -449,34 +497,32 @@ export async function addressReflects(provider: ChainProvider, address: string, 
     let moved: string | undefined;
     let found = false;
     scan: for (let page = 1; room() > 1; page++) {
-      const { rows, full } = await historyPage(provider, address, from, page, fromIndex);
-      reads++;
+      const { rows, full } = await historyPage(provider, address, from, page, fromIndex, r);
       pages.push(rows);
-      for (const r of rows) {
-        if (r.height === s.frontier.height && s.done.has(r.txHash)) {
-          passed(r);
+      for (const row of rows) {
+        if (row.height === s.frontier.height && s.done.has(row.txHash)) {
+          passed(row);
           continue;
         }
+        // A later block is not entered while a transaction of this one that
+        // spends a followed output has an unknown outcome: its continuation
+        // may be what the later block spends.
+        if (row.height !== s.frontier.height && !settled) break scan;
         // Its moves, and its outcome when it spends something followed.
-        if (room() < 2) break scan;
-        const moves = await txMoves(provider, r.txHash);
-        reads++;
-        if (moves.valid === undefined && moves.spends.some((ref) => s.followed.has(ref))) {
-          moves.valid = (await txOutcome(provider, r.txHash)) === "landed";
-          reads++;
-        }
-        if (r.height !== s.frontier.height) {
+        if (room() < c.moves + c.outcome) break scan;
+        const moves = await txMoves(provider, row.txHash, r);
+        if (row.height !== s.frontier.height) {
           // Nothing of an earlier block can spend what a later one made.
-          s.frontier = { height: r.height, hash: "" };
+          s.frontier = { height: row.height, hash: "" };
           s.done = new Set();
           s.unplaced = [];
           s.next = undefined;
-          moved = r.txHash;
+          moved = row.txHash;
         }
-        s.done.add(r.txHash);
-        passed(r);
+        s.done.add(row.txHash);
+        passed(row);
         s.unplaced.push(moves);
-        follow(s, address);
+        settled = await resolve();
         if (await past()) {
           found = true;
           break scan;
@@ -494,7 +540,7 @@ export async function addressReflects(provider: ChainProvider, address: string, 
       searches.set(key, s);
       return false;
     }
-    const block = await blockOf(provider, moved);
+    const block = await blockOf(provider, moved, r);
     if (block === "absent" || block.height !== s.frontier.height) return false;
     // Each row's block and index too: the index where the next check
     // starts must be one in the block whose hash was just read.
@@ -505,9 +551,9 @@ export async function addressReflects(provider: ChainProvider, address: string, 
         .map((r) => `${r.txHash}@${r.height}:${r.index ?? ""}`)
         .join();
     const again: { txHash: string; height: number; index?: number }[][] = [];
-    for (let page = 1; page <= pages.length; page++) again.push((await historyPage(provider, address, from, page, fromIndex)).rows);
+    for (let page = 1; page <= pages.length; page++) again.push((await historyPage(provider, address, from, page, fromIndex, r)).rows);
     if (upTo(again) !== upTo(pages)) return false;
-    const start = await blockOf(provider, anchor.txHash);
+    const start = await blockOf(provider, anchor.txHash, r);
     if (start === "absent" || start.hash !== anchor.hash) {
       searches.delete(key);
       return false;

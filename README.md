@@ -419,9 +419,12 @@ relayed for this network:
   naming the refill alone is not enough, and an output the transaction index
   reports spent does not count though the outputs still list it. A check makes
   the refill's own lookup, then for each of the two addresses one read of its
-  outputs (a request per page of them) and at most ten more reads, each one
-  request plus any retry of a refused one, so up to 20 such reads a check;
-  the next check goes on where it stopped), or until a lookup made after the
+  outputs (a request per page of them) and at most twenty more requests,
+  each counted with any retry of a refused one and a provider's own fallback
+  requests (Koios's transaction-CBOR validity read, Yaci's block read), so up
+  to 40 such requests a check; a transaction whose outcome cannot be read yet
+  is asked again rather than taken as failed; the next check goes on where
+  it stopped), or until a lookup made after the
   chain's tip passed its validity end shows plainly that there is none (a
   404; on Koios, an empty answer) and the transaction index then shows the
   input it spends unspent, or spent by another transaction (an index that

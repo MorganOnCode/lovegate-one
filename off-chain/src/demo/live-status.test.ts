@@ -227,7 +227,7 @@ describe("the live agent's status, read from its log", () => {
     expect(landed.events.at(-1)).toMatchObject({ kind: "refill", hash: REFILL, amount: 6.6, fee: 1.14 });
 
     const lost = liveStatus([...lines, `2026-12-11T10:19:03Z sent a refill of the float (${REFILL}) but did not see it land in time; no payment this round`], T("2026-12-11T10:19:04Z"));
-    expect(lost.state).toBe("error");
+    expect(lost.state).toBe("confirming");
     expect(lost.events.at(-1)).toMatchObject({ kind: "info", hash: REFILL });
     expect(lost.events.at(-1)?.amount).toBeUndefined();
   });
@@ -358,7 +358,7 @@ describe("the live agent's status, read from its log", () => {
     expect(s.events.at(-1)?.text).toBe("Paid the seller 1 ADA for a call. The seller had already sent the data.");
   });
 
-  // Review finding: a retried receipt that succeeded must replace the
+  // A retried receipt that succeeded must replace the
   // failure shown first on the same payment, which moves no money again.
   it("shows a retried seller receipt's latest answer on its payment, with the payment counted once", () => {
     const lines = [
@@ -374,7 +374,7 @@ describe("the live agent's status, read from its log", () => {
     expect(s.payments).toHaveLength(1);
   });
 
-  // Review finding: rounds held on an unsettled transaction can fill the
+  // Rounds held on an unsettled transaction can fill the
   // log's tail; the lines the agent writes then still name its vault and pace.
   it("knows the loop's vault and pace from a tail made only of the agent's own held-round lines", async () => {
     const produced: string[] = [];
@@ -401,7 +401,7 @@ describe("the live agent's status, read from its log", () => {
     expect([s.vault, s.roundSeconds, s.state]).toEqual(["agent-3", 30, "confirming"]);
   });
 
-  // Review finding: the agent's own refill shows its real Signed stage, the
+  // The agent's own refill shows its real Signed stage, the
   // moment its signed bytes leave for the submitter, not one made up when it
   // is submitted; and a chain wait that times out moves no money and claims
   // no refusal.
@@ -413,6 +413,7 @@ describe("the live agent's status, read from its log", () => {
     await sendRefill(
       hold,
       {
+        feeSettings: async () => undefined,
         refillCost: async () => ({ feeFromVault: 1_140_000n }),
         requestRefill: async (amount) => {
           // The vault's own client signs, then hands the bytes to the hold's submitter.
@@ -435,7 +436,7 @@ describe("the live agent's status, read from its log", () => {
     const signed = liveStatus(lines.slice(0, start.length + 2), T("2026-12-11T10:30:02Z"));
     expect([signed.payment?.kind, signed.payment?.stage, signed.payment?.hash]).toEqual(["refill", 1, REFILL]);
     const s = liveStatus(lines, T("2026-12-11T10:30:05Z"));
-    expect(s.state).toBe("error");
+    expect(s.state).toBe("confirming");
     expect(s.events.filter((e) => e.kind === "refill" || e.kind === "held")).toEqual([]);
     expect(s.events.map((e) => e.text)).toEqual(["It sent a refill from the vault but did not see it land in time; its outcome is not known yet."]);
     // Still held with what it moves, for the round that finds it.

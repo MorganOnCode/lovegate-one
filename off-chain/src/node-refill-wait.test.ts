@@ -126,7 +126,7 @@ describe("waiting for a refill whose vault output an owner's limits change spent
     expect(await addressReflects(indexer({ current: [LIMITS, 0] }), OWNER, REFILL)).toBe(false);
   });
 
-  // A review of the shared reader: one listed later output must not stand
+  // One listed later output must not stand
   // for the whole view. An outputs view that lists the limits change's
   // output but still lists an input the refill spent is from before the
   // refill on that input; one that lists only one of two outputs left at the
@@ -147,7 +147,7 @@ describe("waiting for a refill whose vault output an owner's limits change spent
     }
   });
 
-  // Review finding: only a transaction whose scripts passed moved what it
+  // Only a transaction whose scripts passed moved what it
   // names, the refill's own and each one followed after it; and an output
   // the transaction index reports spent is not current though the address
   // still lists it.
@@ -167,6 +167,36 @@ describe("waiting for a refill whose vault output an owner's limits change spent
     } finally {
       failed.delete(LIMITS);
     }
+  });
+
+  // An index that names spenders must say "unspent" of the
+  // listed output; one that leaves it out says nothing. Only an index that
+  // names no spender for any output of the transaction (Yaci's store) is
+  // taken as reporting none.
+  it("is not past the refill while an index that names spenders gives none for its listed output, and is once it says unspent", async () => {
+    const own = moves[REFILL] as { outputs: Record<string, unknown>[] };
+    try {
+      moves[REFILL] = { ...own, outputs: [{ ...own.outputs[0], consumed_by_tx: null }, own.outputs[1]] };
+      expect(await addressReflects(indexer({ current: [REFILL, 3] }), VAULT, REFILL)).toBe(false);
+      moves[REFILL] = { ...own, outputs: [{ ...own.outputs[0], consumed_by_tx: null }, { ...own.outputs[1], consumed_by_tx: null }] };
+      expect(await addressReflects(indexer({ current: [REFILL, 3] }), VAULT, REFILL)).toBe(true);
+    } finally {
+      moves[REFILL] = own;
+    }
+  });
+
+  // A lookup that does not find the refill yet, an index
+  // behind the one that listed its output, is unknown and not kept as a
+  // failed transaction: the next check reads it again.
+  it("reads the refill's outcome again after a lookup that did not find it yet", async () => {
+    const provider = indexer({ current: [REFILL, 3] });
+    const get = provider.get.bind(provider);
+    let lookups = 0;
+    Object.assign(provider, {
+      get: (url: string) => (url === `txs/${REFILL}` && lookups++ === 0 ? Promise.reject(JSON.stringify({ data: { status_code: 404, error: "Not Found" }, headers: {}, status: 404 })) : get(url)),
+    });
+    expect(await addressReflects(provider, VAULT, REFILL)).toBe(false);
+    expect(await addressReflects(provider, VAULT, REFILL)).toBe(true);
   });
 
   it("is not past the refill while the vault lists its output that the index reports spent, and is once it lists the spender's", async () => {

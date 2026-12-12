@@ -177,7 +177,7 @@ describe("the record an owner press was made for", () => {
     expect(recordOffTarget(null, {})).toBeNull();
   });
 
-  // Review finding: a command run with no press's target (the CLI by hand,
+  // A command run with no press's target (the CLI by hand,
   // or the buyer's own queue cleanup) still cleans the network's shared
   // queue only for the fleet it read.
   it("refuses queue cleanup when the record became another fleet or went away since the command read it", () => {
