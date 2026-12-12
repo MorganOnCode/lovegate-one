@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -73,6 +73,48 @@ describe("the Claude judge", () => {
     expect(judgements.length).toBeGreaterThan(0);
     expect(judgements.flatMap((j) => j.spends).every((s) => s.txHash.startsWith("drain-"))).toBe(true);
     expect(bodies).toHaveLength(judgements.length);
+  });
+
+  // Intent: review of the guardian: a judge start time holds across a
+  // restart, so spends before it never go to the paid judge.
+  it("keeps the judge's start time after a restart without it", async () => {
+    const full = fromRecording(replayedDrain(drainStart()));
+    const drain = full.vaults.flatMap((v) => v.spends).filter((s) => s.txHash.startsWith("drain-")).map((s) => s.time).sort((x, y) => x - y);
+    // The start time falls inside the drain: some fresh spends are before it.
+    const from = drain[Math.floor(drain.length / 2)];
+    const t = drain.at(-1)! + 60_000;
+    const log = freshLog();
+    const idle: Judge = { model: JUDGE_MODEL, judge: async () => ({ risk: 1, reason: "r", freeze: false }) };
+    const g1 = new Guardian({ log, network: "preprod", fleet: "f", judge: idle, meter: freshMeter(), judgeFrom: from, now: () => t });
+    const v = g1.pass(readingAt(full, t))!;
+    expect(v.spends.some((s) => Date.parse(s.time) < from)).toBe(true);
+    const b: JudgeInput[] = [];
+    const counting: Judge = { model: JUDGE_MODEL, judge: async (i) => (b.push(i), { risk: 1, reason: "r", freeze: false }) };
+    const g2 = new Guardian({ log, network: "preprod", fleet: "f", judge: counting, meter: freshMeter(), now: () => t });
+    const j = await g2.judgeWaiting(readingAt(full, t));
+    const sentTimes = v.spends.filter((s) => j!.spends.some((q) => q.txHash === s.txHash && q.vault === s.vault)).map((s) => Date.parse(s.time));
+    expect(sentTimes.length).toBeGreaterThan(0);
+    expect(sentTimes.every((x) => x >= from)).toBe(true);
+  });
+
+  // Intent: review of the guardian: when the meter stops the judge for a
+  // reason other than pacing, the log says so once, and once when it allows calls again.
+  it("logs a lasting meter refusal once, and when calls are allowed again", async () => {
+    const file = meterFile();
+    writeFileSync(file, "not a ledger row\n");
+    let clock = Date.parse("2026-12-13T00:00:00Z");
+    const meter = new JudgeMeter(file, () => (clock += 31_000));
+    const reading = fromRecording(recorded());
+    const log = freshLog();
+    const g = new Guardian({ log, network: "preprod", fleet: "f", judge: fixed({ risk: 1, reason: "r", freeze: false }), meter, now: () => reading.at });
+    g.pass(reading);
+    expect(await g.judgeWaiting(reading)).toBeUndefined();
+    expect(await g.judgeWaiting(reading)).toBeUndefined();
+    const meterLines = () => log.read().filter((l) => l.type === "meter").map((l) => (l.type === "meter" ? l.state : ""));
+    expect(meterLines()).toEqual(["ledger"]);
+    writeFileSync(file, "");
+    expect(await g.judgeWaiting(reading)).toBeDefined();
+    expect(meterLines()).toEqual(["ledger", "ok"]);
   });
 
   it("writes a rule freeze before the judge answers", async () => {
@@ -173,6 +215,44 @@ describe("the judge meter", () => {
     const judge: Judge = { model: JUDGE_MODEL, judge: async (i) => (calls.push(i), { risk: 1, reason: "r", freeze: false }) };
     await replay(replayedDrain(drainStart()), freshLog(), { judge, meter: after });
     expect(calls).toEqual([]);
+  });
+
+  // Intent: review of the guardian: rows two processes append for the same
+  // slot are decided by their order in the ledger; the later one is not counted.
+  it("grants rows in ledger order, and counts no row that lost its slot", () => {
+    const file = meterFile();
+    const t = Date.parse("2026-12-13T10:00:00Z");
+    // Two processes passed their check at once and both appended.
+    writeFileSync(file, `${JSON.stringify({ at: t, usd: 0.1, id: "first" })}\n${JSON.stringify({ at: t + 5_000, usd: 0.1, id: "second" })}\n`);
+    // 31 s after the first row: only allowed if the second row did not count.
+    expect(new JudgeMeter(file, () => t + 31_000).reserve(0.1).ok).toBe(true);
+  });
+
+  it("refuses a call whose row lands just after another process took the slot", () => {
+    const file = meterFile();
+    const t = Date.parse("2026-12-13T10:00:00Z");
+    const other = new JudgeMeter(file, () => t);
+    let otherAnswer: boolean | undefined;
+    // This process checked the ledger and found the slot free; the other
+    // process's row lands between that check and this one's append.
+    const mine = new JudgeMeter(file, () => t + 1_000, (line) => {
+      otherAnswer = other.reserve(0.1).ok;
+      appendFileSync(file, line);
+    });
+    const r = mine.reserve(0.1);
+    expect(otherAnswer).toBe(true);
+    expect(r.ok ? "ok" : r.kind).toBe("gap");
+  });
+
+  it("refuses a cost or a ledger row that is not a positive amount", () => {
+    const m = new JudgeMeter(meterFile(), () => Date.parse("2026-12-13T10:00:00Z"));
+    for (const usd of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) expect(() => m.reserve(usd)).toThrow(/cannot cost/);
+    for (const row of [{ at: 1, usd: -3, id: "x" }, { at: Number.NaN, usd: 0.1, id: "x" }, { at: 1, usd: 0.1 }]) {
+      const file = meterFile();
+      writeFileSync(file, `${JSON.stringify(row)}\n`);
+      const r = new JudgeMeter(file, () => Date.parse("2026-12-13T10:00:00Z")).reserve(0.1);
+      expect(r.ok ? "ok" : r.kind).toBe("ledger");
+    }
   });
 
   it("allows no call while a line of its ledger cannot be read", () => {
@@ -282,6 +362,25 @@ describe("an amount read after the judge saw it unread", () => {
     const next = g.judgeWaiting(r);
     release({ risk: 1, reason: "r", freeze: false });
     expect((await next)?.spends.map((s) => s.txHash)).toEqual([last.txHash]);
+  });
+
+  // Intent: review of the guardian: a judgement settles only the revision it
+  // was sent, also when it is read back from the log after a restart.
+  it("still waits after a restart when the call about it ended after it was queued again", async () => {
+    const { r, unread, last } = withUnread();
+    const log = freshLog();
+    const meter = freshMeter();
+    let release!: (a: JudgeAnswer) => void;
+    const slow: Judge = { model: JUDGE_MODEL, judge: () => new Promise((res) => (release = res)) };
+    const g1 = new Guardian({ log, network: "preprod", fleet: "f", judge: slow, meter, now: () => r.at });
+    g1.pass(unread);
+    const running = g1.judgeWaiting(unread);
+    g1.pass(r);
+    release({ risk: 1, reason: "r", freeze: false });
+    await running;
+    const b = counting();
+    const g2 = new Guardian({ log, network: "preprod", fleet: "f", judge: b.judge, meter, now: () => r.at });
+    expect((await g2.judgeWaiting(r))?.spends.map((s) => s.txHash)).toEqual([last.txHash]);
   });
 
   it("never judges history, even once its amount is read", () => {

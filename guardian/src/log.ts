@@ -1,8 +1,8 @@
 import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 
 import type { LogLine } from "./guardian.js";
-import { OwnedLock } from "./lock.js";
+import { PortLock } from "./lock.js";
 
 // The verdict log: one JSON object per line, only ever appended to. It is the
 // guardian's memory across restarts (which spends it already decided, which
@@ -12,18 +12,17 @@ import { OwnedLock } from "./lock.js";
 const bigints = (_k: string, v: unknown) => (typeof v === "bigint" ? v.toString() : v);
 
 export class VerdictLog {
-  private readonly writer: OwnedLock;
+  private readonly writer: PortLock;
   constructor(readonly path: string) {
-    this.writer = new OwnedLock(`${path}.writer`);
+    this.writer = new PortLock(`verdict log ${resolve(path)}`);
   }
 
   /**
-   * Makes this the log's only writer while this process runs; throws when a
-   * guardian in another running process writes it. Two writers would each
-   * decide the same spends.
+   * Makes this the log's only writer while it is held; throws when another
+   * guardian holds it. Two writers would each decide the same spends.
    */
-  claim(): void {
-    if (!this.writer.tryTake(true)) throw new Error(`${this.path} is being written by another running guardian`);
+  async claim(): Promise<void> {
+    await this.writer.take();
   }
 
   release(): void {

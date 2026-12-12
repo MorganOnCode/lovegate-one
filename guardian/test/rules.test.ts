@@ -96,10 +96,34 @@ describe("the six rules", () => {
     expect(fired(v, { ...after(60_000), signedBy: ["agent", "owner"] }, [])).not.toContain("near-change");
   });
 
+  // Intent: review of the guardian: a vault whose budget is zero must not
+  // stop the guardian, and its share is shown as having no value, not guessed.
+  it("fires on a zero budget without dividing by it", () => {
+    const v = { ...agent3(), terms: { ...agent3().terms, maxSpend: 0n } };
+    const hits = spendRules(v.terms, v.spends, next(v, 3600_000));
+    const burn = hits.find((h) => h.rule === "burn-speed")!;
+    expect(burn.numbers.sharePercent).toBeNull();
+    expect(burn.text).toContain("which allows nothing");
+  });
+
+  // Intent: review of the guardian: with earlier history missing, a payee not
+  // seen may have been paid in the part not read, so it is no first payment.
+  it("new payee: decides no first payment on a history with gaps", () => {
+    const v = agent3();
+    const stranger = fromRecording(recorded()).vaults.find((x) => x.terms.name === "agent-1")!.terms.float;
+    const s = next(v, 3600_000, { recipients: [stranger], payout: 7_500_001n });
+    expect(spendRules(v.terms, v.spends, s, false).map((h) => h.rule)).not.toContain("new-payee");
+    expect(spendRules(v.terms, v.spends, s, true).map((h) => h.rule)).toContain("new-payee");
+  });
+
   it("fleet wave: a second agent flagged within 10 minutes", () => {
     const t = Date.parse("2026-12-12T16:00:00Z");
-    expect(fleetWave([{ vault: "agent-1", time: t }], { vault: "agent-1", time: t + 60_000 })).toBeUndefined();
-    expect(fleetWave([{ vault: "agent-1", time: t }], { vault: "agent-3", time: t + 600_001 })).toBeUndefined();
-    expect(fleetWave([{ vault: "agent-1", time: t }], { vault: "agent-3", time: t + 600_000 })?.numbers.agents).toBe(2);
+    const first = { vault: "agent-1", txHash: "a1", time: t };
+    expect(fleetWave([first], { vault: "agent-1", txHash: "a2", time: t + 60_000 })).toBeUndefined();
+    expect(fleetWave([first], { vault: "agent-3", txHash: "c1", time: t + 600_001 })).toBeUndefined();
+    const wave = fleetWave([first], { vault: "agent-3", txHash: "c1", time: t + 600_000 });
+    expect(wave?.numbers.agents).toBe(2);
+    // Review of the guardian: the wave names the spend that completed it, so the judge's batch can carry it.
+    expect(wave?.txHash).toBe("c1");
   });
 });

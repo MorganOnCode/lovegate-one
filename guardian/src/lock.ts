@@ -1,74 +1,58 @@
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
-import { randomBytes } from "node:crypto";
-import { dirname } from "node:path";
+import { createHash } from "node:crypto";
+import { createConnection, createServer, type Server } from "node:net";
 
-// A lock file that names its owner (process id and a random token). It is
-// taken over only when its owner's process is gone, and released only by its
-// owner, so neither a slow holder nor a successor ever loses it.
+// A lock the operating system holds for its owner: a listening socket on the
+// loopback interface, on a port drawn from the lock's name. Only one process
+// can listen on it, and the kernel frees it the moment that process ends, so
+// a crash never leaves a stale lock and no one can take a live one. A port an
+// unrelated program happens to use is told apart by a greeting, and the lock
+// then refuses rather than guess.
 
-/** True while a process with this id exists on this computer. */
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    // EPERM: it exists under another user.
-    return (e as NodeJS.ErrnoException).code === "EPERM";
-  }
+const greeting = (name: string) => `lg1-guardian-lock ${name}\n`;
+
+/** A port in the dynamic range, the same for the same name on every run. */
+function portFor(name: string): number {
+  return 49_152 + (createHash("sha256").update(name).digest().readUInt32BE(0) % 16_384);
 }
 
-type Owner = { pid: number; token: string };
+export class PortLock {
+  private server?: Server;
+  constructor(readonly name: string) {}
 
-function ownerOf(path: string): Owner | undefined {
-  try {
-    const o = JSON.parse(readFileSync(path, "utf-8")) as Owner;
-    return Number.isInteger(o.pid) && typeof o.token === "string" ? o : undefined;
-  } catch {
-    return undefined;
+  get held(): boolean {
+    return this.server !== undefined;
   }
-}
 
-export class OwnedLock {
-  private readonly token = randomBytes(12).toString("hex");
-  constructor(readonly path: string) {}
-
-  /**
-   * Takes the lock if it is free or its owner's process is gone; true when
-   * this object holds it. `reentrant` lets a holder in the same process (a
-   * restarted guardian in a test or replay) take it over.
-   */
-  tryTake(reentrant = false): boolean {
-    mkdirSync(dirname(this.path), { recursive: true });
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const fd = openSync(this.path, "wx", 0o600);
-        writeSync(fd, JSON.stringify({ pid: process.pid, token: this.token }));
-        closeSync(fd);
-        return true;
-      } catch {
-        const o = ownerOf(this.path);
-        // An unreadable lock may be one being written this instant: not taken.
-        if (!o) return false;
-        if (o.token === this.token) return true;
-        if (alive(o.pid) && !(reentrant && o.pid === process.pid)) return false;
-        // Move the dead owner's lock aside, then remove it only if it is still
-        // the one judged dead; a successor's lock is put back.
-        const aside = `${this.path}.${process.pid}.${this.token}.stale`;
-        try {
-          renameSync(this.path, aside);
-        } catch {
-          continue;
-        }
-        const moved = ownerOf(aside);
-        if (moved && moved.token === o.token) rmSync(aside, { force: true });
-        else if (!existsSync(this.path)) renameSync(aside, this.path);
-        else rmSync(aside, { force: true });
-      }
+  /** Takes the lock; throws, saying who holds it, when it cannot. */
+  async take(): Promise<void> {
+    if (this.server) return;
+    const server = createServer((socket) => socket.end(greeting(this.name)));
+    const port = portFor(this.name);
+    const taken = await new Promise<NodeJS.ErrnoException | undefined>((done) => {
+      server.once("error", (e) => done(e as NodeJS.ErrnoException));
+      server.listen({ port, host: "127.0.0.1", exclusive: true }, () => done(undefined));
+    });
+    if (!taken) {
+      // The lock must not keep a finished guardian running.
+      server.unref();
+      this.server = server;
+      return;
     }
-    return false;
+    if (taken.code !== "EADDRINUSE") throw taken;
+    const answer = await new Promise<string>((done) => {
+      let text = "";
+      const c = createConnection({ port, host: "127.0.0.1" });
+      c.setTimeout(2_000, () => c.destroy());
+      c.on("data", (d) => (text += d));
+      c.on("close", () => done(text));
+      c.on("error", () => done(text));
+    });
+    if (answer === greeting(this.name)) throw new Error(`${this.name} is held by another running guardian`);
+    throw new Error(`the lock port ${port} for ${this.name} is used by another program`);
   }
 
   release(): void {
-    if (ownerOf(this.path)?.token === this.token) rmSync(this.path, { force: true });
+    this.server?.close();
+    this.server = undefined;
   }
 }

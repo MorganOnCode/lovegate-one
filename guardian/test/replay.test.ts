@@ -36,7 +36,10 @@ describe("replaying recorded preprod histories", () => {
     const freezes = verdicts.filter((v) => v.action === "freeze" && v.spends.some((s) => s.txHash.startsWith("drain-")));
     const fired = freezes.flatMap((v) => v.rules);
     expect(fired.filter((h) => h.rule === "burn-speed").map((h) => h.vault)).toEqual(expect.arrayContaining(["agent-1", "agent-3"]));
-    expect(fired.find((h) => h.rule === "fleet-wave")?.numbers.agents).toBe(2);
+    const wave = freezes.find((v) => v.rules.some((h) => h.rule === "fleet-wave"))!;
+    expect(wave.rules.find((h) => h.rule === "fleet-wave")?.numbers.agents).toBe(2);
+    // The wave names the spend that completed it, one of its own verdict's spends.
+    expect(wave.spends.map((s) => s.txHash)).toContain(wave.rules.find((h) => h.rule === "fleet-wave")?.txHash);
     expect(freezes[0].decidedBy).toEqual(["rules"]);
     // agent-3's second 8 ADA spend makes 16 ADA in 6 minutes, over half its
     // 30 ADA hour: it lands 45 s into the drain, read on the next 20 s poll.
@@ -104,6 +107,27 @@ describe("what the log keeps apart and keeps whole", () => {
     expect(joint(g.pass(at(both, t + 20_000)))).toEqual(["agent-3"]);
   });
 
+  // Intent: review of the guardian: a first payment decided while earlier
+  // history had gaps is decided again once the history reads whole.
+  it("freezes on a new payee once a history with gaps reads whole", () => {
+    const r = fromRecording(recorded());
+    const t = lastRecordedSpend() + 60_000;
+    const stranger = r.vaults.find((v) => v.terms.name === "agent-1")!.terms.float;
+    const base = r.vaults.find((v) => v.terms.name === "agent-3")!.spends.at(-1)!;
+    const pay = { ...base, txHash: "to-a-stranger", time: t, recipients: [stranger], signedBy: ["agent" as const], outflow: 8_000_000n, payout: 7_900_000n };
+    const withPay = (complete: boolean): FleetReading => ({
+      at: t + 20_000,
+      vaults: r.vaults.map((v) => (v.terms.name === "agent-3" ? { ...v, complete, gaps: complete ? [] : ["earlier history is missing"], spends: [...v.spends, pay] } : v)),
+    });
+    const g = new Guardian({ log: freshLog(), network: "preprod", fleet: "f", now: () => t + 20_000 });
+    const first = g.pass(withPay(false));
+    expect(first?.rules.map((h) => h.rule)).not.toContain("new-payee");
+    expect(first?.spends.find((s) => s.txHash === "to-a-stranger")?.historyWhole).toBe(false);
+    expect(g.pass({ ...withPay(false), at: t + 40_000 })).toBeUndefined();
+    const whole = g.pass({ ...withPay(true), at: t + 60_000 });
+    expect(whole?.rules.find((h) => h.rule === "new-payee")?.txHash).toBe("to-a-stranger");
+  });
+
   it("judges a spend again once its unread amount can be read, and logs the gap", () => {
     const r = fromRecording(recorded());
     const last = r.vaults.find((v) => v.terms.name === "agent-3")!.spends.at(-1)!;
@@ -114,7 +138,12 @@ describe("what the log keeps apart and keeps whole", () => {
     expect(first?.spends.find((s) => s.txHash === last.txHash)?.amount).toBeNull();
     expect(g.pass({ ...unread, at: r.at + 20_000 })).toBeUndefined();
     const again = g.pass({ ...r, at: r.at + 40_000 });
-    expect(again?.spends.map((s) => [s.txHash, s.amount])).toEqual([[last.txHash, "8000000"]]);
+    // Both of agent-3's fresh spends were decided on a history with gaps, so
+    // both are decided again once it reads whole; the unread amount now reads.
+    expect(again?.spends.map((s) => s.vault)).toEqual(["agent-3", "agent-3"]);
+    expect(again?.spends.find((s) => s.txHash === last.txHash)?.amount).toBe("8000000");
+    expect(again?.spends.every((s) => s.historyWhole)).toBe(true);
+    expect(g.pass({ ...r, at: r.at + 60_000 })).toBeUndefined();
     const coverage = log.read().filter((l) => l.type === "coverage").map((l) => (l.type === "coverage" ? l.incomplete.map((v) => v.vault) : []));
     expect(coverage).toEqual([["agent-2", "agent-3"], ["agent-2"]]);
     g.readFailed("Blockfrost answered 503");

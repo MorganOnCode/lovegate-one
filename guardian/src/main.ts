@@ -10,6 +10,7 @@ import { Guardian, type Judgement, type Verdict } from "./guardian.js";
 import { ClaudeJudge, type Judge } from "./judge.js";
 import { VerdictLog } from "./log.js";
 import { JudgeMeter, meterPath } from "./meter.js";
+import { redact } from "./redact.js";
 import { POLL_MS, replay } from "./replay.js";
 
 // lg1-guardian watch   [--once] [--deployment <file>] [--log <file>]
@@ -30,6 +31,19 @@ const has = (name: string) => rest.includes(`--${name}`);
 function judgeFromEnv(): { judge: Judge; meter: JudgeMeter } | undefined {
   const key = (process.env.ANTHROPIC_API_KEY ?? "").trim();
   return key ? { judge: new ClaudeJudge({ apiKey: key }), meter: new JudgeMeter(meterPath()) } : undefined;
+}
+
+/**
+ * --judge-from as POSIX ms. Given without a time, or with one that is not a
+ * time, it is refused: guessing would send a drill's earlier spends to the
+ * paid judge, or none.
+ */
+function judgeFromArg(): number | undefined {
+  if (!has("judge-from")) return undefined;
+  const text = flag("judge-from");
+  const at = text === undefined || text.startsWith("--") ? NaN : Date.parse(text);
+  if (!Number.isFinite(at)) throw new Error(`--judge-from needs a time such as 2026-12-13T00:00:00Z, not ${text === undefined ? "nothing" : JSON.stringify(text)}`);
+  return at;
 }
 
 function jobsFromEnv(): Record<string, string> {
@@ -69,6 +83,7 @@ async function watch(): Promise<void> {
   const first = loadRecord(file, label);
   const fleet = fleetId(first);
   const log = new VerdictLog(flag("log") ?? resolve(`verdicts/${label}-${fleet}.jsonl`));
+  await log.claim();
   const judge = judgeFromEnv();
   const guardian = new Guardian({ log, network: label, fleet, source: describeConnection(env), judge: judge?.judge, meter: judge?.meter });
   const jobs = jobsFromEnv();
@@ -94,7 +109,7 @@ async function watch(): Promise<void> {
       }
     } catch (e) {
       if (e instanceof Stop) throw e;
-      const message = e instanceof Error ? e.message : String(e);
+      const message = redact(e instanceof Error ? e.message : String(e));
       guardian.readFailed(message);
       console.error(`${new Date().toISOString()}  reading failed: ${message}`);
       if (has("once")) throw e;
@@ -114,8 +129,7 @@ async function main(): Promise<void> {
     if (!file || file.startsWith("--")) throw new Error("usage: lg1-guardian replay <recording.json> [--log <file>]");
     const rec = JSON.parse(readFileSync(file, "utf-8")) as Recording;
     const log = new VerdictLog(flag("log") ?? resolve(`verdicts/replay-${Date.now()}.jsonl`));
-    const from = flag("judge-from");
-    const { verdicts, judgements } = await replay(rec, log, judgeFromEnv(), from === undefined ? undefined : Date.parse(from));
+    const { verdicts, judgements } = await replay(rec, log, judgeFromEnv(), judgeFromArg());
     [...verdicts, ...judgements].sort((a, b) => a.at.localeCompare(b.at)).forEach(print);
     const freezes = [...verdicts, ...judgements].filter((v) => v.action === "freeze").length;
     console.log(`${verdicts.length} verdict(s), ${judgements.length} judgement(s), ${freezes} freeze(s); log ${log.path}`);

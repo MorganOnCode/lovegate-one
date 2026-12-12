@@ -90,7 +90,7 @@ export type AgentStats = {
 
 export type JudgeInput = {
   agents: AgentStats[];
-  rulesFired: { rule: string; agent: string; numbers: Record<string, number> }[];
+  rulesFired: { rule: string; agent: string; numbers: Record<string, number | null> }[];
 };
 
 /** What the model must answer, enforced by the API and checked again here. */
@@ -164,7 +164,7 @@ export function judgeInput(reading: VaultReading[], waiting: Spend[], hits: Rule
         return {
           minutesBeforeReading: round((at - s.time) / 60_000, 1),
           amount: s.outflow === undefined ? null : units(s.outflow),
-          shareOfBudgetPercent: s.outflow === undefined ? null : round((Number(s.outflow) / Number(t.maxSpend)) * 100, 1),
+          shareOfBudgetPercent: s.outflow === undefined || t.maxSpend <= 0n ? null : round((Number(s.outflow) / Number(t.maxSpend)) * 100, 1),
           payee: payee(s),
           signedBy: s.signedBy === "unknown" ? ["unknown"] : [...s.signedBy],
           minutesSincePreviousSpend: prev ? round((s.time - prev.time) / 60_000, 1) : null,

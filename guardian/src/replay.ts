@@ -20,6 +20,15 @@ export async function replay(
   /** Spends before this POSIX ms time go to the rules alone, so a drill's paid calls go to the drill. */
   judgeFrom?: number,
 ): Promise<{ verdicts: Verdict[]; judgements: Judgement[] }> {
+  await log.claim();
+  try {
+    return await run(rec, log, judge, judgeFrom);
+  } finally {
+    log.release();
+  }
+}
+
+async function run(rec: Recording, log: VerdictLog, judge: { judge: Judge; meter: JudgeMeter } | undefined, judgeFrom: number | undefined) {
   const full = fromRecording(rec);
   let clock = 0;
   const guardian = new Guardian({ log, network: rec.network, fleet: `replay:${rec.recordedAt}`, judge: judge?.judge, meter: judge?.meter, judgeFrom, now: () => clock });

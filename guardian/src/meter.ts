@@ -1,79 +1,109 @@
+import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
-import { OwnedLock } from "./lock.js";
-
 // The judge's spending meter: a ledger of every paid call attempt, shared by
 // every guardian process of this computer's account (watch and replay, any
-// fleet, any checkout), kept outside every working copy. An
-// attempt is written before it is sent, at its worst-case cost, on the wall
-// clock, so a crash, a retry or a second process can never spend past the
-// limits the owner chose: $4 and 200 calls per UTC day, 30 seconds apart.
+// fleet, any checkout), kept outside every working copy. An attempt is
+// written before it is sent, at its worst-case cost, on the wall clock.
+//
+// It needs no lock. Appends to one file land whole and in one order, and
+// every process reads that order the same way: walking the ledger from the
+// top, a row is granted only if the limits still allow it after the rows
+// granted before it. A process appends its row, then reads where it landed;
+// two processes racing for the last slot cannot both be granted, and a
+// process that dies holds nothing. Limits: $4 and 200 calls per UTC day,
+// 30 seconds apart.
 
 export const JUDGE_DAILY_USD = 4;
 export const JUDGE_DAILY_CAP = 200;
 export const JUDGE_MIN_GAP_MS = 30_000;
+
 /** The ledger's one place for the account; GUARDIAN_METER moves it. */
 export function meterPath(): string {
   return process.env.GUARDIAN_METER?.trim() || join(homedir(), ".config", "lg1-guardian", "judge-meter.jsonl");
 }
 
-export type Reservation = { ok: true } | { ok: false; note: string };
+export type Refusal = "gap" | "cap" | "budget" | "ledger";
+export type Reservation = { ok: true } | { ok: false; kind: Refusal; note: string };
+
+type Row = { at: number; usd: number; id: string };
+const day = (at: number) => new Date(at).toISOString().slice(0, 10);
+
+/** What the rows granted so far add up to: the last grant, and each UTC day's calls and dollars. */
+class Tally {
+  last?: number;
+  readonly days = new Map<string, { calls: number; usd: number }>();
+  readonly ids = new Set<string>();
+
+  /** What the limits say of a row of `usd` at `at`, after the rows granted so far. */
+  check(at: number, usd: number): Reservation {
+    if (this.last !== undefined && at - this.last < JUDGE_MIN_GAP_MS) return { ok: false, kind: "gap", note: `the judge was asked ${Math.max(0, Math.round((at - this.last) / 1000))} s ago; it waits ${JUDGE_MIN_GAP_MS / 1000} s between calls` };
+    const today = this.days.get(day(at)) ?? { calls: 0, usd: 0 };
+    if (today.calls >= JUDGE_DAILY_CAP) return { ok: false, kind: "cap", note: `the judge's ${JUDGE_DAILY_CAP} calls for today are used up` };
+    if (today.usd + usd > JUDGE_DAILY_USD) return { ok: false, kind: "budget", note: `a call could cost up to $${usd.toFixed(3)}, and $${today.usd.toFixed(2)} of today's $${JUDGE_DAILY_USD} is reserved` };
+    return { ok: true };
+  }
+
+  grant(r: Row): void {
+    const today = this.days.get(day(r.at)) ?? { calls: 0, usd: 0 };
+    this.days.set(day(r.at), { calls: today.calls + 1, usd: today.usd + r.usd });
+    this.last = r.at;
+    this.ids.add(r.id);
+  }
+}
 
 export class JudgeMeter {
   constructor(
     readonly path: string,
     private readonly clock: () => number = Date.now,
+    /** Appends one ledger line; another process's row can land just before it. */
+    private readonly write: (line: string) => void = (line) => {
+      mkdirSync(dirname(path), { recursive: true });
+      appendFileSync(path, line, { flag: "a" });
+    },
   ) {}
 
-  /** Writes one attempt at `usd` if every limit allows it, all under one lock. */
+  /** Reserves one attempt at `usd`; ok only when the ledger's order grants it. */
   reserve(usd: number): Reservation {
-    return this.locked(() => {
-      const now = this.clock();
-      const today = new Date(now).toISOString().slice(0, 10);
-      const rows = this.rows();
-      if (rows === undefined) return { ok: false, note: `the judge meter at ${this.path} has a line it cannot read, so no call is allowed until it is checked` };
-      const last = rows.reduce((m, r) => Math.max(m, r.at), -Infinity);
-      const todays = rows.filter((r) => new Date(r.at).toISOString().slice(0, 10) === today);
-      const spent = todays.reduce((n, r) => n + r.usd, 0);
-      if (now - last < JUDGE_MIN_GAP_MS) return { ok: false, note: `the judge was asked ${Math.round((now - last) / 1000)} s ago; it waits ${JUDGE_MIN_GAP_MS / 1000} s between calls` };
-      if (todays.length >= JUDGE_DAILY_CAP) return { ok: false, note: `the judge's ${JUDGE_DAILY_CAP} calls for today are used up` };
-      if (spent + usd > JUDGE_DAILY_USD) return { ok: false, note: `a call could cost up to $${usd.toFixed(3)}, and $${spent.toFixed(2)} of today's $${JUDGE_DAILY_USD} is reserved` };
-      mkdirSync(dirname(this.path), { recursive: true });
-      appendFileSync(this.path, `${JSON.stringify({ at: now, usd })}\n`, { flag: "a" });
-      return { ok: true };
-    });
+    if (!Number.isFinite(usd) || usd <= 0) throw new Error(`a judge call cannot cost ${usd}`);
+    const at = this.clock();
+    if (!Number.isFinite(at)) throw new Error("the meter's clock gave no time");
+    const before = this.granted();
+    if (!(before instanceof Tally)) return before;
+    // Ask first without writing, so a refused poll leaves no row behind.
+    const ask = before.check(at, usd);
+    if (!ask.ok) return ask;
+    const id = randomBytes(12).toString("hex");
+    this.write(`${JSON.stringify({ at, usd, id })}\n`);
+    const after = this.granted();
+    if (!(after instanceof Tally)) return after;
+    if (after.ids.has(id)) return { ok: true };
+    // Another process's row landed first and took what this one asked for.
+    return after.check(at, usd);
   }
 
-  /** Every reservation, or undefined when any line cannot be read: an unread line may be a spent call. */
-  private rows(): { at: number; usd: number }[] | undefined {
-    if (!existsSync(this.path)) return [];
-    const rows: { at: number; usd: number }[] = [];
-    for (const l of readFileSync(this.path, "utf-8").split("\n")) {
-      if (l === "") continue;
+  /** The rows the ledger's order grants, or a refusal when any line cannot be trusted. */
+  private granted(): Tally | Reservation {
+    const granted = new Tally();
+    if (!existsSync(this.path)) return granted;
+    for (const line of readFileSync(this.path, "utf-8").split("\n")) {
+      if (line === "") continue;
+      let r: Row;
       try {
-        const r = JSON.parse(l) as { at: number; usd: number };
-        if (!Number.isFinite(r.at) || !Number.isFinite(r.usd)) return undefined;
-        rows.push(r);
+        r = JSON.parse(line) as Row;
       } catch {
-        return undefined;
+        return this.damaged();
       }
+      // A row that could lower the day's total or move its clock is not trusted.
+      if (!Number.isFinite(r.at) || r.at <= 0 || !Number.isFinite(r.usd) || r.usd <= 0 || typeof r.id !== "string") return this.damaged();
+      if (granted.check(r.at, r.usd).ok) granted.grant(r);
     }
-    return rows;
+    return granted;
   }
 
-  private locked<T>(fn: () => T): T {
-    const lock = new OwnedLock(`${this.path}.lock`);
-    const deadline = Date.now() + 5_000;
-    while (!lock.tryTake()) {
-      if (Date.now() > deadline) throw new Error(`the judge meter at ${this.path} stayed locked`);
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
-    }
-    try {
-      return fn();
-    } finally {
-      lock.release();
-    }
+  private damaged(): Reservation {
+    return { ok: false, kind: "ledger", note: `the judge meter at ${this.path} has a line it cannot trust, so no call is allowed until it is checked` };
   }
 }

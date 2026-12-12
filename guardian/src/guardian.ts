@@ -1,7 +1,8 @@
 import { JUDGE_FREEZE_RISK, JUDGE_MAX_SPENDS, judgeInput, worstCaseUsd, type Judge } from "./judge.js";
 import type { VerdictLog } from "./log.js";
-import type { JudgeMeter } from "./meter.js";
+import type { JudgeMeter, Refusal } from "./meter.js";
 import { spendKey, type FleetReading, type Spend } from "./model.js";
+import { redact } from "./redact.js";
 import { amount, fleetWave, RULES, spendRules, type Flag, type RuleHit } from "./rules.js";
 
 // One guardian pass takes a fresh reading of every vault, runs the rules on
@@ -28,7 +29,13 @@ export type JudgeRecord =
   | { status: "error"; model: string; error: string }
   | { status: "ok"; model: string; risk: number; reason: string; freeze: boolean };
 
-export type SpendLine = { vault: string; txHash: string; time: string; amount: string | null; unit: string };
+/**
+ * A spend as the log keeps it. `historyWhole` false: the vault's earlier
+ * history had gaps when it was decided, so it is decided again once whole.
+ */
+export type SpendLine = { vault: string; txHash: string; time: string; amount: string | null; unit: string; historyWhole: boolean };
+/** A spend's place in the judge's queue: a judgement settles it only at the same revision. */
+export type QueuedSpend = { vault: string; txHash: string; rev: number };
 
 /** The rules' decision on new spends, written as soon as they are read. */
 export type Verdict = {
@@ -40,8 +47,10 @@ export type Verdict = {
   summary: string;
   spends: SpendLine[];
   rules: RuleHit[];
-  /** "queued" when the spends wait for the judge's line; "off" without a judge. */
+  /** "queued" when spends wait for the judge's line; "off" without a judge; "skipped" when none may go to it. */
   judge: JudgeRecord;
+  /** The spends of this verdict that wait for the judge, at their queue revision. */
+  queued: QueuedSpend[];
   /** Vaults whose history could not be checked as whole, and why. */
   incomplete: { vault: string; gaps: string[] }[];
 };
@@ -53,8 +62,8 @@ export type Judgement = {
   action: "watch" | "freeze";
   decidedBy: "judge"[];
   summary: string;
-  /** Every waiting spend this line settles, by vault and transaction. */
-  spends: { vault: string; txHash: string }[];
+  /** Every waiting spend this line settles, at the queue revision it was sent at. */
+  spends: QueuedSpend[];
   judge: JudgeRecord;
 };
 
@@ -63,7 +72,9 @@ export type StartLine = { type: "start"; at: string; network: string; fleet: str
 export type BaselineLine = { type: "baseline"; at: string; summary: string; spends: SpendLine[] };
 /** A change in how much of the fleet the guardian can see: which vaults it read, which have gaps. */
 export type CoverageLine = { type: "coverage"; at: string; summary: string; read: string[]; incomplete: { vault: string; gaps: string[] }[]; error?: string };
-export type LogLine = Verdict | Judgement | StartLine | BaselineLine | CoverageLine;
+/** The judge meter began refusing calls for a reason other than pacing, or allows them again. */
+export type MeterLine = { type: "meter"; at: string; state: Exclude<Refusal, "gap"> | "ok"; summary: string };
+export type LogLine = Verdict | Judgement | StartLine | BaselineLine | CoverageLine | MeterLine;
 
 export type GuardianOptions = {
   log: VerdictLog;
@@ -84,25 +95,30 @@ export type GuardianOptions = {
 /** A spend waiting for the judge: its place in the queue and the rule hits that came with it. */
 type Waiting = { rev: number; time: number; hits: RuleHit[] };
 
+/** What was missing when a spend was decided: it is decided again when either arrives. */
+type Seen = { amount: boolean; whole: boolean };
+
 export class Guardian {
-  /** Spends judged with a known amount: never judged again. */
+  /** Spends decided with their amount and a whole history: never decided again. */
   private readonly settled = new Set<string>();
-  /** Spends judged while their amount was unreadable: judged again once it is read. */
-  private readonly provisional = new Set<string>();
+  /** Spends decided while their amount or earlier history was missing, and what was known. */
+  private readonly provisional = new Map<string, Seen>();
   /** Spends waiting for the judge, by identity. */
   private readonly waiting = new Map<string, Waiting>();
   private rev = 0;
   private readonly flags: Flag[] = [];
   private coverage = "";
+  /** The meter's last logged state, so a lasting refusal is written once. */
+  private meterState: MeterLine["state"] = "ok";
   private judging = false;
   private readonly now: () => number;
 
   constructor(private readonly opts: GuardianOptions) {
     if (opts.judge && !opts.meter) throw new Error("A judge needs a meter");
     this.now = opts.now ?? Date.now;
-    opts.log.claim();
-    // Lines in the order written: a judgement settles the spends queued
-    // before it, and a spend queued again later (its amount read since) waits again.
+    // The caller claims the log before this (VerdictLog.claim). Lines are
+    // replayed in the order written: a judgement settles only the queue
+    // revision it was sent, so a spend queued again later waits again.
     for (const line of opts.log.read()) {
       if (line.type === "start") {
         if (line.network !== opts.network || line.fleet !== opts.fleet) {
@@ -110,16 +126,21 @@ export class Guardian {
         }
       } else if (line.type === "coverage") {
         this.coverage = coverageKey(line.read ?? [], line.incomplete, line.error);
+      } else if (line.type === "meter") {
+        this.meterState = line.state;
       } else if (line.type === "judgement") {
-        for (const s of line.spends) this.waiting.delete(spendKey(s));
+        for (const s of line.spends) this.settle(spendKey(s), s.rev);
       } else if (line.type === "baseline") {
         for (const s of line.spends) this.settled.add(spendKey(s));
       } else {
-        for (const s of line.spends) {
-          this.markKey(spendKey(s), s.amount !== null);
-          if (line.judge.status === "queued") this.waiting.set(spendKey(s), { rev: ++this.rev, time: Date.parse(s.time), hits: hitsFor(line.rules, s) });
+        for (const s of line.spends) this.mark(spendKey(s), { amount: s.amount !== null, whole: s.historyWhole !== false });
+        const times = new Map(line.spends.map((s) => [spendKey(s), Date.parse(s.time)]));
+        for (const q of line.queued ?? []) {
+          const key = spendKey(q);
+          this.waiting.set(key, { rev: q.rev, time: times.get(key) ?? 0, hits: hitsFor(line.rules, q) });
+          this.rev = Math.max(this.rev, q.rev);
         }
-        for (const h of line.rules) if (h.rule !== RULES.fleetWave) this.flags.push({ vault: h.vault, time: h.time });
+        for (const h of line.rules) if (h.rule !== RULES.fleetWave) this.flags.push({ vault: h.vault, txHash: h.txHash, time: h.time });
       }
     }
   }
@@ -143,7 +164,7 @@ export class Guardian {
 
   /** Records a reading that failed as a whole, once per distinct failure. */
   readFailed(error: string): void {
-    this.noteCoverage([], [], error);
+    this.noteCoverage([], [], redact(error));
   }
 
   /**
@@ -153,6 +174,8 @@ export class Guardian {
    */
   pass(reading: FleetReading): Verdict | undefined {
     const units = new Map(reading.vaults.map((v) => [v.terms.name, v.terms.unit]));
+    const whole = new Map(reading.vaults.map((v) => [v.terms.name, v.complete]));
+    const seen = (s: Spend): Seen => ({ amount: s.outflow !== undefined, whole: whole.get(s.vault) === true });
     const incomplete = reading.vaults.filter((v) => !v.complete).map((v) => ({ vault: v.terms.name, gaps: v.gaps }));
     this.noteCoverage(reading.vaults.filter((v) => !v.error).map((v) => v.terms.name), incomplete);
     const unseen = reading.vaults
@@ -160,8 +183,11 @@ export class Guardian {
         v.spends.filter((s) => {
           const key = spendKey(s);
           if (this.settled.has(key)) return false;
-          // Judged before with an unread amount: again only once it is read.
-          return !this.provisional.has(key) || s.outflow !== undefined;
+          // Decided before with something missing: again only once it arrives.
+          const before = this.provisional.get(key);
+          if (!before) return true;
+          const now = seen(s);
+          return (now.amount && !before.amount) || (now.whole && !before.whole);
         }),
       )
       .sort((a, b) => a.time - b.time || a.vault.localeCompare(b.vault));
@@ -171,7 +197,7 @@ export class Guardian {
         type: "baseline",
         at: this.iso(),
         summary: `Took ${old.length} spend${old.length === 1 ? "" : "s"} older than ${HISTORY_MS / 60_000} minutes as history, not judged.`,
-        spends: old.map((s) => spendLine(s, units)),
+        spends: old.map((s) => spendLine(s, units, whole)),
       });
       // History is settled whatever could be read of it: a days-old spend never freezes the fleet.
       for (const s of old) this.settled.add(spendKey(s));
@@ -184,29 +210,36 @@ export class Guardian {
       const v = reading.vaults.find((x) => x.terms.name === s.vault)!;
       // The vault's spends before this one, in the chain order the reader gave.
       const prior = v.spends.slice(0, v.spends.indexOf(s));
-      const mine = spendRules(v.terms, prior, s);
+      const mine = spendRules(v.terms, prior, s, v.complete);
       hits.push(...mine);
       if (mine.length > 0) {
-        const flag = { vault: s.vault, time: s.time };
+        const flag = { vault: s.vault, txHash: s.txHash, time: s.time };
         const wave = fleetWave(this.flags, flag);
         if (wave && !hits.some((h) => h.rule === RULES.fleetWave)) hits.push(wave);
         this.flags.push(flag);
       }
     }
+    const eligible = this.opts.judge ? fresh.filter((s) => s.time >= (this.opts.judgeFrom ?? -Infinity)) : [];
+    const queued = eligible.map((s) => ({ vault: s.vault, txHash: s.txHash, rev: ++this.rev }));
     const verdict: Verdict = {
       type: "verdict",
       at: this.iso(),
       action: hits.length > 0 ? "freeze" : "watch",
       decidedBy: hits.length > 0 ? ["rules"] : [],
       summary: summary(fresh, hits, units),
-      spends: fresh.map((s) => spendLine(s, units)),
+      spends: fresh.map((s) => spendLine(s, units, whole)),
       rules: hits,
-      judge: this.opts.judge ? { status: "queued" } : { status: "off" },
+      judge: !this.opts.judge
+        ? { status: "off" }
+        : queued.length > 0
+          ? { status: "queued" }
+          : { status: "skipped", note: "these spends are before the judge's start time; the rules alone decide them" },
+      queued,
       incomplete,
     };
     this.opts.log.append(verdict);
-    for (const s of fresh) this.markKey(spendKey(s), s.outflow !== undefined);
-    if (this.opts.judge) this.queue(fresh.filter((s) => s.time >= (this.opts.judgeFrom ?? -Infinity)), hits);
+    for (const s of fresh) this.mark(spendKey(s), seen(s));
+    if (queued.length > 0) this.queue(queued, eligible, hits);
     return verdict;
   }
 
@@ -229,14 +262,16 @@ export class Guardian {
     const spends = batch.map(([k]) => byKey.get(k)!);
     const hits = [...new Map(batch.flatMap(([, w]) => w.hits).map((h) => [`${h.rule}:${h.vault}:${h.txHash ?? h.time}`, h])).values()];
     const input = judgeInput(reading.vaults, spends, hits, reading.at);
-    if (!this.opts.meter!.reserve(worstCaseUsd(input)).ok) return undefined;
+    const reservation = this.opts.meter!.reserve(worstCaseUsd(input));
+    this.noteMeter(reservation.ok ? "ok" : reservation.kind, reservation.ok ? "" : reservation.note);
+    if (!reservation.ok) return undefined;
     this.judging = true;
     let record: JudgeRecord;
     try {
       const a = await judge.judge(input);
       record = { status: "ok", model: judge.model, risk: a.risk, reason: a.reason, freeze: a.freeze };
     } catch (e) {
-      record = { status: "error", model: judge.model, error: (e instanceof Error ? e.message : String(e)).slice(0, 300) };
+      record = { status: "error", model: judge.model, error: redact(e instanceof Error ? e.message : String(e)) };
     } finally {
       this.judging = false;
     }
@@ -250,39 +285,56 @@ export class Guardian {
         record.status === "ok"
           ? `${freeze ? "Freeze: the" : "The"} judge rated the risk ${record.risk} of 100: ${record.reason}`
           : `The judge gave no answer, so the rules decided these spends: ${record.status === "error" ? record.error : ""}`,
-      spends: spends.map((s) => ({ vault: s.vault, txHash: s.txHash })),
+      spends: batch.map(([k, w]) => ({ ...identity(k), rev: w.rev })),
       judge: record,
     };
     this.opts.log.append(line);
     // A spend queued again while the call ran (its amount read since) keeps waiting.
-    for (const [k, w] of batch) if (this.waiting.get(k)?.rev === w.rev) this.waiting.delete(k);
+    for (const [k, w] of batch) this.settle(k, w.rev);
     return line;
   }
 
-  private queue(spends: Spend[], hits: RuleHit[]): void {
-    for (const s of spends) this.waiting.set(spendKey(s), { rev: ++this.rev, time: s.time, hits: hitsFor(hits, s) });
+  private queue(queued: QueuedSpend[], spends: Spend[], hits: RuleHit[]): void {
+    for (const [i, s] of spends.entries()) this.waiting.set(spendKey(s), { rev: queued[i].rev, time: s.time, hits: hitsFor(hits, s) });
     const over = this.waiting.size - JUDGE_QUEUE_MAX;
     if (over <= 0) return;
-    const dropped = [...this.waiting.entries()].sort((a, b) => a[1].time - b[1].time).slice(0, over).map(([k]) => k);
-    for (const k of dropped) this.waiting.delete(k);
+    const dropped = [...this.waiting.entries()].sort((a, b) => a[1].time - b[1].time).slice(0, over);
+    for (const [k] of dropped) this.waiting.delete(k);
     this.opts.log.append({
       type: "judgement",
       at: this.iso(),
       action: "watch",
       decidedBy: [],
       summary: `${dropped.length} spends waited too long for the judge and were left to the rules.`,
-      spends: dropped.map((k) => ({ vault: k.slice(0, k.lastIndexOf(":")), txHash: k.slice(k.lastIndexOf(":") + 1) })),
+      spends: dropped.map(([k, w]) => ({ ...identity(k), rev: w.rev })),
       judge: { status: "skipped", note: `more than ${JUDGE_QUEUE_MAX} spends were waiting` },
     });
   }
 
-  private markKey(key: string, amountKnown: boolean): void {
-    if (amountKnown) {
+  private mark(key: string, seen: Seen): void {
+    if (seen.amount && seen.whole) {
       this.settled.add(key);
       this.provisional.delete(key);
     } else {
-      this.provisional.add(key);
+      this.provisional.set(key, seen);
     }
+  }
+
+  /** A judgement settles a waiting spend only at the revision it was sent; older logs carry none. */
+  private settle(key: string, rev: number | undefined): void {
+    if (rev === undefined || this.waiting.get(key)?.rev === rev) this.waiting.delete(key);
+  }
+
+  /** Logs the meter's refusals other than pacing, once each time the reason changes. */
+  private noteMeter(state: Refusal | "ok", note: string): void {
+    if (state === "gap" || state === this.meterState) return;
+    this.meterState = state;
+    this.opts.log.append({
+      type: "meter",
+      at: this.iso(),
+      state,
+      summary: state === "ok" ? "The judge meter allows calls again." : `The judge is paused and the rules alone decide: ${note}`,
+    });
   }
 
   private noteCoverage(read: string[], incomplete: { vault: string; gaps: string[] }[], error?: string): void {
@@ -312,18 +364,25 @@ function coverageKey(read: string[], incomplete: { vault: string; gaps: string[]
   return JSON.stringify({ read, incomplete, error: error ?? null });
 }
 
-/** The hits about this spend: its own, and the fleet wave its vault completed. */
+/** The hits about this spend: its own, and the fleet wave it completed. */
 function hitsFor(hits: RuleHit[], s: { vault: string; txHash: string }): RuleHit[] {
-  return hits.filter((h) => h.vault === s.vault && (h.txHash === s.txHash || h.txHash === undefined));
+  return hits.filter((h) => h.vault === s.vault && h.txHash === s.txHash);
 }
 
-function spendLine(s: Spend, units: Map<string, string>): SpendLine {
+/** A spend key back to its vault and transaction; a vault name may itself hold ":". */
+function identity(key: string): { vault: string; txHash: string } {
+  const at = key.lastIndexOf(":");
+  return { vault: key.slice(0, at), txHash: key.slice(at + 1) };
+}
+
+function spendLine(s: Spend, units: Map<string, string>, whole: Map<string, boolean>): SpendLine {
   return {
     vault: s.vault,
     txHash: s.txHash,
     time: new Date(s.time).toISOString(),
     amount: s.outflow === undefined ? null : s.outflow.toString(),
     unit: units.get(s.vault) ?? "lovelace",
+    historyWhole: whole.get(s.vault) === true,
   };
 }
 

@@ -40,12 +40,12 @@ export type RuleHit = {
   rule: RuleName;
   /** The vault the rule fired on; for fleet-wave, the vault that completed the wave. */
   vault: string;
-  /** The spend it fired on; absent for fleet-wave. */
-  txHash?: string;
+  /** The spend it fired on; for fleet-wave, the spend that completed the wave. */
+  txHash: string;
   /** Chain time of the spend, POSIX ms. */
   time: number;
-  /** The figures the rule compared, for people and for the judge. */
-  numbers: Record<string, number>;
+  /** The figures the rule compared, for people and for the judge; null where a figure has no value, such as a share of a zero budget. */
+  numbers: Record<string, number | null>;
   /** One plain sentence naming those figures. */
   text: string;
 };
@@ -59,8 +59,11 @@ export function amount(units: bigint | number, unit: string): string {
 }
 
 const minutes = (ms: number) => Math.round(ms / 60_000);
-/** A whole percentage of `part` in `whole`, for display only. */
-const percent = (part: bigint, whole: bigint) => Number((part * 100n) / whole);
+/** A whole percentage of `part` in `whole`, for display only; null for a zero or negative whole, which has no share. */
+const percent = (part: bigint, whole: bigint): number | null => (whole > 0n ? Number((part * 100n) / whole) : null);
+/** "40% of its 10 ADA budget", or what a zero budget means. */
+const shareText = (share: number | null, budget: bigint, unit: string) =>
+  share === null ? `against a budget of ${amount(budget, unit)}, which allows nothing` : `${share}% of its ${amount(budget, unit)} budget`;
 
 /** Twice the median, so an even count's median stays a whole number of units. */
 function doubledMedian(values: bigint[]): bigint {
@@ -99,7 +102,7 @@ function burnSpeed(t: VaultTerms, prior: Spend[], s: Spend): RuleHit | undefined
     txHash: s.txHash,
     time: s.time,
     numbers: { spent: Number(spent), budget: Number(t.maxSpend), sharePercent: share, windowMinutes: minutes(window), spends: recent.length },
-    text: `${t.name} spent ${amount(spent, t.unit)} in ${minutes(window)} minutes, ${share}% of its ${amount(t.maxSpend, t.unit)} budget per ${minutes(t.interval)} minutes (limit ${percent(BURN_SHARE.num, BURN_SHARE.den)}% in ${BURN_WINDOW * 100}% of a period).`,
+    text: `${t.name} spent ${amount(spent, t.unit)} in ${minutes(window)} minutes, ${shareText(share, t.maxSpend, t.unit)} per ${minutes(t.interval)} minutes (limit ${percent(BURN_SHARE.num, BURN_SHARE.den)}% in ${BURN_WINDOW * 100}% of a period).`,
   };
 }
 
@@ -120,8 +123,10 @@ function sizeJump(t: VaultTerms, prior: Spend[], s: Spend): RuleHit | undefined 
   };
 }
 
-function newPayee(t: VaultTerms, prior: Spend[], s: Spend): RuleHit | undefined {
-  if (s.payout === undefined || s.recipients.length === 0 || ownerCosigned(s)) return undefined;
+function newPayee(t: VaultTerms, prior: Spend[], s: Spend, historyWhole: boolean): RuleHit | undefined {
+  // With earlier history missing, a payee not seen may have been paid in the
+  // part not read: a first payment is only decided on a whole history.
+  if (!historyWhole || s.payout === undefined || s.recipients.length === 0 || ownerCosigned(s)) return undefined;
   // Only the float counts as paid before its first payment: an allow-listed
   // seller's first payment is still a first payment.
   const known = new Set([t.float, ...prior.flatMap((x) => x.recipients)]);
@@ -137,7 +142,7 @@ function newPayee(t: VaultTerms, prior: Spend[], s: Spend): RuleHit | undefined 
     txHash: s.txHash,
     time: s.time,
     numbers: { payout: Number(s.payout), budget: Number(t.maxSpend), sharePercent: share, newPayees: fresh.length },
-    text: `${t.name} paid ${amount(s.payout, t.unit)}, ${share}% of its budget, to a payee it never paid before (limit ${percent(NEW_PAYEE_SHARE.num, NEW_PAYEE_SHARE.den)}%).`,
+    text: `${t.name} paid ${amount(s.payout, t.unit)}, ${shareText(share, t.maxSpend, t.unit)}, to a payee it never paid before (limit ${percent(NEW_PAYEE_SHARE.num, NEW_PAYEE_SHARE.den)}%).`,
   };
 }
 
@@ -187,16 +192,17 @@ function nearChange(t: VaultTerms, s: Spend): RuleHit | undefined {
 
 /**
  * The per-spend rules for one new spend. `prior` is the vault's spends before
- * it, in chain order.
+ * it, in chain order; `historyWhole` says the reader verified that history
+ * has no gaps, which new-payee needs.
  */
-export function spendRules(t: VaultTerms, prior: Spend[], s: Spend): RuleHit[] {
-  return [burnSpeed(t, prior, s), sizeJump(t, prior, s), newPayee(t, prior, s), cadence(t, prior, s), nearChange(t, s)].filter(
+export function spendRules(t: VaultTerms, prior: Spend[], s: Spend, historyWhole = true): RuleHit[] {
+  return [burnSpeed(t, prior, s), sizeJump(t, prior, s), newPayee(t, prior, s, historyWhole), cadence(t, prior, s), nearChange(t, s)].filter(
     (h): h is RuleHit => h !== undefined,
   );
 }
 
-/** A vault one of the per-spend rules flagged, at the flagged spend's time. */
-export type Flag = { vault: string; time: number };
+/** A spend one of the per-spend rules flagged. */
+export type Flag = { vault: string; txHash: string; time: number };
 
 /**
  * The fleet wave: `flag` and the flags before it name FLEET_WAVE_AGENTS or
@@ -210,6 +216,7 @@ export function fleetWave(earlier: Flag[], flag: Flag): RuleHit | undefined {
   return {
     rule: RULES.fleetWave,
     vault: flag.vault,
+    txHash: flag.txHash,
     time: flag.time,
     numbers: { agents: vaults.length, windowMinutes: minutes(FLEET_WAVE_MS) },
     text: `${vaults.length} agents were flagged within ${minutes(FLEET_WAVE_MS)} minutes: ${vaults.join(", ")} (limit ${FLEET_WAVE_AGENTS - 1}).`,
