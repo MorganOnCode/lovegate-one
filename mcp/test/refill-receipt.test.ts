@@ -20,12 +20,12 @@ describe("vault_refill when the refill is not seen in time", () => {
       vault: { deployment: { name: "agent-1", cosignAbove: 10_000_000n } },
       requestRefill: async (amount: bigint) => ({ status: "submitted", txHash: REFILL, amount, fee: 1_137_840n, networkFee: 735_513n }),
     } as unknown as AgentClient;
-    const waited: unknown[] = [];
+    const waited: { hash: string; vault: unknown }[] = [];
     const server = vaultServer(
       "agent-1",
       async () => client,
       async (hash, vault) => {
-        waited.push(vault);
+        waited.push({ hash, vault });
         throw new Error(`tx ${hash} was not confirmed in time`);
       },
       async () => [],
@@ -38,10 +38,12 @@ describe("vault_refill when the refill is not seen in time", () => {
     const r = (await mcp.callTool({ name: "vault_refill", arguments: { amount: "2000000" } })) as { content: { text: string }[]; isError?: boolean };
     expect(r.isError).not.toBe(true);
     expect(JSON.parse(r.content[0]!.text)).toMatchObject({ status: "submitted", txHash: REFILL, amount: "2000000", ready: "unknown" });
-    // The wait watches the addresses of the vault that sent the refill: the
-    // one the call's client was built from, which a limit change can replace.
+    // The wait watches for the refill just sent, at the addresses of the vault
+    // that sent it: the one the call's client was built from, which a limit
+    // change can replace.
     expect(waited).toHaveLength(1);
-    expect(waited[0]).toBe(client.vault);
+    expect(waited[0]!.hash).toBe(REFILL);
+    expect(waited[0]!.vault).toBe(client.vault);
     await mcp.close();
   });
 });

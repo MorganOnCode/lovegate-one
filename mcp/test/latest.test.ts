@@ -8,12 +8,14 @@ import { latestVault } from "../src/latest.js";
 
 // Intent (follow-up from a devnet run): a running MCP server keeps refilling
 // after the owner changes the vault's limits, without a restart. The owner's
-// change makes the app store a new vault record; the server's next tool call
-// must use it, and only for the vault the server started with.
+// change makes the app store a new vault record; the server's next budget,
+// refill or pay call must use it, and only for the vault the server started
+// with.
 //
 // The record is this test's own copy of a preprod deployment record (fee and
-// fleet Settings, one ADA vault); `limited` is the same vault with the two
-// fields the app's Change limits form sets.
+// fleet Settings, one ADA vault); `limited` is the same vault with a new
+// budget and co-sign amount, two of the three fields the app's Change limits
+// form sets (the third is the key expiry).
 
 const vault: VaultDeployment = {
   name: "agent-1",

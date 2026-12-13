@@ -109,7 +109,8 @@ describe.runIf(indexerUrl !== "" && hasBundledBlueprint())("agent vault MCP serv
     const refs = await vault.publishReferenceScripts(owner.wallet);
     await send(refs.built);
 
-    // The record the server reads on each call, as the app or the CLI stores it.
+    // The record the server reads on each budget, refill and pay call, as the
+    // app or the CLI stores it.
     let record: DeploymentRecord = {
       network: "devnet",
       protocol: { ...feeLaunch.deployment, treasury: treasury.address },

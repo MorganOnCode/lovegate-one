@@ -56,9 +56,10 @@ function payView(r: PayResult) {
 }
 
 /**
- * An MCP server over vault `name`. `client` gives the agent client each tool
- * call uses, built from the vault's newest record (see latestVault), so a
- * limit change by the owner reaches a running server. `wait` resolves once a
+ * An MCP server over vault `name`. `client` gives the agent client each
+ * vault_budget, vault_refill and vault_pay call uses, built from the vault's
+ * newest record (see latestVault), so a limit change by the owner reaches a
+ * running server. `wait` resolves once a
  * refill can be read at that vault's float and vault addresses; vault_refill
  * and vault_pay wait for a refill before answering or paying from the float.
  * `pending` reads the owner's co-sign queue, the one `onCosign` writes to,
