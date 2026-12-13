@@ -94,11 +94,8 @@ owner actions. The hosted live demo runs a different page from the same
 owner key (see "Private hosted demo mode" in the [README](../README.md)).
 It needs no wallet, and anyone who can open it acts as the owner, so it is
 served on a private network only. Its front page is the landing page, a
-replay of recorded runs that signs nothing, which links to this live page
-at `/live`. The live page is a one-page homepage: the idea,
-a live money-flow figure with the live agent's maximum loss, the problem it
-answers, then the live console, which tells the demo in three numbered
-steps:
+replay of recorded runs that signs nothing, which links to this live
+console at `/live`. It tells the demo in three numbered steps:
 
 | Step | What to point at |
 |------|------------------|
@@ -106,17 +103,12 @@ steps:
 | 2. The agent spends inside its limits | What the agent is doing now, each payment's Built, Signed, Sent and On chain stages, and coins moving from vault to wallet to seller as each refill and payment lands |
 | 3. You approve anything bigger | A refill that takes more than the approval limit from the vault, fee included, with Approve and sign or Decline |
 
-Under the steps: the money's path from owner to seller and treasury, the
-budget used this period, and the latest payment's stages with its explorer
-link. "Jump to" lights the state the agent is in now (paying, waiting for
-approval, limit held), and "Freeze All Agents" is a freeze control with a
-confirmation. "More owner tools" folds the fees, the limits, the raw agent
-log, the spending trail, the vesting drips and a check of whether a browser
-wallet would connect. Further down: a status card for every agent with its
-last action, loss limit and vault balance; how the keys, tools and on-chain
-scripts fit; what it does and does not do, with the devnet attack tests; the
-latest transactions, each linked to the explorer; and the fee rule and MCP
-tools.
+Beside the steps: the budget left this period, with one bar segment per
+spend from the vault; one block per confirmed paid call; "Your agents",
+with each agent's status, what it is doing and its last action; and
+Emergency stop, a small freeze control with a confirmation. "More" folds
+the fees, the limits, the raw agent log, the spending trail, the vesting
+drips and a check of whether a browser wallet would connect.
 
 ## 2. Follow the story on chain (no keys)
 
