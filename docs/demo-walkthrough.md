@@ -219,11 +219,15 @@ CARDANO_INIT_REQUIRE_DEVNET=1 just test  # Aiken unit and property tests, client
 suites when Yaci DevKit is missing, so a passing run includes them. The
 devnet suites (`off-chain/test/vault.integration.test.ts`,
 `off-chain/test/drip.integration.test.ts`, `mcp/test/mcp.integration.test.ts`)
-start a local Yaci DevKit chain and send every attack in the specification to
-the node: over budget, backdated period, expired key, wrong agent key, frozen
-fleet, missing co-sign, fee underpaid, fee to the wrong address, one fee
-output for two vaults, fee values above the ceiling, and drip claims that
-divert part of the release or leave the vault out. Each must be refused; an
+start a local Yaci DevKit chain and send 18 of the attacks in the
+specification's attack catalogue to the node: over budget (also after a limits
+change), a validity range crossing a period boundary, expired key, wrong agent
+key, a payee off the allow-list, frozen fleet, missing co-sign, taking a
+non-budget asset, fee underpaid, fee to the wrong address, one fee output for
+two vaults, a fee change applied before its delay, fee values above the
+ceiling, and four drip claims that divert or keep back the release or leave
+the vault out. The other attacks have Aiken unit tests or are listed in the
+catalogue as not tested yet. Each must be refused; an
 honest partial drip claim, like step 17, is accepted. The README lists the
 measured costs: about 0.6 ADA network fee per refill with reference scripts, a
 1.14 ADA fee output on a small refill, and 75.48 ADA locked per vault, of

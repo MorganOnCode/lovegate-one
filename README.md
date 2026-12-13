@@ -19,7 +19,8 @@
   (<a href="https://preprod.cardanoscan.io/address/addr_test1wr4pwc9qesdek4nqk5d7tyntwqsy6w5f4kvc5hw5xcl2kjg304uph">Cardanoscan</a>) ·
   <a href="docs/demo-walkthrough.md">Demo walkthrough</a> ·
   <a href="pitch/one-pager.pdf">One-pager</a> ·
-  <a href="spec/agent-vault.md">Spec and threat model</a>
+  <a href="spec/agent-vault.md">Spec and threat model</a> ·
+  <a href="spec/agent-vault.md#attack-catalogue">Attack catalogue</a>
 </p>
 
 </div>
@@ -84,9 +85,9 @@ Pictured: the live vault agent-1 in the treasury console, read from preprod.
 | First commit from `cardano-init` | The first commit is the untouched output of cardano-init 0.6.1 (`--contracts-library --devnet yaci`); see [Pre-existing and open-source components](#pre-existing-and-open-source-components) |
 | Uses ContractsLibrary | The smart wallet, Settings, recipient allow-list, fee cap and linear vesting scripts of v0.2.0, unmodified; this project adds the `agent_rule` and `drip_forwarder` scripts |
 | `just build`, `just test`, `just frontend` | All three run from the repository root; see [Run it](#run-it) |
-| Tests | 56 Aiken unit and property tests, off-chain unit tests, and a devnet suite that sends every attack in the spec to a node; see [Tests](#tests) |
+| Tests | 56 Aiken unit and property tests, off-chain unit tests, and a devnet suite that sends attacks to a node; the [attack catalogue](spec/agent-vault.md#attack-catalogue) names the test that sends each attack and lists those no test sends yet; see [Tests](#tests) |
 | Deployed on a testnet | Two vaults, the fee and fleet Settings and a drip on preprod, with every transaction linked in [Deployed on preprod](#deployed-on-preprod); `just verify-deployment` checks the record against the blueprint offline |
-| Specification and security | [`spec/agent-vault.md`](spec/agent-vault.md): actors, transactions, invariants and threat model |
+| Specification and security | [`spec/agent-vault.md`](spec/agent-vault.md): actors, transactions, invariants, threat model and a numbered [attack catalogue](spec/agent-vault.md#attack-catalogue) (A1 to A48), each attack tied to the script that refuses it and, where one exists, the test that sends it |
 | Business pitch with profitability | [`pitch/pitch.pdf`](pitch/pitch.pdf), [`pitch/one-pager.pdf`](pitch/one-pager.pdf) and the [talk track](pitch/talk-track.md) |
 | Team | Morgan ([@MorganOnCode](https://github.com/MorganOnCode)) |
 
@@ -196,7 +197,9 @@ sequenceDiagram
   is claimed and never on a vault spend.
 
 The full specification, invariants and threat model are in
-[`spec/agent-vault.md`](spec/agent-vault.md).
+[`spec/agent-vault.md`](spec/agent-vault.md), and its
+[attack catalogue](spec/agent-vault.md#attack-catalogue) numbers every attack
+the scripts refuse, with the test that sends it or a note that none does yet.
 
 ## Deployed on preprod
 
@@ -614,6 +617,10 @@ protocol's.
 
 ## Tests
 
+The [attack catalogue](spec/agent-vault.md#attack-catalogue) in the spec
+numbers every attack (A1 to A48), names the script that refuses it and the
+unit or devnet test that sends it, and lists the attacks no test sends yet.
+
 - `on-chain/validators/agent_rule.test.ak`: unit tests for each check of the
   rule and property tests over fee amounts and period totals.
 - `off-chain/src/vault.test.ts`: the client against the blueprint, fee and
@@ -624,16 +631,17 @@ protocol's.
   altered drip registration, a removed vault, a missing pin and a changed
   `agent_rule`.
 - `off-chain/test/vault.integration.test.ts`: the devnet suite. It creates
-  vaults, refills, pays sellers, co-signs, freezes and closes, and sends each
-  attack in the spec to the node: over budget, backdated period, expired key,
-  wrong agent key, frozen fleet, missing co-sign, fee underpaid, fee to the
-  wrong address, one fee output for two vaults, fee values above the ceiling.
-  It also closes a vault while the fee config is broken.
+  vaults, refills, pays sellers, co-signs, freezes and closes, and sends 14
+  attacks to the node, from over budget to fee values above the ceiling (see
+  the catalogue for each). It also closes a vault while the fee config is
+  broken.
 - `on-chain/validators/drip_forwarder.test.ak` and
   `off-chain/test/drip.integration.test.ts`: the drip forwarder approves a full
   release into the vault and refuses a diverted release, a claim without the
-  vault, an output without the vault's NFT, a token release and unregistering;
-  on the devnet a third party cranks, and the node refuses the diversions.
+  vault, an output without the vault's NFT, a token release, a relock under
+  the cranker's terms, a release kept back by another lock, and unregistering;
+  on the devnet a third party cranks, and the node refuses four of these
+  attacks.
 - `mcp/test/mcp.integration.test.ts`: an MCP client calls the four tools
   against a vault on the devnet: budget, a refill, a payment, a refill that
   waits for the co-sign and shows in the pending list, and a payment and a

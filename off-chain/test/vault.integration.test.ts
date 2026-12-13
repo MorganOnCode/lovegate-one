@@ -2,11 +2,9 @@
 // covering spec/agent-vault.md: the happy path (create, refill with the
 // protocol fee, pay a seller from the float, pay a seller from the vault, a
 // co-signed large payment, an owner deposit that pays no fee, a token-budget
-// refill), every attack the spec names (over budget, backdated period, expired
-// key, wrong agent key, frozen fleet, missing co-sign, taking a non-budget
-// asset) and every fee attack (underpaid, wrong address, one fee output for two
-// vaults, fee values above the ceiling, applying a fee change before its
-// delay), and the owner closing a vault while the fee config is broken.
+// refill), the devnet attacks of the spec's attack catalogue (the label each
+// passes to `refused` is the name the catalogue gives it), and the owner
+// closing a vault while the fee config is broken.
 //
 // Attacks are built with LetThroughEvaluator, so each one is signed and sent
 // to the node. An attack passes only when the local evaluation failed a
@@ -209,7 +207,8 @@ function lovelaceAt(utxos: { output: { amount: { unit: string; quantity: string 
       const b: { vault: Vault; deployment: VaultDeployment } = await createVault(vaultParams(agentB, "agent-b", now + 7 * DAY), lovelace(300n * ADA));
       // A vault whose key expires two minutes from now, for the expiry attack.
       const e = await createVault(vaultParams(agentE, "agent-e", now + 120_000), lovelace(50n * ADA));
-      // A vault with one-minute periods, for the backdating attack.
+      // A vault with one-minute periods, for the attack labelled "backdated
+      // period" (a range crossing a period boundary) and the budget reset.
       const f = await createVault({ ...vaultParams(agentA, "agent-f", now + 7 * DAY), interval: 60_000 }, lovelace(50n * ADA));
       const vaultA = a.vault;
       const vaultB = b.vault;
@@ -517,7 +516,10 @@ function lovelaceAt(utxos: { output: { amount: { unit: string; quantity: string 
       await refused("over budget", [attackA], attackSpend(attackA, agentA.wallet, 150n * ADA), [agentA.wallet, owner.wallet]);
 
       // Backdated: vault F has one-minute periods; a spend whose validity
-      // starts in the previous period is refused.
+      // starts in the previous period is refused. Vault F has not spent yet,
+      // so its stored period is 0 and the backdating check cannot fire: what
+      // refuses this range is that it crosses a period boundary (catalogue A8;
+      // the backdating check itself, A7, has only a unit test).
       const tb = await chainTime(provider);
       const attackF = new Vault(attackInput, f.deployment, ctx);
       await refused(

@@ -80,7 +80,7 @@ Shot list:
 | **Platform** | Long form on a video site; the vertical cut on a short-video feed |
 | **Hook** | "Ten attacks, one chain. Guess which get through." Then: "I wrote down my guesses first." |
 | **What Morgan shows** | Predicting, then running, the devnet suite on a local Yaci DevKit devnet, and reading aloud ten selected attack cases from it. The suite and spec hold more than these ten (for example early fee changes and diverted drip claims); say "ten of them" on camera |
-| **Real feature or task** | `CARDANO_INIT_REQUIRE_DEVNET=1 just test`, which runs the Aiken tests, the client tests and the devnet end-to-end suite and fails rather than skips the devnet. It sends the spec's attacks to a node. The ten selected here are: over budget, backdated period, expired key, wrong agent key, frozen fleet, missing co-sign, underpaid fee, fee to the wrong address, one fee output for two vaults, and fee values above the ceiling |
+| **Real feature or task** | `CARDANO_INIT_REQUIRE_DEVNET=1 just test`, which runs the Aiken tests, the client tests and the devnet end-to-end suite and fails rather than skips the devnet. It sends 18 of the spec's numbered attacks to a node. The ten selected here are: over budget, a validity range crossing a period boundary (the suite labels it "backdated period"), expired key, wrong agent key, frozen fleet, missing co-sign, underpaid fee, fee to the wrong address, one fee output for two vaults, and fee values above the ceiling |
 | **Learning beat** | The difference between a unit test and a node refusing a transaction: the suite checks that the node itself says no |
 
 Shot list:
