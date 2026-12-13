@@ -24,4 +24,4 @@ serve: _offchain _install
     npx vite
 
 clean:
-    @rm -rf node_modules dist
+    @rm -rf node_modules dist dist-pages

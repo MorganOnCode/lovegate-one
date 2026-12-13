@@ -16,12 +16,7 @@ let html: string;
 
 beforeAll(async () => {
   out = mkdtempSync(join(tmpdir(), "pages-build-"));
-  process.env.PAGES_OUT_DIR = out;
-  try {
-    await build({ configFile: resolve(__dirname, "..", "vite.pages.config.ts"), logLevel: "silent" });
-  } finally {
-    delete process.env.PAGES_OUT_DIR;
-  }
+  await build({ configFile: resolve(__dirname, "..", "vite.pages.config.ts"), build: { outDir: out }, logLevel: "silent" });
   html = readFileSync(join(out, "index.html"), "utf-8");
 }, 120_000);
 

@@ -313,7 +313,8 @@ can be hosted anywhere. Its figures, hashes and log rows live in
 `frontend/src/landing/data.ts`. Every push to main publishes it on GitHub Pages
 at <https://morganoncode.github.io/lovegate-one/> (`.github/workflows/pages.yml`);
 `npm run build:pages` in `frontend/` builds the same files into
-`frontend/dist-pages/`, with no environment or provider key read.
+`frontend/dist-pages/`; it reads no `.env` or provider key file and passes no
+environment variable to the page.
 
 `just frontend` reads `CARDANO_NETWORK` from `.env` (preprod) and a provider
 key from `.env.local`: copy [`.env.example`](.env.example) and set
