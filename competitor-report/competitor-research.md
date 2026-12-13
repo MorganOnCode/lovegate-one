@@ -6,6 +6,8 @@ date: "12 December 2026, 15:30 UTC (22:30 Bangkok)"
 
 # Latest takeaway (13 Dec 2026)
 
+**13 Dec 09:00 reading** (details in `snapshots/2026-12-13-0900Z.md`): 214 of 277 queried builder-watch repositories pushed in the last 48 h and 174 in the last 24 h. Among the agent-spending entries, Yada, AgentVault and MANDATE pushed again since 07:05. The six core rivals' README test figures are unchanged; MANDATE added a link to a hosted live console on Vercel, a demo addition and not a test jump. No new serious rival; no material change to the ranking. The 07:05 reading follows.
+
 **13 Dec 07:05 reading** (details in `snapshots/2026-12-13-0705Z.md`): 215 of 277 queried builder-watch repositories pushed in the last 48 h and 174 in the last 24 h; only AgentVault pushed again among the agent-spending entries since 04:38. The six core rivals' README test and demo figures match this report, and no material change is established. ZyeL13/sentinel-wallet is new and unrated. The 04:38 reading follows.
 
 **04:38 reading:**
@@ -58,14 +60,14 @@ This section adds the builder-watch sweep to the 12 Dec report below. Every figu
 
 "Regular" means a push on 11 Dec and another after 12 Dec 04:38 UTC. Of 196 repositories pushed on 11 Dec in the snapshot, 25 of the 165 pushed in the last 24 h had no 11 Dec push, which leaves 140.
 
-| Measure | Count of 279 (read 04:38) | Cut-off (UTC) | Count (read 07:05 to 07:16) | Cut-off (UTC), anchored at 07:05 |
-|---|---|---|---|---|
-| Pushed in the last 48 h | 211 | since 11 Dec 04:38 | 215 | since 11 Dec 07:05 |
-| Pushed in the last 24 h | 165 | since 12 Dec 04:38 | 174 | since 12 Dec 07:05 |
-| Regular (11 Dec and last 24 h) | 140 | both | Unknown | no 11 Dec push evidence kept |
-| No push in 48 h | 68 | before 11 Dec 04:38 | 62 | before 11 Dec 07:05 |
+| Measure | Count of 279 (read 04:38) | Cut-off (UTC) | Count (read 07:05 to 07:16) | Cut-off (UTC), anchored at 07:05 | Count (read 09:01 to 09:10) | Cut-off (UTC), anchored at 09:00 |
+|---|---|---|---|---|---|---|
+| Pushed in the last 48 h | 211 | since 11 Dec 04:38 | 215 | since 11 Dec 07:05 | 214 | since 11 Dec 09:00 |
+| Pushed in the last 24 h | 165 | since 12 Dec 04:38 | 174 | since 12 Dec 07:05 | 174 | since 12 Dec 09:00 |
+| Regular (11 Dec and last 24 h) | 140 | both | Unknown | no 11 Dec push evidence kept | Unknown | no 11 Dec push evidence kept |
+| No push in 48 h | 68 | before 11 Dec 04:38 | 62 | before 11 Dec 07:05 | 63 | before 11 Dec 09:00 |
 
-The 07:05 column counts 277 of the 279 listed repositories; two returned no search result. Per-repository push times are in `snapshots/pushed-2026-12-13-0705Z.json`, and the reading is described in `snapshots/2026-12-13-0705Z.md`. Collection ran 07:05 to 07:16, so seven pushes after the anchor are counted. The windows move with the read time, so the columns are not like-for-like growth.
+The 09:00 column also counts 277 of 279 (eight pushes after the anchor are counted); per-repository times are in `snapshots/pushed-2026-12-13-0900Z.json`, described in `snapshots/2026-12-13-0900Z.md`. The 07:05 column counts 277 of the 279 listed repositories; two returned no search result. Per-repository push times are in `snapshots/pushed-2026-12-13-0705Z.json`, and the reading is described in `snapshots/2026-12-13-0705Z.md`. Collection ran 07:05 to 07:16, so seven pushes after the anchor are counted. The windows move with the read time, so the columns are not like-for-like growth.
 
 Kickoff was 10 Dec 12:00 UTC.
 
