@@ -142,6 +142,67 @@ describe("checkPayment", () => {
   });
 });
 
+// Bounded check of the approved plan's rule, every combination in the grid
+// below: a payment is served only when its memo names an open, unexpired,
+// unused invoice for the same tool and normalised request, in a valid
+// transaction sending at least the invoice's price to the gateway. Each
+// request carries a hand-typed key for its normal form, so the expected
+// verdict never comes from requestDigest.
+describe("checkPayment over every combination of the binding grid", () => {
+  const TX = "84a400d9010281825820a7d8613dba06d33c99302fe0cf8fb5947d790d7ad9bd5ab4594993e35eee5e18010182";
+  const requests: { key: string; tool: ToolName; input: ToolInput }[] = [
+    { key: "trail A 20", tool: "trail", input: { address: ADDRESS, limit: 20 } },
+    { key: "trail A 20", tool: "trail", input: { address: ` ${ADDRESS} ` } },
+    { key: "trail A 5", tool: "trail", input: { address: ADDRESS, limit: 5 } },
+    { key: "trail F 20", tool: "trail", input: { address: FLOAT, limit: 20 } },
+    { key: "read A", tool: "read", input: { address: ADDRESS } },
+    { key: "tx-check T", tool: "tx-check", input: { tx: TX } },
+    { key: "tx-check T", tool: "tx-check", input: { tx: ` ${TX.toUpperCase()} ` } },
+  ];
+  const amounts = [999_999n, 1_000_000n, 1_000_001n];
+
+  it("serves exactly the combinations the rule allows", async () => {
+    let cases = 0;
+    let served = 0;
+    for (const [p, paidFor] of requests.entries()) {
+      const inv = invoiceFor(paidFor.tool, paidFor.input, `${String(p).padStart(2, "0")}${INVOICE_ID.slice(2)}`);
+      for (const amount of amounts) {
+        for (const withMemo of [true, false]) {
+          const built = await payment(amount.toString(), withMemo ? inv.memo : undefined);
+          for (const valid of [true, false]) {
+            const txCbor = valid ? built.txCbor : core.Transaction.fromCore({ ...core.deserializeTx(built.txCbor).toCore(), isValid: false }).toCbor();
+            for (const claim of requests) {
+              for (const open of [true, false]) {
+                for (const used of [true, false]) {
+                  for (const expired of [true, false]) {
+                    const verdict = checkPayment({
+                      txHash: built.txHash,
+                      txCbor,
+                      tool: claim.tool,
+                      input: claim.input,
+                      invoices: new Map(open ? [[inv.id, inv]] : []),
+                      used: new Set(used ? [built.txHash] : []),
+                      now: expired ? CREATED + 24 * 60 * 60 * 1000 + 1 : NOW,
+                    });
+                    const allowed = withMemo && open && !used && !expired && valid && claim.key === paidFor.key && amount >= 1_000_000n;
+                    expect(verdict.ok, `${paidFor.key} claimed as ${claim.key}, ${amount}, memo ${withMemo}, valid ${valid}, open ${open}, used ${used}, expired ${expired}`).toBe(allowed);
+                    cases++;
+                    if (allowed) served++;
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    // 7 paid-for requests x 3 amounts x memo x valid x 7 claims x open x used x expired.
+    expect(cases).toBe(7 * 3 * 2 * 2 * 7 * 2 * 2 * 2);
+    // Served: each paid-for request's claims with the same key (2 or 1 of them) x the two amounts at or above the price.
+    expect(served).toBe((2 * 2 + 1 + 1 + 1 + 2 * 2) * 2);
+  });
+});
+
 // The approved shelf is public preprod only: a chain is preprod when its
 // genesis has preprod's magic and start time (1 and 1654041600), in the forms
 // the APIs document: Blockfrost numbers; Koios a one-row list, magic a string
