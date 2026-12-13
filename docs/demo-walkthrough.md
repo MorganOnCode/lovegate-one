@@ -142,6 +142,22 @@ script against the chain and never submits it, and the rule's failure means
 there is nothing valid to submit. The devnet suite (part 4) also sends each
 attack to a node and sees the node refuse it.
 
+### Renting tools from the tool gateway (13 December 2026)
+
+LG1's tool gateway sells three tools for one preprod payment per call. Agent-3
+paid each from its float, 1 ADA to the protocol treasury with a memo naming
+the invoice and the request, and one call went through the MCP server as an
+AI agent's tool. The README's "Rent tools from the tool gateway" section says
+how to run the gateway and rent a tool.
+
+| Rental | Payment | What came back |
+|--------|---------|----------------|
+| Spending trail of agent-3's float, from the terminal | [4b3543e2…](https://preprod.cardanoscan.io/transaction/4b3543e2e254133cd64647dfafe298cb750439d2437cc819b5d45045abf92e9d) | Served CSV and JSON rows. Before this claim, the same payment was refused for the read tool and for another trail limit; after it, a replay was refused |
+| Chain read of the treasury address, from the terminal | [bbf3c697…](https://preprod.cardanoscan.io/transaction/bbf3c697823e7e8ceab071d22087d00d3991ff732366edcea21c645b2be54bfc) | Served its UTxOs and ADA with no API key of the agent's own |
+| Trail invoice priced 1.5 ADA, paid 1 ADA with its correct memo | [4167da94…](https://preprod.cardanoscan.io/transaction/4167da94b852d5af5d754cd4ccf0f3f6b24acdfd5dd177ebbc1ca9b71c2776c6) | Refused: "the payment sends 1000000 lovelace to the gateway; the invoice asks 1500000" |
+| Transaction check of an unsigned agent-3 refill, from the terminal | [278b77b0…](https://preprod.cardanoscan.io/transaction/278b77b041b76c9b8f51b5bf931ef8f1cdd8426cfa59f737f90f1511d8d41902) | Accepted, with the vault spend and three withdraw-zero scripts and each one's budget |
+| Transaction check through the MCP server's `tool_rent`, on the same kind of refill with its fee halved and its payout sent off the allow-list | [89f80729…](https://preprod.cardanoscan.io/transaction/89f80729014ec61e934bfbbf35ec92bcb4bbd4aae830486af46733d9dd3b4329) | Refused, naming both failing scripts: the allow-list and the agent rule, with the node's diagnosis |
+
 ## 3. Act on the live vault
 
 Run these from `off-chain/`. Before anything else, run `just status` and check
