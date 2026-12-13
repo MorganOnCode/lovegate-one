@@ -43,7 +43,7 @@ export class ClientRefusal extends Error {
  * when they do not show which check it passed.
  */
 export type Refusal = {
-  rule: ClientRefusalRule | "fleet-freeze" | "key-expiry" | "on-chain";
+  rule: ClientRefusalRule | "key-expiry" | "on-chain";
   by: "client" | "chain";
   why: string;
 };
