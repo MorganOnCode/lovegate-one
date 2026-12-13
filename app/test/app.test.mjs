@@ -336,6 +336,21 @@ describe("homepage", () => {
     assert.ok(text.includes("addr_test1qqds7nlrq0x2yturce4073dm8s77xzde9zgsezxw2wyudu9d0g5yyqtlwkuh3ml86287jxk9e97r0yjhk2vyahk5yc8qtgqjpn"));
     assert.ok(text.includes("https://docs.cardano.org/cardano-testnets/tools/faucet"));
   });
+
+  it("serves the animated dashboard at /dashboard/animated, with or without a trailing slash", async () => {
+    // Intent: the captain asked for an animated copy of the dashboard, served at lovegate.one/dashboard/animated, to record for X.
+    for (const path of ["/dashboard/animated", "/dashboard/animated/"]) {
+      const page = await fetch(`${home}${path}`);
+      assert.equal(page.status, 200, path);
+      assert.equal(page.headers.get("content-type"), "text/html; charset=utf-8");
+      assert.match(await page.text(), /<title>Dashboard \(animated\) · LG1 by Lovegate<\/title>/);
+    }
+    // The page's relative mascot link resolves to the homepage's copy from either address.
+    const mascot = await fetch(new URL("../../assets/characters/hero.png", `${home}/dashboard/animated/`));
+    assert.equal(mascot.headers.get("content-type"), "image/png");
+    const other = await fetch(`${home}/dashboard/animated/more`);
+    assert.equal(other.status, 404);
+  });
 });
 
 describe("hosted origin", () => {

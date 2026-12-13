@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dashboard (animated) · LG1 by Lovegate</title>
+<meta name="description" content="An animated walk-through of the LG1 dashboard with staged demo numbers.">
+<meta name="robots" content="noindex">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231f62d9'/%3E%3Cpath d='M8 25V14a8 8 0 0 1 16 0v11M8 25h16' fill='none' stroke='%23fff' stroke-width='2.4' stroke-linecap='round'/%3E%3Cpath d='M16 21.2c-2.9-2-4.4-3.6-4.4-5.3 0-1.3 1-2.3 2.2-2.3.9 0 1.7.5 2.2 1.3.5-.8 1.3-1.3 2.2-1.3 1.2 0 2.2 1 2.2 2.3 0 1.7-1.5 3.3-4.4 5.3z' fill='%23d93a68'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Space+Grotesk:wght@500;600;700&amp;display=swap">
+<!-- A recording surface for a short video: a copy of the LG1 dashboard drawn on a
+     fixed 1600x900 stage that scales to the window, so a 1280x720 or 1920x1080
+     capture frames the same picture. Every number is staged in the script below;
+     the page calls no API, wallet or chain. Links are relative so the GitHub Pages
+     copy, served under a sub-path, finds the mascot too. -->
+<style>
+:root {
+  --bg: #120F26; --side: #0E0B20; --surface: #1C1838; --surface-2: #272248; --hero: #0B0918;
+  --fg: #F3F1FF; --muted: #BDB8DE; --faint: #A39DCB; --line: #3A3466;
+  --accent: #2447F9; --nav: #8FA8FF; --ink: #151226;
+  --gold: #FFE9B8; --blue: #DCE6FF; --pink: #FFDDE6; --peach: #FFE0CC;
+  --mint: #5FD6BD; --amber: #FFC86B;
+  --display: "Space Grotesk", Inter, system-ui, sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; }
+body {
+  background:
+    radial-gradient(1.5px 1.5px at 40px 60px, #FFFFFF 50%, transparent 51%) 0 0 / 600px 460px,
+    radial-gradient(1px 1px at 220px 180px, #C9D8FF 50%, transparent 51%) 0 0 / 600px 460px,
+    radial-gradient(2px 2px at 380px 90px, #FFC9D6 50%, transparent 51%) 0 0 / 600px 460px,
+    radial-gradient(1px 1px at 520px 300px, #FFFFFF 50%, transparent 51%) 0 0 / 600px 460px,
+    radial-gradient(1200px 700px at 60% 0, rgba(72, 56, 160, .55), transparent 70%) no-repeat,
+    var(--bg);
+  color: var(--fg); font: 400 17px/1.45 Inter, system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+#stage {
+  position: absolute; left: 50%; top: 50%; width: 1600px; height: 900px;
+  transform-origin: 0 0; display: flex;
+}
+.num { font-family: var(--display); font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
+
+/* Sidebar */
+aside { width: 264px; flex: none; padding: 28px 20px; background: rgba(14, 11, 32, .72); border-right: 1px solid #2A2550; display: flex; flex-direction: column; gap: 36px; }
+.brand { display: flex; align-items: center; gap: 12px; padding: 0 8px; }
+.brand-mark { width: 44px; height: 44px; border-radius: 13px; background: var(--accent); display: grid; place-items: center; }
+.brand b { font-family: var(--display); font-size: 27px; font-weight: 700; line-height: 1; display: block; }
+.brand small { font-size: 14px; font-weight: 600; color: var(--muted); }
+nav { display: flex; flex-direction: column; gap: 6px; }
+nav span { display: flex; align-items: center; gap: 10px; height: 50px; padding: 0 18px; border-radius: 999px; font-weight: 600; font-size: 17px; color: var(--fg); }
+nav span.on { background: var(--nav); color: var(--ink); }
+.badge { min-width: 26px; height: 26px; padding: 0 8px; border-radius: 999px; background: var(--amber); color: var(--ink); font-size: 14px; font-weight: 700; font-style: normal; display: inline-grid; place-items: center; transition: transform .2s; }
+.badge[hidden] { display: none; }
+
+/* Main column */
+main { flex: 1; padding: 30px 44px 32px; display: flex; flex-direction: column; min-width: 0; }
+.top { display: flex; align-items: center; gap: 12px; height: 52px; }
+.crumbs { display: flex; align-items: center; gap: 10px; padding: 5px 5px 5px 18px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 16px; }
+.crumbs b { background: var(--fg); color: var(--ink); padding: 8px 16px; border-radius: 999px; font-weight: 600; }
+.sp { flex: 1; }
+.pill { display: inline-flex; align-items: center; gap: 9px; height: 44px; padding: 0 20px; border-radius: 999px; font-weight: 600; font-size: 16px; }
+.pill.net { border: 1px solid var(--line); color: var(--fg); }
+.pill.owner { background: var(--fg); color: var(--ink); }
+.dot { width: 10px; height: 10px; border-radius: 50%; background: var(--mint); flex: none; }
+.dot.live { animation: pulse 1.6s ease-in-out infinite; }
+@keyframes pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(95, 214, 189, .55); } 50% { box-shadow: 0 0 0 7px rgba(95, 214, 189, 0); } }
+h1 { margin: 18px 0; font-family: var(--display); font-size: 42px; line-height: 44px; font-weight: 700; letter-spacing: -.02em; }
+
+.row { display: flex; gap: 20px; }
+.card { border-radius: 30px; position: relative; overflow: hidden; }
+.label { font-size: 14px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+
+.hero { flex: 1.8; height: 276px; padding: 34px 34px 30px; background: var(--hero); border: 1px solid var(--line); box-shadow: 0 0 90px rgba(124, 147, 255, .2); display: flex; flex-direction: column; }
+.hero .label { color: var(--muted); }
+.balance { margin: 10px 0 14px; display: flex; align-items: baseline; gap: 16px; position: relative; z-index: 1; }
+.balance .num { font-size: 86px; line-height: 92px; font-weight: 700; }
+.balance .unit { font-family: var(--display); font-size: 42px; font-weight: 700; }
+.chip { align-self: flex-start; display: inline-flex; align-items: center; gap: 10px; padding: 9px 16px; border-radius: 999px; background: #211C40; font-size: 16px; position: relative; z-index: 1; }
+.chip .num { font-family: Inter, system-ui, sans-serif; letter-spacing: 0; font-weight: 600; }
+.btns { margin-top: auto; display: flex; gap: 12px; position: relative; z-index: 1; }
+.btn { height: 48px; padding: 0 22px; border-radius: 999px; display: inline-flex; align-items: center; font-weight: 700; font-size: 16px; }
+.btn.w { background: var(--fg); color: var(--ink); }
+.btn.b { background: var(--accent); color: #FFFFFF; }
+.mascot { position: absolute; right: -26px; bottom: -36px; width: 256px; animation: bob 4s ease-in-out infinite; pointer-events: none; }
+@keyframes bob { 0%, 100% { transform: translateY(0) rotate(-2deg); } 50% { transform: translateY(-10px) rotate(2deg); } }
+
+.session { flex: 1; height: 276px; padding: 32px 32px 28px; background: var(--gold); color: var(--ink); display: flex; flex-direction: column; }
+.session .state { display: flex; align-items: center; gap: 14px; margin: 12px 0 10px; font-family: var(--display); font-size: 58px; line-height: 60px; font-weight: 700; }
+.session .state .dot { width: 14px; height: 14px; background: #1F9E7E; }
+.session p { margin: 0; font-size: 17px; color: #3B3552; }
+.session p .num { font-family: Inter, system-ui, sans-serif; letter-spacing: 0; font-weight: 700; color: var(--ink); }
+.session .fee { margin-top: auto; padding-top: 12px; font-weight: 700; color: var(--ink); }
+
+.tiles { margin-top: 20px; }
+.tile { flex: 1; height: 170px; padding: 22px 26px; color: var(--ink); display: flex; flex-direction: column; }
+.tile.approvals { background: var(--blue); }
+.tile.streams { background: var(--pink); }
+.tile.fees { background: var(--peach); }
+.tile .head { display: flex; align-items: center; justify-content: space-between; font-weight: 700; font-size: 18px; }
+.tile .open { height: 38px; padding: 0 18px; border: 1.5px solid var(--ink); border-radius: 999px; display: inline-flex; align-items: center; font-weight: 700; font-size: 15px; }
+.tile .num { font-size: 60px; line-height: 64px; font-weight: 700; margin: 4px 0 2px; display: inline-block; transform-origin: left center; }
+.tile p { margin: 0; font-size: 16px; color: #3B3552; }
+.bump { animation: bump .45s ease-out; }
+@keyframes bump { 0% { transform: scale(1); } 35% { transform: scale(1.12); } 100% { transform: scale(1); } }
+
+.activity { margin-top: 20px; flex: 1; padding: 20px 26px; background: var(--surface); border: 1px solid var(--line); display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+.activity .head { display: flex; align-items: center; gap: 12px; height: 36px; }
+.activity h2 { margin: 0; font-family: var(--display); font-size: 24px; font-weight: 600; }
+.see { height: 36px; padding: 0 16px; border: 1px solid var(--line); border-radius: 999px; display: inline-flex; align-items: center; font-weight: 600; font-size: 15px; }
+#rows { flex: 1; overflow: hidden; display: flex; flex-direction: column; }
+.r { flex: none; height: 60px; margin-bottom: 10px; padding: 0 18px; border-radius: 16px; background: var(--surface-2); display: flex; align-items: center; gap: 14px; transition: height .5s cubic-bezier(.2, .8, .2, 1), margin .5s cubic-bezier(.2, .8, .2, 1), opacity .5s, transform .5s cubic-bezier(.2, .8, .2, 1); }
+.r.enter { height: 0; margin-bottom: 0; opacity: 0; transform: translateY(-14px); }
+.av { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; color: var(--ink); flex: none; }
+.r .what { display: flex; flex-direction: column; line-height: 1.25; min-width: 0; }
+.r .what b { font-size: 16px; }
+.r .what span { font-size: 14px; color: var(--muted); }
+.r .amt { margin-left: auto; display: flex; align-items: center; gap: 12px; font-family: var(--display); font-size: 21px; font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.wait { font-family: Inter, system-ui, sans-serif; font-size: 13px; font-weight: 700; padding: 4px 10px; border-radius: 999px; background: #4A3608; color: var(--amber); }
+.in { color: var(--mint); }
+</style>
+</head>
+<body>
+<div id="stage" aria-label="LG1 dashboard, animated with staged demo numbers">
+  <aside>
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"><svg width="26" height="26" viewBox="0 0 32 32"><path d="M8 25V14a8 8 0 0 1 16 0v11M8 25h16" fill="none" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round"/><path d="M16 21.2c-2.9-2-4.4-3.6-4.4-5.3 0-1.3 1-2.3 2.2-2.3.9 0 1.7.5 2.2 1.3.5-.8 1.3-1.3 2.2-1.3 1.2 0 2.2 1 2.2 2.3 0 1.7-1.5 3.3-4.4 5.3z" fill="#FF9DB5"/></svg></span>
+      <span><b>LG1</b><small>by Lovegate</small></span>
+    </div>
+    <nav>
+      <span class="on">Dashboard</span>
+      <span>Sessions</span>
+      <span>Approvals <i class="badge" id="badge" hidden>0</i></span>
+      <span>Activity trail</span>
+      <span>Agents</span>
+      <span>Plan and billing</span>
+      <span>Settings</span>
+    </nav>
+  </aside>
+  <main>
+    <div class="top">
+      <div class="crumbs">Home <span aria-hidden="true">›</span> <b>Dashboard</b></div>
+      <span class="sp"></span>
+      <span class="pill net"><span class="dot"></span>Preprod</span>
+      <span class="pill owner">Owner · addr_test1…k9m2</span>
+    </div>
+    <h1>Dashboard</h1>
+    <div class="row">
+      <section class="card hero">
+        <div class="label">Account balance · Preprod</div>
+        <div class="balance"><span class="num" id="balance">100,000.0</span><span class="unit">tADA</span></div>
+        <div class="chip"><span class="dot"></span><span><span class="num" id="spent">0</span> of 40,000 tADA spent by the agent this week</span></div>
+        <div class="btns"><span class="btn w">Deposit 500 tADA</span><span class="btn b">Manage session</span></div>
+        <img class="mascot" src="../../assets/characters/hero.png" alt="">
+      </section>
+      <section class="card session">
+        <div class="label">Agent session</div>
+        <div class="state"><span class="dot live"></span>Live</div>
+        <p><span class="num" id="left">40,000</span> tADA left this week, for four listed payees. Asks you first above 5,000 tADA.</p>
+        <p class="fee">Fee: 50 bps on agent payments,<br>minimum 1 tADA</p>
+      </section>
+    </div>
+    <div class="row tiles">
+      <section class="card tile approvals">
+        <div class="head">Pending approvals <span class="open">Open</span></div>
+        <div><span class="num" id="approvals">0</span></div>
+        <p>requests waiting for your signature</p>
+      </section>
+      <section class="card tile streams">
+        <div class="head">Pay streams <span class="open">Open</span></div>
+        <div><span class="num">2</span></div>
+        <p>opened by the agent for listed payees</p>
+      </section>
+      <section class="card tile fees">
+        <div class="head">Fees paid <span class="open">Open</span></div>
+        <div><span class="num" id="fees">0.0</span></div>
+        <p>tADA of protocol fee, on agent spends only</p>
+      </section>
+    </div>
+    <section class="card activity">
+      <div class="head"><span class="dot live"></span><h2>Recent activity</h2><span class="sp"></span><span class="see">See all</span></div>
+      <div id="rows">
+        <div class="r"><span class="av" style="background:#FFC9D6">V</span><span class="what"><b>Pay stream opened</b><span>Agent · Vendor B · yesterday</span></span><span class="amt">250 tADA / day</span></div>
+        <div class="r"><span class="av" style="background:#B7F0E3">O</span><span class="what"><b>Deposit</b><span>Owner · 2 days ago</span></span><span class="amt in">+100,000 tADA</span></div>
+      </div>
+    </section>
+  </main>
+</div>
+<script>
+"use strict";
+// Staged story, all demo figures. Payments stay under the 5,000 tADA ask-first
+// amount and are paid at once; requests above it wait for the owner's co-sign.
+// Amounts are multiples of 20, so each 50 bps fee is a whole tenth of a tADA.
+const START_BALANCE = 100000;
+const BUDGET = 40000;
+const FEE_BPS = 50;
+const FEE_FLOOR = 1;
+const COLORS = { "Vendor A": "#FFE9B8", "Vendor B": "#FFC9D6", "Compute Co": "#C9D8FF", "Data feed": "#B7F0E3" };
+const STORY = [
+  ["pay", "Vendor A", 1860], ["pay", "Compute Co", 2400], ["ask", "Compute Co", 6500],
+  ["pay", "Vendor B", 960], ["pay", "Data feed", 3200], ["ask", "Vendor A", 7250],
+  ["pay", "Vendor A", 1280], ["pay", "Compute Co", 2760], ["ask", "Data feed", 5800],
+  ["pay", "Vendor B", 4100], ["ask", "Compute Co", 9000], ["pay", "Vendor A", 1640],
+  ["pay", "Data feed", 2980], ["ask", "Vendor B", 6100], ["pay", "Compute Co", 3560],
+  ["ask", "Vendor A", 8400], ["pay", "Vendor B", 2140],
+];
+const LEAD_MS = 1200;   // still frame before the first event, so a capture opens on the start figures
+const STEP_MS = 760;    // between events
+const TWEEN_MS = 650;   // each count's run to its new figure
+const HOLD_MS = 4000;   // final figures held before ?loop replays
+
+const params = new URLSearchParams(location.search);
+const stage = document.getElementById("stage");
+const $ = (id) => document.getElementById(id);
+const fmt = (digits) => new Intl.NumberFormat("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+const one = fmt(1), whole = fmt(0);
+
+function fit() {
+  const s = Math.min(innerWidth / 1600, innerHeight / 900);
+  stage.style.transform = `scale(${s}) translate(-50%, -50%)`;
+}
+addEventListener("resize", fit);
+fit();
+
+// A counter eases from the figure on screen to its latest target, so a new
+// target arriving mid-run carries on from where the count is, never jumps back.
+function counter(el, format, onStep) {
+  let from = 0, to = 0, value = 0, t0 = 0, shown = "";
+  const draw = () => { const s = format(value); if (s !== shown) { el.textContent = s; shown = s; if (onStep) onStep(value); } };
+  return {
+    set(v) { from = to = value = v; t0 = 0; draw(); },
+    go(v, now) { from = value; to = v; t0 = now; },
+    tick(now) {
+      if (!t0) return;
+      const k = Math.min(1, (now - t0) / TWEEN_MS);
+      value = from + (to - from) * (1 - Math.pow(1 - k, 3));
+      if (k === 1) { value = to; t0 = 0; }
+      draw();
+    },
+  };
+}
+const badge = $("badge");
+const counters = {
+  balance: counter($("balance"), (v) => one.format(Math.round(v * 10) / 10)),
+  spent: counter($("spent"), (v) => whole.format(Math.round(v))),
+  left: counter($("left"), (v) => whole.format(Math.round(v))),
+  fees: counter($("fees"), (v) => one.format(Math.round(v * 10) / 10)),
+  approvals: counter($("approvals"), (v) => whole.format(Math.round(v)), (v) => {
+    const n = Math.round(v);
+    badge.textContent = n; badge.hidden = n === 0;
+  }),
+};
+
+function bump(el) { el.classList.remove("bump"); void el.offsetWidth; el.classList.add("bump"); }
+
+function addRow(kind, payee, amount) {
+  const rows = $("rows");
+  const r = document.createElement("div");
+  r.className = "r enter";
+  const ask = kind === "ask";
+  r.innerHTML = `<span class="av"></span><span class="what"><b></b><span></span></span><span class="amt"></span>`;
+  r.querySelector(".av").style.background = COLORS[payee];
+  r.querySelector(".av").textContent = payee[0];
+  r.querySelector("b").textContent = ask ? "Co-sign request" : "Payment";
+  r.querySelector(".what span").textContent = `Agent · ${payee} · just now`;
+  r.querySelector(".amt").textContent = `${whole.format(amount)} tADA`;
+  if (ask) { const w = document.createElement("span"); w.className = "wait"; w.textContent = "Waiting for you"; r.querySelector(".amt").prepend(w); }
+  rows.prepend(r);
+  requestAnimationFrame(() => requestAnimationFrame(() => r.classList.remove("enter")));
+  while (rows.children.length > 4) rows.lastElementChild.remove();
+}
+
+const firstRows = $("rows").innerHTML;
+let timers = [];
+function play() {
+  timers.forEach(clearTimeout); timers = [];
+  $("rows").innerHTML = firstRows;
+  let balance = START_BALANCE, spent = 0, fees = 0, approvals = 0;
+  counters.balance.set(balance); counters.spent.set(0); counters.left.set(BUDGET);
+  counters.fees.set(0); counters.approvals.set(0);
+  STORY.forEach(([kind, payee, amount], i) => {
+    timers.push(setTimeout(() => {
+      const now = performance.now();
+      if (kind === "pay") {
+        const fee = Math.max(FEE_FLOOR, amount * FEE_BPS / 10000);
+        spent += amount; fees = Math.round((fees + fee) * 10) / 10;
+        balance = Math.round((balance - amount - fee) * 10) / 10;
+        counters.balance.go(balance, now); counters.spent.go(spent, now);
+        counters.left.go(BUDGET - spent, now); counters.fees.go(fees, now);
+      } else {
+        approvals += 1;
+        counters.approvals.go(approvals, now);
+        bump($("approvals")); bump(badge);
+      }
+      addRow(kind, payee, amount);
+    }, LEAD_MS + i * STEP_MS));
+  });
+  if (params.has("loop")) timers.push(setTimeout(play, LEAD_MS + STORY.length * STEP_MS + HOLD_MS));
+}
+(function frame(now) { Object.values(counters).forEach((c) => c.tick(now)); requestAnimationFrame(frame); })(performance.now());
+// R or Space replays from the start figures, for another take without a reload.
+addEventListener("keydown", (e) => { if (e.key === "r" || e.key === "R" || e.key === " ") { e.preventDefault(); play(); } });
+// Wait for the fonts, so the first frame a capture sees is already in Space Grotesk.
+(document.fonts ? document.fonts.ready : Promise.resolve()).then(play);
+</script>
+</body>
+</html>

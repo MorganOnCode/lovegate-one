@@ -109,6 +109,8 @@ async function handle(ctx: Ctx, req: IncomingMessage, res: ServerResponse, serve
     send(res, 404, { error: "Not found" });
     return;
   }
+  // A recording copy of the dashboard with staged numbers, a plain page in home/; checked first so no client route claims it.
+  if (/^\/dashboard\/animated\/?$/.test(path) && serveFile(res, homeDir, "dashboard/animated/index.html")) return;
   // The client's routes lived at the root before the homepage took it; old bookmarks still land in the app.
   // React Router matched them ignoring case and a trailing slash, so the redirect does too.
   const legacy = path.toLowerCase().replace(/\/+$/, "");

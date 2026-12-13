@@ -57,7 +57,7 @@ just -f <dir>/Justfile --list     # see a component's targets
 just -f <dir>/Justfile dev        # run its dev/watch/devnet mode (only where it exists)
 ```
 
-`just -f devnet/Justfile dev` starts a persistent local devnet and writes its connection details into `.env`; off-chain/consumer components then pick it up automatically. `just test-integration` spins the devnet up, runs a smoke test, and tears it down. `just app` serves the LG1 homepage at `/` and the user app at `/app/`, on port 4174. It reads `.env` and the provider file (a preprod Blockfrost URL and key, kept on the server) and does not write `deployments/`.
+`just -f devnet/Justfile dev` starts a persistent local devnet and writes its connection details into `.env`; off-chain/consumer components then pick it up automatically. `just test-integration` spins the devnet up, runs a smoke test, and tears it down. `just app` serves the LG1 homepage at `/`, the user app at `/app/` and an animated dashboard with staged numbers, for screen recordings, at `/dashboard/animated`, on port 4174. It reads `.env` and the provider file (a preprod Blockfrost URL and key, kept on the server) and does not write `deployments/`.
 
 ## Components
 
