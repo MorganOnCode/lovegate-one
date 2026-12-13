@@ -5,7 +5,7 @@ alongside the code.
 
 | File | What it is |
 |------|------------|
-| [`pitch.pdf`](pitch.pdf) | The pitch, 16 pages |
+| [`pitch.pdf`](pitch.pdf) | The pitch, 17 pages |
 | [`pitch.html`](pitch.html) | Its source |
 | [`one-pager.pdf`](one-pager.pdf) | The pitch on one A4 page |
 | [`one-pager.html`](one-pager.html) | Its source |

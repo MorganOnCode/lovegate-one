@@ -1,7 +1,7 @@
 # Talk track: 20-minute pitch call
 
 Spoken notes for the recorded call, one block per page of `pitch.pdf`. Times add
-up to about 18 minutes, leaving the rest for questions. All dollar figures use
+up to about 19 minutes, leaving the rest for questions. All dollar figures use
 ADA = $0.13.
 
 ## 1. Cover (0:30)
@@ -99,25 +99,44 @@ about 1.2 ADA from the float with the fee output, which is our estimate.
 Line one is built: the larger of 0.5% and a floor on each refill, paid in the
 vault's budget asset. ADA vaults have a 1 ADA floor; token vaults use a
 per-token floor the protocol sets, none on preprod. The rate is capped in code
-at 1% and the ADA floor at 1 ADA, with a 24-hour public delay on any change. Line two is
-proposed: a $49 a month hosted console per fleet. Explain why not a cut of
-payments: all x402 payments ever are about $42 million.
+at 1% and the ADA floor at 1 ADA, with a 24-hour public delay on any change.
+Line two is also built: agents rent our own tools at 1 ADA a call, paid from
+the float, and the float is filled by refills that pay line one. It is a price
+for an answer we serve, not a cut of anyone's payments, and we leave it out of
+the break-even because we have no usage figure. Line three is proposed: a $49
+a month hosted console per fleet. Explain why not a cut of payments: all x402
+payments ever are about $42 million.
 
-## 12. Unit economics (1:00)
+## 12. Why now: the tool shelf (1:00)
+
+Cardano's subscription data businesses are closing: Charli3's price feeds
+stopped in May, TapTools wound down in June, and Blockfrost closed sign-ups on
+1 December and turns off preprod on 30 December and mainnet on 31 January.
+Demeter and Koios remain, but neither takes a payment per call from an agent's
+own wallet. So we run a small shelf an agent rents by the call: a spending
+trail, a transaction check that names the script that refuses a transaction,
+and a chain read that needs no API key. Walk the five steps: free catalog, a
+402 invoice made for that tool and that request, 1 ADA from the float with the
+invoice in its memo, the same request with the payment's hash, the answer. One
+payment buys one answer. Point to the five preprod payments, one through the
+MCP server, and to the underpaid invoice the gateway refused. The other five
+tools are a list, not built.
+
+## 13. Unit economics (1:00)
 
 Five agents refilling $50 of stablecoin a day is $37.50 a month in fees, plus
-the console plan, $86.50. That refill rate is our assumption: the preprod demo
+the console plan, $86.50; tool rentals are left out. That refill rate is our assumption: the preprod demo
 made 4 refills in about 36 minutes, which says nothing about monthly demand.
 Against an estimated $200 a month to run, three such treasuries break even, or
 six on fees alone.
 
-## 13. Alternatives and what we do not claim (1:00)
+## 14. Alternatives and what we do not claim (1:00)
 
 Run the table: a hot wallet can lose its whole balance, kept small only by
 topping up by hand. Then the four things we do not claim: every payment checked,
 an audit, protection from a stolen owner key or quantum attackers, being first.
 
-## 14. Mainnet plan and the ask (1:30)
+## 15. Mainnet plan and the ask (1:30)
 
 Pilots on preprod in January, a review of our two scripts in February, a capped
 mainnet launch in March, the cap lifted once the library's audit and proofs
@@ -127,14 +146,14 @@ introductions to pilot treasuries. The Cardano
 Foundation's $5,000, paid on mainnet delivery, goes toward the review and the
 deployment.
 
-## 15. Later markets (0:45)
+## 16. Later markets (0:45)
 
 Agent operators next; protocol admin keys, where the audit finds single-key
 administration at 22% of its substantive respondents; MCP access already built;
 payroll and grants as a possible use of the drip, which is built while payroll
 is not; post-quantum admin as an idea only.
 
-## 16. Team and sources (0:15)
+## 17. Team and sources (0:15)
 
 One developer, built in the three hacking days. Sources on the page. Close on
 the line: love your agents, gate their spending.

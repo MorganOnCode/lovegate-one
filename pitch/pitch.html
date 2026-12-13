@@ -183,6 +183,41 @@
   .beat figcaption { font-size: 13.5px; line-height: 1.38; color: var(--ink-2); margin-top: 6px; }
   .beat figcaption b { color: var(--ink); font-weight: 600; }
 
+  /* How it earns: three revenue lines side by side */
+  .earn .panel h3 { font-size: 20px; margin: 6px 0 6px; }
+  .earn .panel p, .earn .panel li { font-size: 15.5px; line-height: 1.42; }
+  .earn .panel li { margin-bottom: 4px; }
+
+  /* The tool shelf: closures timeline, the shelf, the rental flow and its receipts */
+  .shelf-top { display: grid; grid-template-columns: 3.55in 1fr; gap: 26px; }
+  .when { list-style: none; margin: 8px 0 0; padding: 0 0 0 14px; border-left: 2px solid var(--line); }
+  .when li { position: relative; display: grid; grid-template-columns: 1.08in 1fr; gap: 8px; margin: 0 0 7px; font-size: 15px; line-height: 1.3; }
+  .when li::before { content: ""; position: absolute; left: -20px; top: 5px; width: 10px; height: 10px; border-radius: 50%; background: var(--bad); }
+  .when li b { font: 600 14px/1.3 var(--lg-font-head); color: var(--ink); }
+  .when li.now::before { background: var(--accent-bright); box-shadow: 0 0 0 3px var(--accent-dim); }
+  .when li.now b, .when li.now span { color: var(--accent); font-weight: 600; }
+  .closures .still { font-size: 13.5px; line-height: 1.4; color: var(--ink-3); margin: 8px 0 0; }
+  .shelf .label .tag { margin: 0 6px 0 4px; }
+  .tools { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 8px; }
+  .tool { background: var(--accent-dim); border: 1px solid #d6defc; border-radius: 12px; padding: 12px 14px; }
+  .tool h3 { font-size: 18px; margin: 0 0 4px; }
+  .tool p { font-size: 14.5px; line-height: 1.38; margin: 0; }
+  .later { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 0; }
+  .shelf .gaps { font-size: 13.5px; line-height: 1.4; color: var(--ink-3); margin: 8px 0 0; }
+  .later span { font-size: 13.5px; font-weight: 600; color: var(--ink-2); background: var(--panel); border: 1px dashed #c9c6de; border-radius: 999px; padding: 3px 11px; }
+  .flow { list-style: none; margin: 8px 0 0; padding: 0; display: grid; grid-template-columns: repeat(5, 1fr); gap: 22px; }
+  .flow li { position: relative; display: grid; grid-template-columns: 26px 1fr; gap: 9px; align-items: start; margin: 0;
+    font-size: 13.5px; line-height: 1.36; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
+  .flow li + li::before { content: "→"; position: absolute; left: -19px; top: 50%; transform: translateY(-50%); color: var(--accent); font: 700 16px/1 var(--lg-font-head); }
+  .flow li b { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: #fff; font: 700 13px/1 var(--lg-font-head); }
+  .flow li strong { display: block; font-size: 14.5px; margin-bottom: 2px; }
+  .receipts { list-style: none; margin: 6px 0 0; padding: 0; display: grid; grid-template-columns: repeat(5, 1fr); gap: 22px; }
+  .receipts li { margin: 0; font-size: 13.5px; line-height: 1.36; color: var(--ink-2); padding-left: 10px; border-left: 3px solid var(--accent-bright); }
+  .receipts .mono { display: block; color: var(--accent); font-size: 13px; margin-bottom: 1px; }
+  .receipts b { font-weight: 600; color: var(--ink); }
+  .receipts b.ok { color: var(--ok); }
+  .receipts b.bad { color: var(--bad); }
+
   /* The sign-off */
   .signoff { display: flex; align-items: center; gap: 16px; font-size: 38px; font-weight: 700; letter-spacing: -0.02em; color: var(--ink); margin: 0; }
   .signoff span { color: var(--accent); }
@@ -205,7 +240,7 @@
     <div class="panel"><p class="label">Status</p><p style="margin:4px 0 0;">Running on the public preprod test network, with every transaction listed in the README</p></div>
   </div>
   <p class="byline">Morgan · github.com/MorganOnCode · LG1 by Lovegate</p>
-  <div class="foot"><span>All dollar figures use ADA = $0.13 (CoinGecko, 10 Dec 2026).</span><span>1 / 16</span></div>
+  <div class="foot"><span>All dollar figures use ADA = $0.13 (CoinGecko, 10 Dec 2026).</span><span>1 / 17</span></div>
 </section>
 
 <!-- 2. The cast -->
@@ -230,7 +265,7 @@
       <p class="rule">One fleet freeze stops every agent's vault payments at once. Floats are not frozen.</p>
     </div>
   </div>
-  <div class="foot"><span>LG1 by Lovegate · Cardano DevX Hackathon</span><span>2 / 16</span></div>
+  <div class="foot"><span>LG1 by Lovegate · Cardano DevX Hackathon</span><span>2 / 17</span></div>
 </section>
 
 <!-- 3. Problem -->
@@ -252,7 +287,7 @@
     </div>
   </div>
   <p style="margin-top: 22px; font-size: 19px; color: var(--ink);">What a treasury needs is the layer in between: a separate account per agent, with limits the chain enforces on what leaves it, a disbursement trail by default, and one switch that stops every agent drawing on its vault.</p>
-  <div class="foot"><span>LG1 by Lovegate · Cardano DevX Hackathon</span><span>3 / 16</span></div>
+  <div class="foot"><span>LG1 by Lovegate · Cardano DevX Hackathon</span><span>3 / 17</span></div>
 </section>
 
 <!-- 4. The gap in the audit's words -->
@@ -279,7 +314,7 @@
       <p class="small muted" style="margin-top: 8px;">The audit adds that this area “is itself early on every chain in the comparison set”. We quote the audit rather than claim to be first.</p>
     </div>
   </div>
-  <div class="foot"><span>Source: AlphaGrowth, Cardano DeFi Ecosystem Audit, published 18 September 2026. Page numbers are PDF pages.</span><span>4 / 16</span></div>
+  <div class="foot"><span>Source: AlphaGrowth, Cardano DeFi Ecosystem Audit, published 18 September 2026. Page numbers are PDF pages.</span><span>4 / 17</span></div>
 </section>
 
 <!-- 5. Category -->
@@ -310,7 +345,7 @@
       <p class="small muted">C2 is Tier 2 at 43.8. C1 Wallets is Tier 3 at 50.0 (page 28).</p>
     </div>
   </div>
-  <div class="foot"><span>Source: AlphaGrowth audit, section 4.1 scorecard (page 28) and the C2 category sheet (page 49).</span><span>5 / 16</span></div>
+  <div class="foot"><span>Source: AlphaGrowth audit, section 4.1 scorecard (page 28) and the C2 category sheet (page 49).</span><span>5 / 17</span></div>
 </section>
 
 <!-- 6. Buyer and product -->
@@ -339,8 +374,8 @@
       </ul>
     </div>
   </div>
-  <p class="small muted" style="margin-top: 12px;">Why treasuries first: they already hold the money, already use multisig, and must account for every payment. Agent operators running their own agents are a later market for the same vault (slide 15).</p>
-  <div class="foot"><span>LG1 by Lovegate · Cardano DevX Hackathon</span><span>6 / 16</span></div>
+  <p class="small muted" style="margin-top: 12px;">Why treasuries first: they already hold the money, already use multisig, and must account for every payment. Agent operators running their own agents are a later market for the same vault (slide 16).</p>
+  <div class="foot"><span>LG1 by Lovegate · Cardano DevX Hackathon</span><span>6 / 17</span></div>
 </section>
 
 <!-- 7. How it works -->
@@ -405,7 +440,7 @@
       <figcaption><b>Everyone's paused.</b> No agent spends until you unfreeze.</figcaption>
     </figure>
   </div>
-  <div class="foot"><span>Beats from the gate scene, a sample session of vault payments; the float sits outside the gate. Full specification and threat model: spec/agent-vault.md.</span><span>7 / 16</span></div>
+  <div class="foot"><span>Beats from the gate scene, a sample session of vault payments; the float sits outside the gate. Full specification and threat model: spec/agent-vault.md.</span><span>7 / 17</span></div>
 </section>
 
 <!-- 8. Loss limit -->
@@ -441,7 +476,7 @@
       </div>
     </div>
   </div>
-  <div class="foot"><span>Token budgets are tested on a local devnet; the preprod run used ADA. The arithmetic is the spec's worked example, in dollars.</span><span>8 / 16</span></div>
+  <div class="foot"><span>Token budgets are tested on a local devnet; the preprod run used ADA. The arithmetic is the spec's worked example, in dollars.</span><span>8 / 17</span></div>
 </section>
 
 <!-- 9. Live on preprod -->
@@ -471,7 +506,7 @@
       <p class="small muted" style="margin-top: 12px;">Full hashes, addresses and the deployment record: the repository README and <span class="mono">deployments/preprod.json</span>.</p>
     </div>
   </div>
-  <div class="foot"><span>Each hash links to preprod.cardanoscan.io from the README.</span><span>9 / 16</span></div>
+  <div class="foot"><span>Each hash links to preprod.cardanoscan.io from the README.</span><span>9 / 17</span></div>
 </section>
 
 <!-- 10. Measured costs -->
@@ -487,36 +522,94 @@
     <tr><td>Owner actions: fund, change limits, freeze, close</td><td class="num">0</td><td class="num">$0</td><td>No protocol fee; network fee only</td></tr>
   </table>
   <p class="small muted" style="margin-top: 14px;">The audit's benchmark account “costs nothing to create an account” (page 20). This one charges nothing to open, but the ledger makes it lock about 75 ADA, which the owner can recover. Each vault's scripts are bound to that vault, so their reference copies cannot simply be shared; lowering the lock is a research goal, not a promise.</p>
-  <div class="foot"><span>Measured on preprod and on a local Yaci DevKit devnet; see “Measured costs” in the README. ADA = $0.13.</span><span>10 / 16</span></div>
+  <div class="foot"><span>Measured on preprod and on a local Yaci DevKit devnet; see “Measured costs” in the README. ADA = $0.13.</span><span>10 / 17</span></div>
 </section>
 
 <!-- 11. How it earns -->
 <section class="slide">
   <p class="kicker">How it earns</p>
-  <h2>A refill fee running on preprod, and a proposed console plan. Neither takes a cut of payment volume.</h2>
-  <div class="grid2">
+  <h2>A refill fee and tool rentals running on preprod, and a proposed console plan. None takes a cut of payment volume.</h2>
+  <div class="grid3 earn">
     <div class="panel accent">
       <p class="label">1 · Built and running on preprod</p>
-      <h3 style="font-size: 22px; margin-top: 6px;">A fee on each agent refill</h3>
+      <h3>A fee on each agent refill</h3>
       <p>The larger of <strong>0.5%</strong> of the refill and a floor, paid in the vault's budget asset to the protocol treasury by the same script that enforces the limits. ADA vaults: a <strong>1 ADA floor (13 cents)</strong>. Token vaults: a per-token floor the protocol sets, none on preprod.</p>
-      <ul class="small">
+      <ul>
         <li>Ceilings in code: a 1% rate and a 1 ADA floor; a token vault's floor is capped by its owner. A change waits out a 24-hour public delay.</li>
         <li>The protocol can never move or take a vault's funds, or stop the owner closing it.</li>
         <li>Owner actions pay no protocol fee.</li>
       </ul>
     </div>
+    <div class="panel accent">
+      <p class="label">2 · Built and rented on preprod</p>
+      <h3>Tool rentals by the call</h3>
+      <p>Agents rent LG1's own tools at <strong>1 ADA a call (13 cents)</strong>, paid from the float to the protocol treasury: a spending trail, a transaction check and a chain read (next page).</p>
+      <ul>
+        <li>A price for an answer we serve, not a share of what the agent pays anyone else.</li>
+        <li>The float a rental spends is filled by refills, which pay line 1.</li>
+        <li>Left out of the break-even (slide 13): we have no usage figure yet.</li>
+      </ul>
+    </div>
     <div class="panel">
-      <p class="label">2 · Proposed, not built</p>
-      <h3 style="font-size: 22px; margin-top: 6px;">A hosted console plan per fleet</h3>
+      <p class="label">3 · Proposed, not built</p>
+      <h3>A hosted console plan per fleet</h3>
       <p><strong>$49 a month</strong> per treasury fleet: alerts on spend speed, co-sign approvals from anywhere, policy templates, and the disbursement trail shared with an auditor.</p>
-      <p class="small">Today the console runs locally (<span class="mono">just frontend</span>) and is free; the price is our proposal.</p>
+      <p class="small">Today the console runs locally (<span class="mono" style="white-space: nowrap;">just frontend</span>) and is free; the price is our proposal.</p>
     </div>
   </div>
   <p class="small muted" style="margin-top: 14px;">Why not a percentage of agent payments: every x402 payment ever settled, on 12 chains, is about $42 million (Fireblocks, to November 2026). Half a percent of all of it would be $210,000. Payments from the float also stay outside the vault.</p>
-  <div class="foot"><span>LG1 by Lovegate · Cardano DevX Hackathon</span><span>11 / 16</span></div>
+  <div class="foot"><span>LG1 by Lovegate · Cardano DevX Hackathon</span><span>11 / 17</span></div>
 </section>
 
-<!-- 12. Unit economics -->
+<!-- 12. The tool shelf -->
+<section class="slide">
+  <p class="kicker">Why now: the tool shelf</p>
+  <h2>Cardano's data plans are closing. Agents can rent our tools by the call.</h2>
+  <div class="shelf-top">
+    <div class="closures">
+      <p class="label">What closed, and when</p>
+      <ol class="when">
+        <li><b>May 2026</b><span>Charli3's price feeds stop</span></li>
+        <li><b>2 Jun 2026</b><span>TapTools winds down</span></li>
+        <li><b>1 Dec 2026</b><span>Blockfrost closes sign-ups</span></li>
+        <li class="now"><b>13 Dec 2026</b><span>This entry</span></li>
+        <li><b>30 Dec 2026</b><span>Blockfrost turns off preprod</span></li>
+        <li><b>31 Jan 2027</b><span>Blockfrost turns off mainnet</span></li>
+      </ol>
+      <p class="still">Still open: Demeter and Koios sell request plans. Neither takes a payment per call from an agent's own wallet.</p>
+    </div>
+    <div class="shelf">
+      <p class="label">The shelf <span class="tag ok">built</span> 1 ADA a call, on preprod</p>
+      <div class="tools">
+        <div class="tool"><h3>Spending trail</h3><p>Every payment out of an address, as CSV and JSON</p></div>
+        <div class="tool"><h3>Transaction check</h3><p>Would this unsigned transaction pass, and which script refuses it, and why</p></div>
+        <div class="tool"><h3>Chain read</h3><p>An address's UTxOs and assets, with no API key of the agent's own</p></div>
+      </div>
+      <p class="label" style="margin-top: 14px;">Next on the shelf <span class="tag">not built</span></p>
+      <p class="later"><span>Token prices</span><span>Mempool reads</span><span>Stake and pool history</span><span>Governance brief</span><span>Address risk screen</span></p>
+      <p class="gaps">Each answers a gap the closures left: prices after Charli3 and TapTools, mempool and stake history after Blockfrost.</p>
+    </div>
+  </div>
+  <p class="label" style="margin-top: 16px;">How an agent rents a call, from the terminal or through the MCP server</p>
+  <ol class="flow">
+    <li><b>1</b><span><strong>Read the catalog</strong>Free: each tool, its price and where to pay</span></li>
+    <li><b>2</b><span><strong>Ask a tool</strong>It answers 402 with an invoice for that tool and request</span></li>
+    <li><b>3</b><span><strong>Pay 1 ADA</strong>From the float, in one preprod transaction naming the invoice</span></li>
+    <li><b>4</b><span><strong>Ask again</strong>With the payment's hash; the gateway checks it in a block</span></li>
+    <li><b>5</b><span><strong>Get the answer</strong>One payment buys one answer to its own request</span></li>
+  </ol>
+  <p class="label" style="margin: 14px 0 0;">Rented on preprod, 13 Dec 2026, one payment each</p>
+  <ul class="receipts">
+    <li><span class="mono">4b3543e2…</span>Spending trail: <b class="ok">served</b></li>
+    <li><span class="mono">bbf3c697…</span>Chain read: <b class="ok">served</b></li>
+    <li><span class="mono">278b77b0…</span>Check of a refill: <b class="ok">accepted</b></li>
+    <li><span class="mono">89f80729…</span>Check through MCP: <b>refused, two scripts named</b></li>
+    <li><span class="mono">4167da94…</span>Underpaid invoice: <b class="bad">refused</b></li>
+  </ul>
+  <div class="foot"><span>Sources: charli3.io; The Block, 3 Jun 2026; crypto.news and CryptoSlate, 1 and 9 Dec 2026. Full hashes: the README's tool gateway section.</span><span>12 / 17</span></div>
+</section>
+
+<!-- 13. Unit economics -->
 <section class="slide">
   <p class="kicker">Unit economics</p>
   <h2>Three mid-sized treasury fleets cover what LG1 costs to run</h2>
@@ -539,14 +632,15 @@
       <p class="small">Hosting the console and a paid chain API plan. Nothing of ours sits in the money path, so there is no transaction server to run.</p>
       <p class="label" style="margin-top: 14px;">Break-even</p>
       <p class="small"><strong>3 treasuries</strong> with the console plan ($200 ÷ $86.50 = 2.3), or <strong>6</strong> on refill fees alone ($200 ÷ $37.50 = 5.3).</p>
+      <p class="small muted">Tool rentals (slide 12) are left out of these figures: we have no usage figure for them yet.</p>
       <p class="small muted">The preprod run made 4 refills in about 36 minutes, a scripted demo; it does not measure monthly demand. The 30 refills per agent per month are our assumption.</p>
-      <p class="small muted">The one-off cost of an independent review before mainnet is not covered by fees; it is part of the ask (slide 14).</p>
+      <p class="small muted">The one-off cost of an independent review before mainnet is not covered by fees; it is part of the ask (slide 15).</p>
     </div>
   </div>
-  <div class="foot"><span>Customer profile, refill rate and running cost are our assumptions; the stablecoin case is modeled. The 0.5% rate is the value deployed on preprod.</span><span>12 / 16</span></div>
+  <div class="foot"><span>Customer profile, refill rate and running cost are our assumptions; the stablecoin case is modeled. The 0.5% rate is the value deployed on preprod.</span><span>13 / 17</span></div>
 </section>
 
-<!-- 13. Alternatives and claims -->
+<!-- 14. Alternatives and claims -->
 <section class="slide">
   <p class="kicker">Against the alternatives, and what we do not claim</p>
   <div class="rule-mascot" style="right: 0.7in; bottom: 0.78in;"><b style="max-width: 2.6in; text-align: right;">Nest, the cold treasury: its key never sits with the agent.</b><img class="m nest" src="assets/planet.png" alt="Nest, the cold treasury that stays offline" style="width: 96px;"></div>
@@ -571,10 +665,10 @@
       </ul>
     </div>
   </div>
-  <div class="foot"><span>LG1 by Lovegate · Cardano DevX Hackathon</span><span>13 / 16</span></div>
+  <div class="foot"><span>LG1 by Lovegate · Cardano DevX Hackathon</span><span>14 / 17</span></div>
 </section>
 
-<!-- 14. Mainnet plan and ask -->
+<!-- 15. Mainnet plan and ask -->
 <section class="slide">
   <p class="kicker">Mainnet plan and the ask</p>
   <h2>Next: from preprod to three paying treasuries on mainnet</h2>
@@ -600,10 +694,10 @@
       </div>
     </div>
   </div>
-  <div class="foot"><span>LG1 by Lovegate · Cardano DevX Hackathon</span><span>14 / 16</span></div>
+  <div class="foot"><span>LG1 by Lovegate · Cardano DevX Hackathon</span><span>15 / 17</span></div>
 </section>
 
-<!-- 15. Later markets -->
+<!-- 16. Later markets -->
 <section class="slide">
   <p class="kicker">Later markets</p>
   <div class="rule-mascot" style="right: 0.7in; bottom: 0.78in;"><b style="max-width: 2.8in; text-align: right;">Dash, the drip: carries vested funds from Nest into the vault, and nowhere else.</b><img class="m dash" src="assets/rocket.png" alt="Dash, the drip that carries vested funds into the vault" style="width: 92px;"></div>
@@ -615,7 +709,7 @@
       <h3>Protocol admin keys</h3>
       <p class="small">The audit finds that “Single-key administration remains in production at 22% of substantive respondents” (page 49). A budgeted, freezable account narrows what one key can do.</p>
       <h3>MCP tool access <span class="tag ok">built</span></h3>
-      <p class="small">The audit lists “MCP-style tool access to chain state” as best in class for agentic infrastructure (page 64). Our MCP server already refilled and paid on preprod.</p>
+      <p class="small">The audit lists “MCP-style tool access to chain state” as best in class for agentic infrastructure (page 64). Our MCP server already refilled, paid and rented a tool on preprod.</p>
     </div>
     <div>
       <h3>Payroll and grants on a schedule <span class="tag">possible</span></h3>
@@ -624,19 +718,19 @@
       <p class="small">The wallet accepts a script as its admin, so a post-quantum admin key is possible. There is no post-quantum code in this entry.</p>
     </div>
   </div>
-  <div class="foot"><span>x402 figure: Fireblocks, to November 2026; other trackers report $15 to $50 million.</span><span>15 / 16</span></div>
+  <div class="foot"><span>x402 figure: Fireblocks, to November 2026; other trackers report $15 to $50 million.</span><span>16 / 17</span></div>
 </section>
 
-<!-- 16. Team and sources -->
+<!-- 17. Team and sources -->
 <section class="slide">
   <p class="kicker">Team, sources and the sign-off</p>
   <h2>One developer built LG1 in the three hacking days</h2>
   <div class="grid2">
     <div>
       <h3>Team</h3>
-      <p>Morgan (<span class="mono">@MorganOnCode</span>), who runs an x402 payment gateway on Cardano. The gateway is not part of this entry.</p>
+      <p>Morgan (<span class="mono">@MorganOnCode</span>), who runs an x402 payment gateway on Cardano. That payment gateway is not part of this entry.</p>
       <h3 style="margin-top: 16px;">What was built for the hackathon</h3>
-      <p class="small">The <span class="mono">agent_rule</span> and <span class="mono">drip_forwarder</span> scripts and their tests, the off-chain client and command line, the console, the MCP server and the specification. The first commit is the untouched <span class="mono">cardano-init</span> output; the ContractsLibrary scripts are used unmodified.</p>
+      <p class="small">The <span class="mono">agent_rule</span> and <span class="mono">drip_forwarder</span> scripts and their tests, the off-chain client and command line, the console, the MCP server, the tool gateway and the specification. The first commit is the untouched <span class="mono">cardano-init</span> output; the ContractsLibrary scripts are used unmodified.</p>
     </div>
     <div class="small">
       <h3>Sources</h3>
@@ -645,6 +739,7 @@
         <li>Preprod transactions and measured costs: the repository README and <span class="mono">deployments/preprod.json</span>.</li>
         <li>ADA price $0.13: CoinGecko, 10 December 2026.</li>
         <li>x402 settled volume: Fireblocks, to November 2026.</li>
+        <li>Provider closures: charli3.io; The Block, 3 June 2026; crypto.news and CryptoSlate, 1 and 9 December 2026.</li>
         <li>ContractsLibrary v0.2.0, Apache-2.0: github.com/input-output-hk/contracts-library.</li>
       </ul>
     </div>
@@ -653,7 +748,7 @@
     <p class="signoff"><svg viewBox="4 3 24 24" width="46" height="46" aria-hidden="true"><path fill="none" stroke="#8FA8FF" stroke-width="1.8" stroke-linecap="round" d="M8 25V14a8 8 0 0 1 16 0v11M6.5 25h19"/><g transform="translate(16 18.2) scale(1.35) translate(-16 -17.4)"><path fill="#E8507F" d="M16 21.2c-2.9-2-4.4-3.6-4.4-5.3 0-1.3 1-2.3 2.2-2.3.9 0 1.7.5 2.2 1.3.5-.8 1.3-1.3 2.2-1.3 1.2 0 2.2 1 2.2 2.3 0 1.7-1.5 3.3-4.4 5.3z"/></g></svg><span style="color: inherit;">Love your agents. <span>Gate their spending.</span></span></p>
     <img class="m orbit" src="assets/hero.png" alt="Orbit, the agent with the key" style="width: 190px;">
   </div>
-  <div class="foot"><span>LG1 by Lovegate · Cardano DevX Hackathon</span><span>16 / 16</span></div>
+  <div class="foot"><span>LG1 by Lovegate · Cardano DevX Hackathon</span><span>17 / 17</span></div>
 </section>
 
 </body>
