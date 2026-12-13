@@ -23,7 +23,7 @@
   .intro { text-align: center; display: flex; flex-direction: column; gap: 10px; align-items: center; }
   .intro h1 { margin: 0; font: 700 clamp(30px, 5vw, 52px)/1.05 var(--lg-font-head); letter-spacing: -.02em; }
   .intro h1 span { color: var(--lg-sel); }
-  .intro p { margin: 0; color: var(--lg-text-2); font-size: 16px; max-width: 620px; }
+  .intro p { margin: 0; color: var(--lg-text-2); font-size: 16px; max-width: 660px; text-wrap: balance; }
 
   /* The stage every surface frames. Positions are shares of the stage so it scales as one drawing. */
   .stage { position: relative; width: 100%; aspect-ratio: 16 / 7; overflow: hidden; border-radius: var(--lg-radius-card); border: 1px solid var(--lg-edge); background: rgba(11, 9, 24, .55); }
@@ -47,7 +47,7 @@
   .acts button.go { background: var(--lg-blue); border-color: var(--lg-blue); color: #fff; }
   .acts button:disabled { opacity: .55; cursor: default; }
   .acts button:disabled:hover { border-color: var(--lg-edge); }
-  .scope { margin: 0 auto; max-width: 620px; text-align: center; font-size: 13px; line-height: 1.45; color: var(--lg-text-3); }
+  .scope { margin: 0 auto; max-width: 620px; text-wrap: balance; text-align: center; font-size: 13px; line-height: 1.45; color: var(--lg-text-3); }
 
   .trail { list-style: none; margin: 0 auto; padding: 0; width: 100%; max-width: 640px; display: flex; flex-direction: column; gap: 6px; }
   .trail li { display: flex; gap: 10px; align-items: baseline; background: var(--lg-panel); border: 1px solid var(--lg-edge); border-radius: 14px; padding: 8px 12px; font-size: 14px; }
