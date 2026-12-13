@@ -738,7 +738,8 @@ unit or devnet test that sends it, and lists the attacks no test sends yet.
   call is refused by the rule it names, by the client or by the vault's
   scripts, with nothing reaching its target. `mcp/src/redteam/run.ts` sends
   the same injections to a real model shopping on preprod through the MCP
-  server and writes every tool call and refusal to a page.
+  server; `docs/injection-run.md` records every tool call and refusal of that
+  run, with its preprod transactions.
 - `off-chain/src/refusal.test.ts` and `mcp/test/refusal.test.ts`: how a
   refusal is named when the devnet run does not reach it: a frozen fleet, an
   expired key, a payee on another network, a payee off the allow-list, a
