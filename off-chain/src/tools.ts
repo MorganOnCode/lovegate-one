@@ -377,20 +377,46 @@ async function spentOutputs(provider: IFetcher, tx: Tx): Promise<Spent> {
       if (!cbor) throw new Error(`The chain provider did not serve transaction ${id}, which made one of this transaction's inputs`);
       made.set(id, core.deserializeTx(cbor));
     }
-    const out = made.get(id)!.body().outputs()[r.index];
-    if (!out) throw new Error(`Transaction ${id} has no output ${r.index}`);
+    const out = ledgerOutput(made.get(id)!, r.index);
+    if (!out) throw new Error(`Output ${r.index} of transaction ${id} never entered the ledger`);
     spent.set(refKey(id, r.index), out);
   }
   return spent;
+}
+
+/**
+ * The output `index` of a confirmed transaction as the ledger made it. A
+ * transaction whose scripts failed made none of its body outputs; its only
+ * output is its collateral return, which the ledger numbers right after the
+ * body outputs.
+ */
+function ledgerOutput(tx: Tx, index: number) {
+  const body = tx.body();
+  const outputs = body.outputs();
+  if (tx.isValid()) return outputs[index];
+  return index === outputs.length ? body.collateralReturn() : undefined;
+}
+
+/**
+ * JSON text in which bigints are written as exact integers, as the ledger
+ * counts them. Mesh's provider post sends a body that is already JSON text
+ * unchanged.
+ */
+function exactJson(value: unknown): string {
+  const marks: string[] = [];
+  const text = JSON.stringify(value, (_k, v: unknown) => (typeof v === "bigint" ? `\u0000${marks.push(v.toString()) - 1}\u0000` : v));
+  return text.replace(/"\\u0000(\d+)\\u0000"/g, (_m, i: string) => marks[Number(i)]!);
 }
 
 /** An output in the shape Blockfrost's utils/txs/evaluate/utxos takes. */
 function blockfrostUtxo(ref: string, out: Spent extends Map<string, infer O> ? O : never): unknown {
   const [txId, index] = ref.split("#");
   const c = out.toCore();
-  const assets: Record<string, number> = {};
-  for (const [id, q] of c.value.assets ?? []) assets[`${String(id).slice(0, 56)}.${String(id).slice(56)}`] = Number(q);
-  const o: Record<string, unknown> = { address: c.address, value: { coins: Number(c.value.coins), assets } };
+  // Amounts stay bigints, written exactly by exactJson: a Number would round
+  // a token quantity above 2^53 and change what a script compares.
+  const assets: Record<string, bigint> = {};
+  for (const [id, q] of c.value.assets ?? []) assets[`${String(id).slice(0, 56)}.${String(id).slice(56)}`] = BigInt(q);
+  const o: Record<string, unknown> = { address: c.address, value: { coins: BigInt(c.value.coins), assets } };
   const datum = out.datum();
   if (datum?.asInlineData()) o.datum = datum.asInlineData()!.toCbor();
   else if (datum?.asDataHash()) o.datum_hash = String(datum.asDataHash());
@@ -402,6 +428,9 @@ function blockfrostUtxo(ref: string, out: Spent extends Map<string, infer O> ? O
     if (v3) o.script = { "plutus:v3": v3.rawBytes() };
     else if (v2) o.script = { "plutus:v2": v2.rawBytes() };
     else if (v1) o.script = { "plutus:v1": v1.rawBytes() };
+    // Leaving a native reference script out would change the output the
+    // scripts see, so the check stops instead of judging a different one.
+    else throw new Error(`Input ${ref} carries a native reference script, which this tool cannot pass to the node`);
   }
   return [{ txId, index: Number(index) }, o];
 }
@@ -429,10 +458,11 @@ export async function checkTransaction(provider: IFetcher, txCbor: string) {
   };
   const post = (provider as unknown as { post?(url: string, body: unknown): Promise<unknown> }).post;
   if (!post) throw new Error("This chain provider cannot evaluate transactions");
-  const answer = (await post.call(provider, "utils/txs/evaluate/utxos?version=6", {
-    cbor: txCbor,
-    additionalUtxoSet: [...spent].map(([ref, out]) => blockfrostUtxo(ref, out)),
-  })) as OgmiosAnswer;
+  const answer = (await post.call(
+    provider,
+    "utils/txs/evaluate/utxos?version=6",
+    exactJson({ cbor: txCbor, additionalUtxoSet: [...spent].map(([ref, out]) => blockfrostUtxo(ref, out)) }),
+  )) as OgmiosAnswer;
   const result = Array.isArray(answer) ? answer : answer?.result;
   if (Array.isArray(result)) {
     return {

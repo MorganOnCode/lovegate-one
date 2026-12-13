@@ -247,4 +247,88 @@ describe("checkTransaction", () => {
     await expect(checkTransaction(provider as never, tx.toCbor())).rejects.toThrow("checks unsigned transactions only");
     expect(asked).toEqual([]);
   });
+
+  // HACK-53's review of the transaction check: the node judges a transaction
+  // against the outputs that entered the ledger, with their exact amounts and
+  // reference scripts; otherwise the check sells a verdict on other inputs.
+
+  /** A chain that serves `made` by hash and records what is sent to the node. */
+  function chain(made: core.Transaction[]) {
+    const sent: string[] = [];
+    const provider = {
+      get: async (u: string) => ({ cbor: made.find((t) => u === `txs/${t.getId()}/cbor`)?.toCbor() }),
+      post: async (_u: string, body: string) => (sent.push(body), { result: [] }),
+    };
+    return { provider: provider as never, sent };
+  }
+
+  /** An unsigned transaction spending output `index` of `origin`, holding `amount`. */
+  async function spending(origin: core.Transaction, index: number, amount: { unit: string; quantity: string }[]) {
+    const builder = new TxBuilder({ network: "preprod", params: DEFAULT_PROTOCOL_PARAMETERS });
+    const utxo = { input: { txHash: origin.getId(), outputIndex: index }, output: { address: FLOAT, amount } };
+    const built = await builder.build([output({ address: GATEWAY, value: [{ unit: "lovelace", quantity: PRICE }] })], { payer: { changeAddress: FLOAT, utxos: [utxo] } });
+    return built.tx;
+  }
+
+  /** The payment as a transaction whose scripts failed, with a collateral return of 5 ADA to the float. */
+  async function failedPayment() {
+    const tx = core.deserializeTx((await payment(PRICE)).txCbor);
+    const body = tx.body();
+    body.setCollateralReturn(new core.TransactionOutput(core.Address.fromBech32(FLOAT), new core.Value(5_000_000n)));
+    tx.setBody(body);
+    return core.deserializeTx(core.Transaction.fromCore({ ...tx.toCore(), isValid: false }).toCbor());
+  }
+
+  it("refuses to judge against a body output of a transaction whose scripts failed", async () => {
+    const failed = await failedPayment();
+    const { provider, sent } = chain([failed]);
+    // The builder is told 6 ADA so it can pay; the check reads the output from the chain.
+    const tx = await spending(failed, 0, [{ unit: "lovelace", quantity: "6000000" }]);
+    await expect(checkTransaction(provider, tx)).rejects.toThrow(`Output 0 of transaction ${failed.getId()} never entered the ledger`);
+    expect(sent).toEqual([]);
+  });
+
+  it("judges against the collateral return of a transaction whose scripts failed", async () => {
+    const failed = await failedPayment();
+    const { provider, sent } = chain([failed]);
+    // The payment has two body outputs (gateway, change), so the ledger numbers the collateral return 2.
+    const tx = await spending(failed, 2, [{ unit: "lovelace", quantity: "5000000" }]);
+    await checkTransaction(provider, tx);
+    const [[ref, out]] = JSON.parse(sent[0]!).additionalUtxoSet;
+    expect(ref).toEqual({ txId: failed.getId(), index: 2 });
+    expect(out).toMatchObject({ address: FLOAT, value: { coins: 5000000 } });
+  });
+
+  it("gives the node token quantities above 2^53 exactly", async () => {
+    const policy = "0f425757a7d0c9b1e3f2a6d8b4c7e9f1a2b3c4d5e6f7081920a1b2c3";
+    const unit = `${policy}4c4731`;
+    // The largest quantity the ledger allows in one output.
+    const quantity = "18446744073709551615";
+    const origin = core.deserializeTx((await payment(PRICE)).txCbor);
+    const body = origin.body();
+    const outputs = body.outputs();
+    outputs[0] = new core.TransactionOutput(outputs[0]!.address(), new core.Value(10_000_000n, new Map([[core.AssetId(unit), BigInt(quantity)]])));
+    body.setOutputs(outputs);
+    origin.setBody(body);
+    const made = core.deserializeTx(origin.toCbor());
+    const { provider, sent } = chain([made]);
+    await checkTransaction(provider, await spending(made, 0, [{ unit: "lovelace", quantity: "10000000" }, { unit, quantity }]));
+    expect(sent[0]).toContain(`"${policy}.4c4731":${quantity}`);
+  });
+
+  it("stops instead of dropping a native reference script", async () => {
+    const origin = core.deserializeTx((await payment(PRICE)).txCbor);
+    const body = origin.body();
+    const outputs = body.outputs();
+    const withScript = new core.TransactionOutput(outputs[0]!.address(), outputs[0]!.amount());
+    withScript.setScriptRef(core.Script.newNativeScript(core.toNativeScript({ type: "after", slot: "1000" })));
+    outputs[0] = withScript;
+    body.setOutputs(outputs);
+    origin.setBody(body);
+    const made = core.deserializeTx(origin.toCbor());
+    const { provider, sent } = chain([made]);
+    const tx = await spending(made, 0, [{ unit: "lovelace", quantity: "6000000" }]);
+    await expect(checkTransaction(provider, tx)).rejects.toThrow("carries a native reference script");
+    expect(sent).toEqual([]);
+  });
 });
