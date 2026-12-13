@@ -142,7 +142,7 @@ html,body{margin:0;background:#0e0c1d;color-scheme:dark}
 .tbl td + td,.tbl th + th{border-left:1px solid var(--line)}
 @media (prefers-reduced-motion: reduce){
 .cn{display:none}
-.dx *{transition:none !important;animation:none !important}
+.dx *,.dx *::before,.dx *::after{transition:none !important;animation:none !important}
 }
 
 .sec{padding-top:40px;padding-bottom:0}
