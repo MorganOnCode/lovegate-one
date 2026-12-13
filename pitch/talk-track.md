@@ -100,8 +100,10 @@ Line one is built: the larger of 0.5% and a floor on each refill, paid in the
 vault's budget asset. ADA vaults have a 1 ADA floor; token vaults use a
 per-token floor the protocol sets, none on preprod. The rate is capped in code
 at 1% and the ADA floor at 1 ADA, with a 24-hour public delay on any change.
-Line two is also built: agents rent our own tools at 1 ADA a call, paid from
-the float, and the float is filled by refills that pay line one. It is a price
+Line two is built and was rented on preprod: an agent pays 1 ADA a call for
+our own tools from its float, and the float is filled by refills that pay line
+one. Today the gateway runs locally on preprod; serving it publicly needs the
+chain provider's agreement. It is a price
 for an answer we serve, not a cut of anyone's payments, and we leave it out of
 the break-even because we have no usage figure. Line three is proposed: a $49
 a month hosted console per fleet. Explain why not a cut of payments: all x402
@@ -113,13 +115,15 @@ Cardano's subscription data businesses are closing: Charli3's price feeds
 stopped in May, TapTools wound down in June, and Blockfrost closed sign-ups on
 1 December and turns off preprod on 30 December and mainnet on 31 January.
 Demeter and Koios remain, but neither takes a payment per call from an agent's
-own wallet. So we run a small shelf an agent rents by the call: a spending
+own wallet. So we built a small shelf an agent rents by the call: a spending
 trail, a transaction check that names the script that refuses a transaction,
 and a chain read that needs no API key. Walk the five steps: free catalog, a
 402 invoice made for that tool and that request, 1 ADA from the float with the
 invoice in its memo, the same request with the payment's hash, the answer. One
-payment buys one answer. Point to the five preprod payments, one through the
-MCP server, and to the underpaid invoice the gateway refused. The other five
+payment buys one answer. Point to the five preprod payments: four served
+rentals, one through the MCP server, and the underpaid one the gateway refused.
+The check through MCP was served; its answer names the two scripts that refuse
+the refill it checked. The gateway runs locally on preprod today. The other five
 tools are a list, not built.
 
 ## 13. Unit economics (1:00)
