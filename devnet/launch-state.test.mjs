@@ -269,16 +269,19 @@ test("a test launch whose start fails leaves the user's cluster, PID files and t
 });
 
 test("a yaci-cli home and cluster folder named in devkit.properties, escapes and placeholders included, are left alone too, and still give the downloads", async (t) => {
-  const f = setUp(t, (s) => join(s.home, "yaci elsewhere"));
+  // The folder name has a space and a character outside the BMP, written as
+  // Java's escapes; the node folder comes from an environment variable whose
+  // default holds a placeholder of its own.
+  const f = setUp(t, (s) => join(s.home, "yaci elsewhere \u{1F600}"));
   mkdirSync(join(f.s.home, ".yaci-cli"), { recursive: true });
   writeFileSync(
     join(f.s.home, ".yaci-cli", "devkit.properties"),
-    "yaci.cli.home=${user.home}/yaci\\ elsewhere\n" +
+    "yaci.cli.home=${user.home}/yaci\\ elsewhere\\ \\ud83d\\ude00\n" +
       "local.cluster.home : ${yaci.cli.home}/local-clusters\n" +
-      "cardano.node.folder=${yaci.cli.home}/cardano-node\n",
+      "cardano.node.folder=${NODE_CACHE:${yaci.cli.home}/unused}\n",
   );
 
-  const r = await launchAndStop(f.s, f.yaciHome, f.running);
+  const r = await launchAndStop(f.s, f.yaciHome, f.running, { NODE_CACHE: join(f.yaciHome, "cardano-node") });
 
   assert.equal(r.code, 1, r.output);
   assertUntouched(f);

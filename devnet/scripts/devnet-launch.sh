@@ -118,16 +118,33 @@ test_launch=""
 # The last value devkit.properties gives key $1, compared as plain text,
 # read as Java reads a properties file, as yaci-cli does: logical lines
 # joined at a trailing backslash, the key ending at the first unescaped =,
-# : or blank, and \t, \n, \r, \f, \uXXXX and \<any> decoded in key and
-# value, so `Application\ Support` names a folder with a space in it.
+# : or blank, and \t, \n, \r, \f, \uXXXX (a UTF-16 pair of them as one
+# character) and \<any> decoded in key and value, so `Application\ Support`
+# names a folder with a space in it. Fails on a malformed \u escape
+# anywhere in the file, which Java refuses, or a lone surrogate, which names
+# no folder.
 prop() {
+  [ -r "$real_home/.yaci-cli/devkit.properties" ] || return 0
   K=$1 LC_ALL=C awk '
     function utf8(v) {
       if (v < 128) return sprintf("%c", v)
       if (v < 2048) return sprintf("%c%c", 192 + int(v / 64), 128 + v % 64)
-      return sprintf("%c%c%c", 224 + int(v / 4096), 128 + int(v / 64) % 64, 128 + v % 64)
+      if (v < 65536) return sprintf("%c%c%c", 224 + int(v / 4096), 128 + int(v / 64) % 64, 128 + v % 64)
+      return sprintf("%c%c%c%c", 240 + int(v / 262144), 128 + int(v / 4096) % 64, 128 + int(v / 64) % 64, 128 + v % 64)
     }
-    function unescape(s,   out, i, n, c, h, v, j) {
+    # The code unit of the four hex digits at s[i], or -1.
+    function unit(s, i,   h, v, j, d) {
+      h = tolower(substr(s, i, 4))
+      if (length(h) < 4) return -1
+      v = 0
+      for (j = 1; j <= 4; j++) {
+        d = index("0123456789abcdef", substr(h, j, 1))
+        if (d == 0) return -1
+        v = v * 16 + d - 1
+      }
+      return v
+    }
+    function unescape(s,   out, i, n, c, v, w) {
       out = ""; n = length(s); i = 1
       while (i <= n) {
         c = substr(s, i, 1)
@@ -138,8 +155,13 @@ prop() {
         else if (c == "r") out = out "\r"
         else if (c == "f") out = out "\f"
         else if (c == "u") {
-          h = tolower(substr(s, i, 4)); i += 4; v = 0
-          for (j = 1; j <= 4; j++) v = v * 16 + index("0123456789abcdef", substr(h, j, 1)) - 1
+          v = unit(s, i); i += 4
+          if (v < 0 || (v >= 56320 && v < 57344)) { bad = 1; return "" }
+          if (v >= 55296 && v < 56320) {
+            w = (substr(s, i, 2) == "\\u") ? unit(s, i + 2) : -1
+            if (w < 56320 || w >= 57344) { bad = 1; return "" }
+            v = 65536 + (v - 55296) * 1024 + (w - 56320); i += 6
+          }
           out = out utf8(v)
         } else out = out c
       }
@@ -157,7 +179,9 @@ prop() {
       sub(/^[ \t\f]*/, "", rest)
       if (rest ~ /^[=:]/) rest = substr(rest, 2)
       sub(/^[ \t\f]*/, "", rest)
-      if (unescape(key) == ENVIRON["K"]) found = unescape(rest)
+      # Every entry is decoded: Java refuses a file with any malformed one.
+      key = unescape(key); rest = unescape(rest)
+      if (key == ENVIRON["K"]) found = rest
     }
     {
       line = $0
@@ -172,8 +196,8 @@ prop() {
       if (match(buf, /\\+$/) && RLENGTH % 2 == 1) { buf = substr(buf, 1, length(buf) - 1); joining = 1; next }
       entry(buf)
     }
-    END { if (joining) entry(buf); printf "%s", found }
-  ' "$real_home/.yaci-cli/devkit.properties" 2>/dev/null || true
+    END { if (joining) entry(buf); if (bad) exit 2; printf "%s", found }
+  ' "$real_home/.yaci-cli/devkit.properties"
 }
 # Every refusal comes before this launch makes anything, so it leaves only
 # ID.refused, which the caller removes.
@@ -202,8 +226,22 @@ if [ -n "$test_launch" ]; then
       [ "$n" -le 20 ] || return 1
       out="$out${rest%%'${'*}"
       rest="${rest#*'${'}"
-      ph="${rest%%'}'*}"
-      rest="${rest#*'}'}"
+      # The placeholder up to its own closing brace, nested ones included,
+      # so a default such as ${CACHE:${HOME}/downloads} stays whole.
+      ph="" depth=1
+      while [ -n "$rest" ]; do
+        case "$rest" in
+          '${'*) depth=$((depth + 1)) ph="$ph\${" rest="${rest#??}" ;;
+          '}'*)
+            depth=$((depth - 1))
+            rest="${rest#?}"
+            [ "$depth" -gt 0 ] || break
+            ph="$ph}"
+            ;;
+          *) ph="$ph${rest%"${rest#?}"}" rest="${rest#?}" ;;
+        esac
+      done
+      [ "$depth" -eq 0 ] || return 1
       key="${ph%%:*}" val="" found=""
       case "$key" in
         user.home) val=$real_home found=1 ;;
@@ -216,7 +254,7 @@ if [ -n "$test_launch" ]; then
         done
       fi
       if [ -z "$found" ]; then
-        val="$(prop "$key")"
+        val="$(prop "$key")" || return 1
         [ -z "$val" ] || found=1
       fi
       if [ -z "$found" ]; then
@@ -228,7 +266,8 @@ if [ -n "$test_launch" ]; then
   }
   shared=""
   given="${YACI_CLI_HOME:-}"
-  [ -n "$given" ] || given="$(prop yaci.cli.home)"
+  [ -n "$given" ] || given="$(prop yaci.cli.home)" ||
+    refuse "Cannot read ~/.yaci-cli/devkit.properties: a \\u escape in it is malformed. Not starting the devnet."
   [ -n "$given" ] || given="$real_home/.yaci-cli"
   shared="$(resolve "$given")" ||
     refuse "Cannot resolve yaci.cli.home ($given); set YACI_CLI_HOME to the folder it names instead. Not starting the devnet."
@@ -244,7 +283,8 @@ if [ -n "$test_launch" ]; then
   # outranks devkit.properties.
   component() {
     eval "given=\${$1:-}"
-    [ -n "$given" ] || given="$(prop "$2")"
+    [ -n "$given" ] || given="$(prop "$2")" ||
+      refuse "Cannot read ~/.yaci-cli/devkit.properties: a \\u escape in it is malformed. Not starting the devnet."
     [ -n "$given" ] || given="$shared/$3"
     value="$(resolve "$given")" ||
       refuse "Cannot resolve the folder $1 or $2 gives ($given); set $1 to the folder it names instead. Not starting the devnet."
