@@ -148,7 +148,9 @@ html,body{margin:0;background:#0e0c1d;color-scheme:dark}
 .sec{padding-top:40px;padding-bottom:0}
 .h2{font-size:20px;line-height:1.3;font-weight:650;letter-spacing:-.01em;text-wrap:balance}
 .nav{display:flex;flex-wrap:wrap;gap:2px}
-.dx .nav a{font-size:14px;font-weight:500;color:var(--fg);text-decoration:none;padding:10px 8px;border-radius:8px}
+/* 13 px links with 5 px sides let the seven section links, Receipts among
+   them, share one header row with the brand and both buttons. */
+.dx .nav a{font-size:13px;font-weight:500;color:var(--fg);text-decoration:none;padding:10px 5px;border-radius:8px}
 .dx .nav a:hover{background:var(--surface2)}
 .pill{display:inline-flex;align-items:center;min-height:28px;padding:4px 12px;border:1px solid var(--line2);border-radius:999px;background:var(--surface);font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);text-align:center}
 .panel{background:var(--surface2);border:1px solid var(--line);border-radius:14px}
@@ -293,3 +295,73 @@ html,body{margin:0;background:#0e0c1d;color-scheme:dark}
 .hero-copy .pill{font-size:11px;letter-spacing:.03em;padding:4px 10px}
 }
 .dx .fs .fig small,.dx .pv small{font-variant-numeric:normal}
+
+/* Receipts: the five-step flow's own steps, Play and result card, drawn for
+   three steps; the tally, tabs, chips and ladder are the page's card, jb,
+   chip and lg rows. */
+.rx{padding-top:56px}
+.rx .rx-tally{margin:28px 0 0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-radius:16px;overflow:hidden}
+.rx .rx-c{display:flex;flex-direction:column;gap:2px;padding:18px 20px}
+.rx .rx-c + .rx-c{border-left:1px solid var(--line)}
+.rx .rx-c dt{order:2;font-size:14px;font-weight:600}
+.rx .rx-c dd{order:1;font-size:36px;line-height:1.1;font-weight:750;letter-spacing:-.03em;font-variant-numeric:tabular-nums}
+.rx .rx-c p{order:3;font-size:13px;line-height:1.45;color:var(--muted)}
+.rx .rx-c.none{background:repeating-linear-gradient(135deg,rgba(255,255,255,.025) 0 6px,rgba(255,255,255,0) 6px 12px)}
+.rx .rx-c.none dd{color:var(--muted)}
+.rx .rx-tabs{display:flex;flex-wrap:wrap;gap:8px;margin-top:28px}
+.rx .rx-panel[hidden]{display:none}
+.rx .rx-meta{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;margin-top:16px;padding-bottom:12px;border-bottom:1px solid var(--line);font-size:14px;font-weight:600;color:var(--muted)}
+.rx .rx-steps{margin-top:20px;grid-template-columns:repeat(3,minmax(0,1fr))}
+.rx .fs .tx b{color:var(--fg);font-weight:600}
+.rx .fs .pf{margin-top:auto}
+.rx .fs .fig + .pf{margin-top:0}
+.actor.seller{background:rgba(255,255,255,.06);color:var(--muted)}
+.actor.seller::before{box-shadow:none}
+.rx .rx-code{margin:0;padding:10px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--line);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
+.rx .rx-code-k{display:block;font-weight:700;margin-bottom:2px}
+.rx .rx-code-k.ok{color:var(--ok)}
+.rx .rx-code-k.bad{color:var(--danger)}
+.dx .rx .msg{font-size:13px;line-height:1.45;padding:8px 10px;border-radius:8px}
+.dx .msg.warn{background:var(--warn-soft);border-color:transparent;color:var(--warn)}
+.rx .rx-src{font-size:12px;color:var(--muted)}
+.rx .fs.bad.on .no{background:var(--danger);border-color:var(--danger);color:var(--accent-fg);box-shadow:0 0 0 6px rgba(255,138,128,.18),0 0 24px rgba(255,138,128,.6)}
+.rx .fs.bad.on .fc{border-color:var(--danger);box-shadow:0 0 0 1px var(--danger),0 18px 40px -20px rgba(255,138,128,.55)}
+.rx .rx-verify{display:block;background:radial-gradient(ellipse 60% 120% at 0% 50%,rgba(103,216,255,.08),rgba(103,216,255,0) 70%),var(--surface)}
+.rx .rx-verify .pk{color:var(--chain)}
+.rx .rx-verify ol{list-style:none;margin:10px 0 0;padding:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px 16px;counter-reset:v}
+.rx .rx-verify li{counter-increment:v;display:flex;flex-direction:column;align-items:flex-start;gap:6px;font-size:13px;line-height:1.45;color:var(--muted)}
+.rx .rx-verify li>b{color:var(--fg);font-weight:600}
+.rx .rx-verify li>b::before{content:counter(v) ". ";color:var(--chain)}
+.rx .rx-verify.on{border-color:var(--chain);box-shadow:0 0 0 1px var(--chain),0 18px 40px -20px rgba(103,216,255,.45)}
+@media (prefers-reduced-motion: no-preference){
+.rx .steps.playing + .rx-verify{opacity:.42}
+}
+.rx .rx-verify{transition:border-color .4s,box-shadow .4s,opacity .4s}
+.rx .steps.playing + .rx-verify.on{opacity:1}
+.rx .rx-ladder{margin-top:16px;padding:16px 20px;border-radius:16px}
+.rx .rx-ladder h3{font-size:16px;font-weight:650}
+.rx .rx-ladder ul{margin-top:8px}
+.rx .rx-l{display:grid;grid-template-columns:104px minmax(160px,240px) minmax(0,1fr);gap:6px 16px;padding:10px 0;border-top:1px solid var(--line);border-bottom:0}
+.rx .rx-l:first-child{border-top:0}
+.rx .rx-l .tx{color:var(--muted)}
+.rx .rx-foot{margin-top:8px;font-size:12px;color:var(--muted)}
+@container (max-width: 1100px){
+.rx .rx-steps{grid-template-columns:repeat(3,minmax(0,1fr));overflow-x:visible;padding-bottom:0}
+.rx .rx-verify ol{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@container (max-width: 860px){
+.rx .rx-tally{grid-template-columns:repeat(2,minmax(0,1fr))}
+.rx .rx-c:nth-child(3){border-left:0}
+.rx .rx-c:nth-child(n+3){border-top:1px solid var(--line)}
+.rx .rx-c dd{font-size:30px}
+.rx .rx-steps{grid-template-columns:minmax(0,1fr)}
+.rx .rx-verify ol{grid-template-columns:minmax(0,1fr)}
+.rx .rx-l{grid-template-columns:minmax(0,1fr);gap:4px}
+}
+/* A proof link's tip spans its proof area, not the short link: a tip as wide
+   as 300px anchored to a link ran past the page's clipped edges wherever the
+   link sat near one (a step's last column, the rail-indented phone steps,
+   the last "Check it yourself" column). */
+.fs .pf,.rx .rx-verify li{position:relative}
+.fs .pf .hash,.rx .rx-verify li .hash{position:static}
+.fs .pf .hash .tip,.rx .rx-verify li .hash .tip{left:0;right:0;width:auto}

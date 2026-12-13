@@ -1,7 +1,8 @@
 // Everything the landing page states about the project and its preprod runs.
-// Amounts are preprod test ADA, read from the hosted demo and the deployment
-// record on 11 Dec 2026 at about 11:20 UTC; the page replays them and reads
-// nothing live, so a later figure changes only this file.
+// Amounts are preprod test ADA. The replay's figures (READ_AT) were read from
+// the hosted demo and the deployment record on 11 Dec 2026 at about 11:20 UTC;
+// the receipts section's figures come from a later recount (RECEIPTS_READ_AT).
+// The page reads nothing live, so a later figure changes only this file.
 
 export const READ_AT = "11 Dec 2026, 11:20 UTC";
 
@@ -168,3 +169,111 @@ export const DOCS: { label: string; href: string }[] = [
 ];
 
 export const MCP_TOOLS = ["vault_budget", "vault_refill", "vault_pay", "vault_pending"];
+
+// The receipts section: what agents have paid for so far. Every payment to the
+// demo seller and the treasury was recounted from Koios's public preprod API
+// at RECEIPTS_READ_AT; the answers in step 3 come from the run's transcript and
+// the agent's and seller's logs, since an HTTP answer is not on chain. The
+// figures are this project's own demo only: change them only from a recount.
+
+export const RECEIPTS_READ_AT = "11 Dec 2026, 17:42 UTC";
+
+const ADDR = "https://preprod.cardanoscan.io/address/";
+
+export interface Addr {
+  short: string;
+  full: string;
+  href: string;
+}
+
+function addr(full: string): Addr {
+  return { short: `${full.slice(0, 14)}…${full.slice(-6)}`, full, href: ADDR + full };
+}
+
+/** The demo seller: a stand-in for a paid API, run by this project, that makes up its prices. */
+export const SELLER = addr(
+  "addr_test1qz62v67xhcchpprcpap4ydn53ycgady20990w4hvslma4s60ltf9jz5rmvfyd953gvg6sszwwwyfx7f3jzn8p260ezrqk84mxh",
+);
+
+/** The agents' own wallets, the floats their vaults refill. */
+export const WALLETS = {
+  "agent-1": addr(
+    "addr_test1qqxxp29fthrwj3xfx49tyzduxrwdr3r3w5ynaygs944vlef4supk404deq32gdyun7m9vxhgcd6q27pjv62q08y0heyqw9mzvv",
+  ),
+  "agent-3": addr(
+    "addr_test1qr8vd00v2dx920wxdyumtmexknd6lm59mhnjua60lchhapwww2erkn9ddulwh8cp598fa82m7drm68h7uc6s9pzy6vxq5h58s2",
+  ),
+};
+
+export const TALLY: { fig: string; unit: string; sub: string; none?: boolean }[] = [
+  { fig: "31", unit: "payments of 1 test ADA", sub: "agent-1 made 5, agent-3 made 26" },
+  { fig: "26", unit: "calls answered", sub: "3 paid but refused; 2 MCP tests made no call" },
+  { fig: "9.10", unit: "test ADA in protocol fees", sub: "from 8 refills, 1.14 ADA each" },
+  { fig: "0", unit: "outside customers", sub: "every payer is a wallet this project made", none: true },
+];
+
+export interface Receipt {
+  id: string;
+  tab: string;
+  agent: keyof typeof WALLETS;
+  when: string;
+  pay: Hash;
+  /** The payment's network fee in ADA, as read from the chain. */
+  networkFee: number;
+  answered: boolean;
+  code: string;
+  body: string;
+  note: string;
+  source: string;
+}
+
+export const RECEIPTS: Receipt[] = [
+  {
+    id: "a1",
+    tab: "agent-1, demo run",
+    agent: "agent-1",
+    when: "11 Dec 2026, 02:30 UTC",
+    pay: LOG[1].hashes[0],
+    networkFee: 0.168141,
+    answered: true,
+    code: "200",
+    body: '{"quote":"ADA/USD 0.4171","paidWith":"a7d8613d…"}',
+    note: "A placeholder price: the demo seller makes the number up. The payment is real; the data is not.",
+    source: "From the run's transcript, not from the chain.",
+  },
+  {
+    id: "a3",
+    tab: "agent-3, live agent",
+    agent: "agent-3",
+    when: "11 Dec 2026, 11:13 UTC",
+    pay: TXS.payment,
+    networkFee: PAYMENT.networkFee,
+    answered: true,
+    code: "200",
+    body: "seller log: served /quote for 6e51ce6f…",
+    note: "A quote from the same stand-in, so its price is made up too. The seller logged the answer but kept no copy of it.",
+    source: "From the seller's log, not from the chain.",
+  },
+  {
+    id: "a3r",
+    tab: "agent-3, paid, no answer",
+    agent: "agent-3",
+    when: "11 Dec 2026, 10:15 UTC",
+    pay: hash("ced65af999ede460eb4d380d49b166d9cb4a064cbffcad23898f69e0ca2b9332"),
+    networkFee: 0.168141,
+    answered: false,
+    code: "402",
+    body: "agent log: payment ced65af9… confirmed; seller receipt refused (402)",
+    note: "The stand-in refused a payment the chain had confirmed, so the agent got nothing for its 1 ADA. 3 of agent-3's 26 paid calls ended this way.",
+    source: "From the agent's log, not from the chain.",
+  },
+];
+
+// "Paid tools" becomes Shown, with a receipt of its own, only once a real
+// rental is on chain.
+export const LADDER: { chip: string; cls: "held" | "wait" | ""; title: string; text: string }[] = [
+  { chip: "Shown", cls: "held", title: "Our own agents on preprod", text: "agent-1 and agent-3, run by this project, made 31 payments in test ADA." },
+  { chip: "In review", cls: "wait", title: "Paid tools with real output", text: "A spending trail, a transaction check and a chain read, 1 test ADA a call. No agent has rented one yet." },
+  { chip: "None", cls: "", title: "Real-money sales", text: "The vault runs only on the preprod test network, where ADA has no value." },
+  { chip: "None yet", cls: "", title: "Outside customers", text: "No wallet outside this project has paid the demo seller or the protocol fee." },
+];

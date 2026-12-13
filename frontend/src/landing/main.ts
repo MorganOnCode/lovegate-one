@@ -149,47 +149,104 @@ root.addEventListener("click", (e) => {
 
 paint();
 
-// The flow: Play lights each step in order, once, left to right (top to
-// bottom on a phone); a step's number jumps to it. At rest every step shows.
-const steps = all<HTMLLIElement>(".fs");
-const list = root.querySelector<HTMLOListElement>(".steps")!;
-const payoff = root.querySelector<HTMLElement>(".payoff")!;
-const playBtn = root.querySelector<HTMLButtonElement>("[data-flow=play]")!;
-const playLabel = root.querySelector<HTMLElement>("[data-flow-label]")!;
-let timers: number[] = [];
+// Both Play buttons, the flow's and the receipts', light a list of .fs steps
+// in order, once, then its result card; at rest every step shows. Each button
+// keeps its own timers, so one never stops or lights the other.
 
-function show(n: number): void {
+/** Lights step n of a list (done before it, dim after it) and the result card past the last step. */
+function light(list: Element, end: Element, n: number): void {
+  const items = Array.from(list.querySelectorAll(":scope > .fs"));
   list.classList.add("playing");
-  steps.forEach((li, i) => {
+  items.forEach((li, i) => {
     li.classList.toggle("done", i + 1 < n);
     li.classList.toggle("on", i + 1 === n);
   });
-  payoff.classList.toggle("on", n > steps.length);
+  end.classList.toggle("on", n > items.length);
 }
 
-function play(): void {
-  // Read at each press: the preference can change while the page is open.
-  const stepMs = reducedMotion.matches ? 0 : 1600;
-  timers.forEach(clearTimeout);
-  timers = [];
-  playBtn.disabled = true;
-  playLabel.textContent = "Playing";
-  for (let n = 1; n <= steps.length + 1; n++) timers.push(window.setTimeout(() => show(n), (n - 1) * stepMs));
-  timers.push(
-    window.setTimeout(() => {
-      playBtn.disabled = false;
-      playLabel.textContent = "Play again";
-    }, steps.length * stepMs + 200),
-  );
+function player(button: HTMLButtonElement, label: HTMLElement, idle: string) {
+  let timers: number[] = [];
+  const stop = (text = idle): void => {
+    timers.forEach(clearTimeout);
+    timers = [];
+    button.disabled = false;
+    label.textContent = text;
+  };
+  const play = (list: Element, end: Element): void => {
+    // Read at each press: the preference can change while the page is open.
+    const stepMs = reducedMotion.matches ? 0 : 1600;
+    const count = list.querySelectorAll(":scope > .fs").length;
+    stop("Playing");
+    button.disabled = true;
+    for (let n = 1; n <= count + 1; n++) timers.push(window.setTimeout(() => light(list, end, n), (n - 1) * stepMs));
+    timers.push(window.setTimeout(() => stop("Play again"), count * stepMs + 200));
+  };
+  return { play, stop };
 }
 
-playBtn.addEventListener("click", play);
+// The flow: left to right (top to bottom on a phone); a step's number jumps to it.
+const list = root.querySelector<HTMLOListElement>("#flow .steps")!;
+const payoff = root.querySelector<HTMLElement>("#flow .payoff")!;
+const playBtn = root.querySelector<HTMLButtonElement>("[data-flow=play]")!;
+const flowPlayer = player(playBtn, root.querySelector<HTMLElement>("[data-flow-label]")!, "Play the flow");
+
+playBtn.addEventListener("click", () => flowPlayer.play(list, payoff));
 root.addEventListener("click", (e) => {
   const b = (e.target as Element).closest<HTMLButtonElement>("[data-go]");
   if (!b) return;
-  timers.forEach(clearTimeout);
-  timers = [];
-  playBtn.disabled = false;
-  playLabel.textContent = "Play the flow";
-  show(Number(b.dataset.go));
+  flowPlayer.stop();
+  light(list, payoff, Number(b.dataset.go));
+});
+
+// Receipts: tabs pick one receipt; Play a purchase lights its three steps and
+// then "Check it yourself". A tab change stops a playing purchase and clears
+// its lights, so a later step never lights on another receipt.
+const rx = root.querySelector<HTMLElement>("#receipts")!;
+const rxTabs = Array.from(rx.querySelectorAll<HTMLButtonElement>("[data-rx-tab]"));
+const rxPlay = rx.querySelector<HTMLButtonElement>("[data-rx-play]")!;
+const rxPlayer = player(rxPlay, rx.querySelector<HTMLElement>("[data-rx-play-label]")!, "Play a purchase");
+
+const rxPanel = () => rx.querySelector<HTMLElement>("[data-rx-panel]:not([hidden])")!;
+
+function rxClear(): void {
+  rxPlayer.stop();
+  for (const el of rx.querySelectorAll(".steps")) el.classList.remove("playing");
+  for (const el of rx.querySelectorAll(".fs,.rx-verify")) el.classList.remove("on", "done");
+}
+
+function rxSelect(tab: HTMLButtonElement, focus: boolean): void {
+  rxClear();
+  for (const t of rxTabs) {
+    const on = t === tab;
+    t.classList.toggle("on", on);
+    t.setAttribute("aria-selected", String(on));
+    t.tabIndex = on ? 0 : -1;
+  }
+  for (const p of rx.querySelectorAll<HTMLElement>("[data-rx-panel]")) p.hidden = p.dataset.rxPanel !== tab.dataset.rxTab;
+  if (focus) tab.focus();
+}
+
+rxPlay.addEventListener("click", () => {
+  rxClear();
+  const p = rxPanel();
+  rxPlayer.play(p.querySelector(".steps")!, p.querySelector(".rx-verify")!);
+});
+rx.addEventListener("click", (e) => {
+  const tab = (e.target as Element).closest<HTMLButtonElement>("[data-rx-tab]");
+  if (tab) return rxSelect(tab, false);
+  const go = (e.target as Element).closest<HTMLButtonElement>("[data-rx-go]");
+  if (!go) return;
+  rxClear();
+  const p = rxPanel();
+  light(p.querySelector(".steps")!, p.querySelector(".rx-verify")!, Number(go.dataset.rxGo));
+});
+// The tablist pattern: arrows, Home and End move between receipts.
+rx.querySelector("[role=tablist]")!.addEventListener("keydown", (e) => {
+  const k = (e as KeyboardEvent).key;
+  const i = rxTabs.indexOf(document.activeElement as HTMLButtonElement);
+  if (i < 0) return;
+  const next = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: rxTabs.length - 1 }[k];
+  if (next === undefined) return;
+  e.preventDefault();
+  rxSelect(rxTabs[(next + rxTabs.length) % rxTabs.length], true);
 });

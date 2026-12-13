@@ -13,12 +13,20 @@ import {
   PROBLEMS,
   READ_AT,
   PAYMENT,
+  RECEIPTS,
+  RECEIPTS_READ_AT,
   REFILL,
   REFILL_LEAVES,
+  LADDER,
   REPO,
+  SELLER,
   SITE,
+  TALLY,
   TXS,
+  WALLETS,
+  type Addr,
   type Hash,
+  type Receipt,
 } from "./data";
 
 // The page's markup, written once at load. Nodes that change carry data-t
@@ -58,6 +66,7 @@ function header(): string {
 </div>
 <nav class="nav" aria-label="Sections">
 <a href="#flow">How it works</a>
+<a href="#receipts">Receipts</a>
 <a href="#demo">Demo</a>
 <a href="#security">Security</a>
 <a href="#live">Live on preprod</a>
@@ -149,7 +158,7 @@ const STEPS: { actor: keyof typeof ACTOR; title: string; text: string; fig: stri
   {
     actor: "agent",
     title: "Pay per call",
-    text: `The agent pays a data seller ${PAYMENT.price} ADA a call from its own wallet, a small float outside the vault. It runs by itself, one round every ${AGENT3.roundEvery}.`,
+    text: `The agent pays a data seller, a stand-in this project runs, ${PAYMENT.price} ADA a call from its own wallet, a small float outside the vault. It runs by itself, one round every ${AGENT3.roundEvery}.`,
     fig: String(PAYMENT.price),
     unit: "test ADA a call",
     proof: [TXS.payment],
@@ -215,6 +224,106 @@ ${items}
 <p class="pv">${AGENT3.wallet.toFixed(2)} <small>test ADA</small> + ${AGENT3.budget} <small>test ADA ${AGENT3.period}</small></p>
 <p class="pt">The most a stolen agent-3 key can take: its ${AGENT3.wallet.toFixed(2)} test ADA wallet plus ${AGENT3.budget} test ADA ${AGENT3.period}, until you freeze it. On preprod the freeze took ${FREEZE_SECONDS} seconds. Read on ${READ_AT}.</p>
 </div>
+</div>
+</section>`;
+}
+
+function addrLink(a: Addr, label = a.short): string {
+  return `<a class="hash" href="${a.href}" ${ext}><span>${esc(label)}</span><span class="tip"><span class="mono">${a.full}</span><b>Open on preprod.cardanoscan.io</b></span></a>`;
+}
+
+/** One receipt step, drawn with the five-step flow's own markup; its number jumps to it. */
+function receiptStep(n: number, actor: string, actorLabel: string, title: string, body: string, bad = false): string {
+  return `<li class="fs${bad ? " bad" : ""}" data-rx-step="${n}">
+<div class="rail"><button type="button" class="no" data-rx-go="${n}" aria-label="Jump to step ${n}, ${esc(title)}">${n}</button><span class="ln2" aria-hidden="true"><span></span></span></div>
+<div class="fc">
+<span class="actor ${actor}">${esc(actorLabel)}</span>
+<h3><span class="sr">Step ${n}: </span>${esc(title)}</h3>
+${body}
+</div>
+</li>`;
+}
+
+function receiptPanel(r: Receipt, i: number): string {
+  const status = r.answered ? `<span class="chip held">Answered</span>` : `<span class="chip frozen">Paid, no answer</span>`;
+  const steps = [
+    receiptStep(
+      1,
+      "agent",
+      ACTOR.agent,
+      "Asked for a quote",
+      `<p class="tx">The seller answered <b>HTTP 402</b> with its price and address: ${PAYMENT.price} test ADA to the demo seller.</p>
+<div class="pf"><span>Seller</span>${addrLink(SELLER)}</div>`,
+    ),
+    receiptStep(
+      2,
+      "chain",
+      ACTOR.chain,
+      "Paid the seller",
+      `<p class="fig">${f2(PAYMENT.price)} <small>test ADA, plus a ${f2(r.networkFee)} ADA network fee</small></p>
+<div class="pf"><span>Payment from ${esc(r.agent)}'s wallet</span>${hashLink(r.pay)}</div>`,
+    ),
+    receiptStep(
+      3,
+      "seller",
+      "The seller, a stand-in",
+      r.answered ? "Got its answer" : "Got nothing",
+      `<pre class="rx-code"><span class="rx-code-k ${r.answered ? "ok" : "bad"}">HTTP ${esc(r.code)}</span>${esc(r.body)}</pre>
+<p class="msg ${r.answered ? "warn" : "bad"}">${esc(r.note)}</p>
+<p class="rx-src">${esc(r.source)}</p>`,
+      !r.answered,
+    ),
+  ];
+  return `<div class="rx-panel" role="tabpanel" id="rx-p-${r.id}" aria-labelledby="rx-t-${r.id}" data-rx-panel="${r.id}"${i === 0 ? "" : " hidden"}>
+<div class="rx-meta"><span>${esc(r.agent)} · ${esc(r.when)}</span>${status}</div>
+<ol class="steps rx-steps">
+${steps.join("\n")}
+</ol>
+<div class="payoff rx-verify">
+<p class="pk">Check it yourself</p>
+<ol>
+<li><b>Open the payment</b><span>One output of exactly ${f2(PAYMENT.price)} ADA goes to the seller.</span>${hashLink(r.pay)}</li>
+<li><b>Check who paid</b><span>The sender is the agent's own wallet, which its vault refills.</span>${addrLink(WALLETS[r.agent], `${r.agent}'s wallet`)}</li>
+<li><b>Read the answer</b><span>Step 3 comes from this project's logs. An HTTP answer is not on chain.</span></li>
+<li><b>See every payment</b><span>All ${TALLY[0].fig}, from agent-1 and agent-3 only.</span>${addrLink(SELLER, "The seller's address")}</li>
+</ol>
+</div>
+</div>`;
+}
+
+function receipts(): string {
+  const tally = TALLY.map((t) => `<div class="rx-c${t.none ? " none" : ""}"><dt>${esc(t.unit)}</dt><dd>${esc(t.fig)}</dd><p>${esc(t.sub)}</p></div>`).join("\n");
+  const tabs = RECEIPTS.map(
+    (r, i) =>
+      `<button type="button" role="tab" class="jb${i === 0 ? " on" : ""}" id="rx-t-${r.id}" aria-controls="rx-p-${r.id}" aria-selected="${i === 0}" tabindex="${i === 0 ? 0 : -1}" data-rx-tab="${r.id}">${esc(r.tab)}</button>`,
+  ).join("\n");
+  const ladder = LADDER.map(
+    (l) => `<li class="lg rx-l"><span class="rx-lc"><span class="chip${l.cls ? ` ${l.cls}` : ""}">${esc(l.chip)}</span></span><b class="rx-lt">${esc(l.title)}</b><span class="tx">${esc(l.text)}</span></li>`,
+  ).join("\n");
+  return `<section id="receipts" class="sec flow rx">
+<div class="wrap">
+<div class="flow-head">
+<div>
+<p class="eyebrow">Receipts</p>
+<h2 class="h2 xl">What agents have paid for so far</h2>
+<p class="lede">Every payment here is a preprod transaction you can open. All of it is this project's own demo, in test ADA: no outside customer has used the vault yet.</p>
+</div>
+<button type="button" class="btn pri play" data-rx-play><span aria-hidden="true">▶</span> <span data-rx-play-label>Play a purchase</span></button>
+</div>
+<dl class="card rx-tally">
+${tally}
+</dl>
+<div class="rx-tabs" role="tablist" aria-label="Receipts">
+${tabs}
+</div>
+${RECEIPTS.map(receiptPanel).join("\n")}
+<div class="card rx-ladder">
+<h3>Who has used it so far</h3>
+<ul>
+${ladder}
+</ul>
+</div>
+<p class="rx-foot">Read from the chain on ${RECEIPTS_READ_AT}. The demo seller is a stand-in for a paid API, run by this project; it makes up the prices it returns.</p>
 </div>
 </section>`;
 }
@@ -516,6 +625,6 @@ ${DOCS.map((d) => `<a href="${d.href}" ${ext}>${esc(d.label)}</a>`).join("\n")}$
 
 /** `live`: this server also runs the live console, at /live. */
 export function pageHtml(live: boolean): string {
-  return [header(), hero(), flow(), problem(), demo(live), agents(), how(), security(), log(), earns(), footer(live)].join("\n");
+  return [header(), hero(), flow(), receipts(), problem(), demo(live), agents(), how(), security(), log(), earns(), footer(live)].join("\n");
 }
 
