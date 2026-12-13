@@ -80,7 +80,9 @@ describe.runIf(indexerUrl !== "" && hasBundledBlueprint())("prompt injections th
     const owner = await funded(["10", "300"]);
     const treasury = await funded(["5"]);
     const agentAda = await funded(["10"]);
-    const agentToken = await funded(["10"]);
+    // A token float pays every network fee and output's minimum ADA in ADA;
+    // the refill of twice the budget needs about 11 ADA before its scripts run.
+    const agentToken = await funded(["10", "20"]);
     const seller = await funded(["5"]);
     const attacker = await funded(["5"]);
     const minter = await funded(["10"]);

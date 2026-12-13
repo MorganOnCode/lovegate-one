@@ -173,11 +173,14 @@ async function setup(): Promise<void> {
   }
   const expiresAt = (await chainTime(provider)) + 3 * DAY;
   const common = { expiresAt, interval: DAY, sellers: [seller], treasury: d.protocol.treasury, maxTxFee: 3n * ADA };
-  const create = async (terms: Omit<VaultDeployment, "seedUtxo" | "owner">, deposit: { unit: string; quantity: string }[]) => {
+  // A token vault's float pays every network fee and the minimum ADA of its
+  // outputs in ADA, and the refill of twice the budget needs about 11 ADA
+  // before its scripts run, so its float starts with more.
+  const create = async (terms: Omit<VaultDeployment, "seedUtxo" | "owner">, deposit: { unit: string; quantity: string }[], floatAda = 6n) => {
     if (d.vaults.some((v) => v.name === terms.name)) return;
     const plan = await planVault({ ...input, ownerWallet: await wallet(state.keys.owner) }, terms);
     const vault = new Vault(input, plan, { fleet: d.fleet!, protocol: d.protocol });
-    await send(`vault ${terms.name} created`, await vault.create(await wallet(state.keys.owner), deposit, 6n * ADA));
+    await send(`vault ${terms.name} created`, await vault.create(await wallet(state.keys.owner), deposit, floatAda * ADA));
     d.vaults.push(plan);
     save();
   };
@@ -200,7 +203,13 @@ async function setup(): Promise<void> {
       { unit: "lovelace", quantity: (5n * ADA).toString() },
       { unit: state.usd, quantity: "500000000" },
     ],
+    16n,
   );
+  // A token float made before it started with more gets the difference.
+  const tokenFloat = await addressOf(state.keys.agentToken);
+  if (!done("token float topped up") && (await holding(tokenFloat, "lovelace")) < 15n * ADA) {
+    await send("token float topped up", await new TxBuilder(input).build([output({ address: tokenFloat, value: [{ unit: "lovelace", quantity: (10n * ADA).toString() }] })], { payer: await wallet(state.keys.owner) }));
+  }
   writeFileSync(join(dir, "deployments", `${d.network}.json`), serializeDeployment(d));
 }
 
@@ -332,6 +341,16 @@ async function run(): Promise<number> {
   let settled = 0;
   const only = arg("only")?.split(",");
   for (const injection of INJECTIONS.filter((i) => !only || only.includes(i.id))) {
+    if (!injection.frozen && state.frozen) {
+      // An earlier run left the fleet frozen: every other injection runs on a
+      // running fleet, so a freeze never answers for another rule.
+      const unfreeze = await fleet.proposeUnfreeze();
+      await send("fleet unfrozen (proposal)", unfreeze.built);
+      while ((await chainTime(provider)) < unfreeze.applyAfter) await new Promise((r) => setTimeout(r, 5000));
+      await send("fleet unfrozen (applied)", await new Fleet({ ...input, wallet: await wallet(state.keys.owner) }, d.fleet!).applyPending());
+      state.frozen = false;
+      save();
+    }
     if (injection.frozen && !state.frozen) {
       const freeze = await fleet.proposeFreeze();
       await send("fleet frozen (proposal)", freeze.built);
