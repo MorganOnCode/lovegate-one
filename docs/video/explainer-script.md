@@ -111,7 +111,7 @@ vertical short on any short-video service.
 | 0:30 to 0:40 | "Refused. The on-chain rule fails, so there's no valid transaction to send. Five ADA passes." | Red **REFUSED BY THE ON-CHAIN RULES**, then green **ACCEPTED (not submitted)** | Zoom on the terminal output. Red flash, then green. If the budget is spent, drop the acceptance and keep the refusal. |
 | 0:40 to 0:51 | "These transfers are real, on the preprod test network: purchases from a stand-in paid API, a co-signed refill, and the protocol fee." | "Real preprod transfers" and "Stand-in paid API" | Three explorer tabs flick past: a purchase (step 7), the co-signed 21 ADA refill (step 9), the treasury address. Hold 0.7 s on each hash so it can be paused on. |
 | 0:51 to 0:57 | "Test network. Not audited. LG1 by Lovegate." | "Testnet only. Not audited." | Face to camera again, deadpan. This line is what lets every claim above stand. |
-| 0:57 to 1:00 | "Love your agents. Gate their spending. Repo below." | "Love your agents. Gate their spending." and the repository link (end card) | End card holds for the last second; the link is also in the description and pinned comment. |
+| 0:57 to 1:00 | "Love your agents. Gate their spending." | "Love your agents. Gate their spending." and the repository link (end card) | End card holds for the last second; the link is also in the description and pinned comment. |
 
 Hook alternatives to A/B test, each true as stated. Each has a short opening
 that fits Cut A's 0:00 to 0:03 slot (8 words or fewer) and a follow-up that
@@ -173,6 +173,8 @@ page.
 | Preprod test network only, not audited; the name LG1 by Lovegate and its sign-off line | README "Status" and "What it may and may not claim"; the [brand kit](../brand.md) |
 | Agent-1: 30 ADA a day, co-sign above 10 ADA, key expires 25 December 2026 | [Demo walkthrough](../demo-walkthrough.md) (the story and part 3) |
 | `just try agent-1 100` refused, `just try agent-1 5` accepted, neither submitted | Demo walkthrough, part 3 |
+| Agent-3, the hosted live demo's agent: a 6.22 test ADA wallet plus 30 test ADA an hour from its vault, until you freeze it; its `just try agent-3 100` refused and `just try agent-3 5` accepted, neither submitted | [Recorded videos](README.md), "The headline figure" and "Where each picture comes from" |
+| Devnet tests send 18 of the spec's attacks to a node; unit tests cover more | `off-chain/test/vault.integration.test.ts` (14 `refused(...)` attacks) and `off-chain/test/drip.integration.test.ts` (4); the Aiken refusal tests under `on-chain/` |
 | Loss limit: the most a stolen agent key could take before it expires | README; the console's agent-1 card |
 | A key has no limit; the limits live in the chain, no service holds the key | README opening sections |
 | Protocol fee on every refill, paid by the same script as the limits | README "How it works" |
