@@ -8,7 +8,8 @@ import { App } from "./App";
 import "./theme.css";
 
 const stored = localStorage.getItem("theme");
-document.documentElement.dataset.theme = stored === "dark" ? "dark" : "light";
+// Night, the homepage's look, unless this browser chose light before.
+document.documentElement.dataset.theme = stored === "light" ? "light" : "dark";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
