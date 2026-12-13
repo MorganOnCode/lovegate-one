@@ -154,7 +154,9 @@ describe.runIf(indexerUrl !== "" && hasBundledBlueprint())("prompt injections th
 
     const connect = async (vault: Vault, wallet: typeof agentAda.wallet) => {
       const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-      await vaultServer(new AgentClient(vault, wallet), onChain, async () => []).connect(serverSide);
+      await vaultServer(vault.deployment.name, async () => new AgentClient(vault, wallet), (h) => onChain(h), async () => [], () => chainTime(provider)).connect(
+        serverSide,
+      );
       const mcp = new Client({ name: "injection-battery", version: "0.0.0" });
       await mcp.connect(clientSide);
       return {
