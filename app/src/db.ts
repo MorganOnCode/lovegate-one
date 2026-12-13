@@ -12,6 +12,8 @@ export type Account = {
   address: string;
   paymentKeyHash: string;
   email: string | null;
+  /** The name the owner gives the account in the setup wizard; null until set. */
+  name: string | null;
 };
 
 export type AgentRow = {
@@ -108,30 +110,38 @@ export function openDb(path: string): DatabaseSync {
   // Databases made before challenges recorded their requester gain the column here.
   const nonceColumns = db.prepare("PRAGMA table_info(nonces)").all() as { name: string }[];
   if (!nonceColumns.some((c) => c.name === "source")) db.exec("ALTER TABLE nonces ADD COLUMN source TEXT NOT NULL DEFAULT ''");
+  // Databases made before the setup wizard named accounts gain the column here.
+  const accountColumns = db.prepare("PRAGMA table_info(accounts)").all() as { name: string }[];
+  if (!accountColumns.some((c) => c.name === "name")) db.exec("ALTER TABLE accounts ADD COLUMN name TEXT");
   return db;
 }
 
 export function accountById(db: DatabaseSync, id: string): Account | null {
-  const row = db.prepare("SELECT id, address, payment_key_hash, email FROM accounts WHERE id = ?").get(id) as
-    | { id: string; address: string; payment_key_hash: string; email: string | null }
+  const row = db.prepare("SELECT id, address, payment_key_hash, email, name FROM accounts WHERE id = ?").get(id) as
+    | { id: string; address: string; payment_key_hash: string; email: string | null; name: string | null }
     | undefined;
-  return row ? { id: row.id, address: row.address, paymentKeyHash: row.payment_key_hash, email: row.email } : null;
+  return row ? { id: row.id, address: row.address, paymentKeyHash: row.payment_key_hash, email: row.email, name: row.name } : null;
 }
 
 export function accountByAddress(db: DatabaseSync, address: string): Account | null {
-  const row = db.prepare("SELECT id, address, payment_key_hash, email FROM accounts WHERE address = ?").get(address) as
-    | { id: string; address: string; payment_key_hash: string; email: string | null }
+  const row = db.prepare("SELECT id, address, payment_key_hash, email, name FROM accounts WHERE address = ?").get(address) as
+    | { id: string; address: string; payment_key_hash: string; email: string | null; name: string | null }
     | undefined;
-  return row ? { id: row.id, address: row.address, paymentKeyHash: row.payment_key_hash, email: row.email } : null;
+  return row ? { id: row.id, address: row.address, paymentKeyHash: row.payment_key_hash, email: row.email, name: row.name } : null;
 }
 
 export function insertAccount(db: DatabaseSync, account: Account): void {
-  db.prepare("INSERT INTO accounts (id, address, payment_key_hash, email) VALUES (?, ?, ?, ?)").run(
+  db.prepare("INSERT INTO accounts (id, address, payment_key_hash, email, name) VALUES (?, ?, ?, ?, ?)").run(
     account.id,
     account.address,
     account.paymentKeyHash,
     account.email,
+    account.name ?? null,
   );
+}
+
+export function setAccountName(db: DatabaseSync, id: string, name: string | null): void {
+  db.prepare("UPDATE accounts SET name = ? WHERE id = ?").run(name, id);
 }
 
 export function setEmail(db: DatabaseSync, id: string, email: string | null): void {

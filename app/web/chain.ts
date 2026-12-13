@@ -1,4 +1,4 @@
-import { BlockfrostProvider, BrowserWallet, YaciProvider, customNetwork, type UTxO } from "@meshsdk/core";
+import { BlockfrostProvider, BrowserWallet, MeshWallet, YaciProvider, customNetwork, deserializeAddress, type UTxO } from "@meshsdk/core";
 import {
   ADA_BUDGET,
   blockfrostThrough,
@@ -6,7 +6,9 @@ import {
   Fleet,
   bigintReplacer,
   bigintReviver,
+  ProtocolFee,
   Vault,
+  budgetLeft,
   chainTime,
   contextOf,
   feeConfigToData,
@@ -14,7 +16,9 @@ import {
   launchSettingsInstance,
   lossLimit,
   planVault,
+  vaultHistory,
   type DeploymentRecord,
+  type VaultHistory,
   type PendingCosign,
   type SettingsDeployment,
   type VaultDeployment,
@@ -162,7 +166,7 @@ export async function launchFleet(
 export async function fundVault(
   owner: Owner,
   agent: Agent,
-  limits: { maxSpendAda: number; periodHours: number; cosignAda: number; expiryDays: number; depositAda: number; floatAda: number; sellers: string[] },
+  limits: { maxSpendAda: number; periodHours: number; cosignAda: number; expiryDays: number; depositAda: number; floatAda: number; sellers?: string[] },
   protocol: SettingsDeployment & { treasury: string },
   fleet: SettingsDeployment,
   onStep: (step: Step) => void,
@@ -201,7 +205,7 @@ export async function fundVault(
     interval: limits.periodHours * 3_600_000,
     maxSpend: ada(limits.maxSpendAda),
     cosignAbove: ada(limits.cosignAda),
-    sellers: limits.sellers,
+    sellers: limits.sellers ?? [],
     treasury: protocol.treasury,
     maxTxFee: 3_000_000n,
   });
@@ -233,7 +237,8 @@ export async function readLoss(owner: Owner, protocol: SettingsDeployment & { tr
 // the new threshold, wait for the apply delay, then apply exactly that value.
 export async function steerFleet(owner: Owner, fleet: SettingsDeployment, kind: "freeze" | "unfreeze", onStep: (step: Step) => void): Promise<void> {
   const apiFleet = new Fleet({ provider: owner.provider, network: owner.network, wallet: owner.wallet as never }, fleet);
-  const verb = kind === "freeze" ? "freeze" : "unfreeze";
+  // People see pause and unpause; the fleet Settings call them freeze and unfreeze.
+  const verb = kind === "freeze" ? "pause" : "unpause";
   onStep({ id: kind, label: `Propose ${verb}`, state: "signing" });
   const proposed = kind === "freeze" ? await apiFleet.proposeFreeze() : await apiFleet.proposeUnfreeze();
   const hash = await send(owner, proposed.built);
@@ -244,7 +249,7 @@ export async function steerFleet(owner: Owner, fleet: SettingsDeployment, kind: 
   onStep({ id: `${kind}-apply`, label: `Apply ${verb}`, state: "signing" });
   const applied = await apiFleet.applyPending(undefined, proposed.value);
   const applyHash = await send(owner, applied);
-  await post("/api/chain/note", { txHash: applyHash, label: kind === "freeze" ? "Fleet frozen" : "Fleet unfrozen" });
+  await post("/api/chain/note", { txHash: applyHash, label: kind === "freeze" ? "Fleet paused" : "Fleet unpaused" });
   onStep({ id: `${kind}-apply`, label: `Apply ${verb}`, state: "done", detail: applyHash });
 }
 
@@ -300,4 +305,84 @@ export async function cosign(
   const txHash = await cosignAndSubmit(owner.wallet, vault, request, request.id);
   await seen(owner.provider, txHash);
   await post(`/api/approvals/${request.id}/submitted`, { txHash });
+}
+
+/** A chain reader with no wallet, for what the dashboard shows. */
+function readerInput(indexerUrl: string, clock: Clock) {
+  return { provider: new YaciProvider(indexerUrl), network: networkOf(clock) };
+}
+
+export type VaultView = {
+  name: string;
+  /** Budget lovelace the vault holds; null once the vault output is gone. */
+  balance: bigint | null;
+  /** Spent in the period containing now, read from the vault's rule state. */
+  spent: bigint;
+  left: bigint;
+  /** The most a stolen agent key could take from now to its expiry. */
+  loss: bigint | null;
+  history: VaultHistory | null;
+};
+
+/** Balance, this period's spend, loss limit and spend history of each vault, read from the chain. */
+export async function readVaults(
+  indexerUrl: string,
+  clock: Clock,
+  protocol: SettingsDeployment & { treasury: string },
+  fleet: SettingsDeployment,
+  deployments: unknown[],
+): Promise<VaultView[]> {
+  const input = readerInput(indexerUrl, clock);
+  const now = await chainTime(input.provider);
+  const ctx = contextOf({ network: "devnet", protocol, fleet, vaults: [], txs: [] });
+  return Promise.all(deployments.map(async (raw) => {
+    const d = readVault(raw);
+    const vault = new Vault(input, d, ctx);
+    const [state, history, floatUtxos] = await Promise.all([
+      vault.read().catch(() => null),
+      vaultHistory(vault, protocol.treasury).catch(() => null),
+      input.provider.fetchAddressUTxOs(d.float).catch(() => [] as UTxO[]),
+    ]);
+    const float = floatUtxos.flatMap((u: UTxO) => u.output.amount).filter((a) => a.unit === "lovelace").reduce((s, a) => s + BigInt(a.quantity), 0n);
+    if (!state) return { name: d.name, balance: null, spent: 0n, left: 0n, loss: null, history };
+    const left = budgetLeft(d, state.state, now);
+    return { name: d.name, balance: state.balance, spent: d.maxSpend - left, left, loss: lossLimit(d, state.state, now, float), history };
+  }));
+}
+
+/** The protocol fee the chain holds now: basis points and the lovelace floor. */
+export async function readFee(indexerUrl: string, clock: Clock, protocol: SettingsDeployment): Promise<{ rateBps: number; floor: bigint }> {
+  const fee = await new ProtocolFee(readerInput(indexerUrl, clock), protocol).read();
+  return { rateBps: fee.current.rateBps, floor: fee.current.floor };
+}
+
+/** Add lovelace from the owner's wallet to a live vault. One signature. */
+export async function depositToVault(
+  owner: Owner,
+  protocol: SettingsDeployment & { treasury: string },
+  fleet: SettingsDeployment,
+  current: VaultDeployment,
+  ada: number,
+): Promise<string> {
+  const deployment = readVault(current);
+  const vault = new Vault({ provider: owner.provider, network: owner.network }, deployment, contextOf({ network: "devnet", protocol, fleet, vaults: [], txs: [] }));
+  const built = await vault.deposit(owner.wallet as never, [{ unit: "lovelace", quantity: String(BigInt(Math.round(ada * 1_000_000))) }]);
+  const txHash = await send(owner, built);
+  await post("/api/chain/note", { txHash, label: `Deposit into ${deployment.name}` });
+  return txHash;
+}
+
+/**
+ * A new agent key, made in this browser. The words are shown to the owner
+ * once, for the agent's MCP settings; only the key hash and the float address
+ * go to the server.
+ */
+export async function makeAgentKey(networkId: number): Promise<{ words: string[]; keyHash: string; floatAddress: string }> {
+  const brewed = MeshWallet.brew();
+  const words = Array.isArray(brewed) ? brewed : brewed.split(" ");
+  const wallet = new MeshWallet({ networkId: networkId === 1 ? 1 : 0, key: { type: "mnemonic", words } });
+  const floatAddress = await wallet.getChangeAddress();
+  const keyHash = deserializeAddress(floatAddress).pubKeyHash;
+  if (!keyHash) throw new Error("The new agent key has no payment hash");
+  return { words, keyHash, floatAddress };
 }

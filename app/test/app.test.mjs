@@ -738,5 +738,58 @@ describe("recording a preprod transaction the provider has not caught up on", ()
       url = saved;
       await started.close();
     }
+describe("setup wizard and sessions", () => {
+  // Intent: HACK-146's approved spec: signed-out visitors land on the wizard,
+  // a signed-in owner with a live vault on the dashboard.
+  it("sends signed-out visitors and owners without a vault to the wizard", async () => {
+    const { entryFor } = await import("../dist/shared/session.js");
+    assert.equal(entryFor({ signedIn: false, vaults: 0 }), "wizard");
+    assert.equal(entryFor({ signedIn: false, vaults: 2 }), "wizard");
+    assert.equal(entryFor({ signedIn: true, vaults: 0 }), "wizard");
+    assert.equal(entryFor({ signedIn: true, vaults: 1 }), "dashboard");
+  });
+
+  it("answers a signed-out visit with no account", async () => {
+    const res = await fetch(`${url}/api/session`);
+    assert.deepEqual(await res.json(), { account: null });
+  });
+
+  // Intent: the spec's session statuses Live, Paused, Expired and Closed.
+  it("maps a vault, its key expiry and the fleet's frozen flag to a session status", async () => {
+    const { sessionStatus } = await import("../dist/shared/session.js");
+    const expiresAt = SPEC_NOW + 7 * 86_400_000;
+    assert.equal(sessionStatus({ hasVault: true, expiresAt, frozen: false, now: SPEC_NOW }), "Live");
+    assert.equal(sessionStatus({ hasVault: true, expiresAt, frozen: null, now: SPEC_NOW }), "Live");
+    assert.equal(sessionStatus({ hasVault: true, expiresAt, frozen: true, now: SPEC_NOW }), "Paused");
+    assert.equal(sessionStatus({ hasVault: true, expiresAt, frozen: true, now: expiresAt }), "Expired");
+    assert.equal(sessionStatus({ hasVault: false, expiresAt: null, frozen: true, now: SPEC_NOW }), "Closed");
+  });
+
+  // Intent: the spec's step 4 balance check: the deposit, the float, about 76
+  // tADA a vault sets aside, the launch fees and about 3 tADA of signing fees.
+  it("asks the wallet to cover the deposit and what the launch and vault need", async () => {
+    const { walletNeed } = await import("../dist/shared/session.js");
+    assert.equal(walletNeed({ depositAda: 500, floatAda: 10, hasProtocol: true, hasFleet: true }), 589_000_000n);
+    assert.equal(walletNeed({ depositAda: 500, floatAda: 10, hasProtocol: false, hasFleet: false }), 599_000_000n);
+  });
+
+  // Intent: the spec's step 3 saves the account name on the server.
+  it("saves the account name and refuses an empty one", async () => {
+    const { cookie } = await signedSession();
+    const empty = await fetch(`${url}/api/me`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ name: "   " }),
+    });
+    assert.equal(empty.status, 400);
+    const ok = await fetch(`${url}/api/me`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ name: "Team treasury" }),
+    });
+    assert.equal(ok.status, 200);
+    const me = await (await fetch(`${url}/api/me`, { headers: { cookie } })).json();
+    assert.equal(me.name, "Team treasury");
+    assert.equal(me.email, null);
   });
 });

@@ -10,6 +10,7 @@ import { fundOnDevnet, resolveNetwork, type ChainProvider } from "agentic-defi-o
 
 import { lovelaceToAda, previewLossLimit } from "./shared/loss.js";
 import { PRICE_USD_PER_AGENT } from "./shared/price.js";
+import { WIZARD_DEPOSITS } from "./shared/session.js";
 import { loadConfig, PRODUCT, tokenHash, type AppConfig } from "./config.js";
 import {
   accountByAddress,
@@ -34,6 +35,7 @@ import {
   readProtocol,
   setAgentToken,
   setApprovalStatus,
+  setAccountName,
   setEmail,
   takeNonce,
   writeChain,
@@ -58,6 +60,7 @@ const MAX_NONCES_PER_SOURCE = 20;
 const HEX64 = /^[0-9a-f]{64}$/;
 const KEY_HASH = /^[0-9a-f]{56}$/;
 const AGENT_NAME = /^[a-z0-9][a-z0-9-]{0,40}$/;
+const ACCOUNT_NAME_MAX = 60;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 // publicOrigin is the https address people reach this server at, behind a proxy that ends TLS.
@@ -184,7 +187,7 @@ async function api(ctx: Ctx, req: IncomingMessage, res: ServerResponse, path: st
   if (req.method === "POST" && path === "/api/chain/vault") return recordVault(ctx, req, res, account);
   if (req.method === "POST" && path === "/api/chain/closed") return recordClosed(ctx, req, res, account);
   if (req.method === "POST" && path === "/api/chain/note") return recordNote(ctx, req, res, account);
-  if (req.method === "POST" && path === "/api/devnet/fund") return fundSession(ctx, res, account);
+  if (req.method === "POST" && path === "/api/devnet/fund") return fundSession(ctx, req, res, account);
   send(res, 404, { error: "Not found" });
 }
 
@@ -262,7 +265,7 @@ async function session(ctx: Ctx, req: IncomingMessage, res: ServerResponse): Pro
   if (!(await verifySignData(address, payload, { signature, key }))) return send(res, 401, { error: "The wallet signature does not match this address" });
   let account = accountByAddress(ctx.db, address);
   if (!account) {
-    account = { id: randomBytes(16).toString("hex"), address, paymentKeyHash: paymentKeyHash(address), email: null };
+    account = { id: randomBytes(16).toString("hex"), address, paymentKeyHash: paymentKeyHash(address), email: null, name: null };
     insertAccount(ctx.db, account);
   }
   const token = randomBytes(32).toString("hex");
@@ -281,15 +284,24 @@ function signOut(ctx: Ctx, req: IncomingMessage, res: ServerResponse): void {
 async function patchMe(ctx: Ctx, req: IncomingMessage, res: ServerResponse, account: Account): Promise<void> {
   const body = await readBody(req);
   if (hasSecretField(body)) return send(res, 400, { error: "The server does not take a key" });
-  if (!("email" in body)) return send(res, 400, { error: "email is required" });
-  const email = body.email;
-  if (email === null || email === "") {
-    setEmail(ctx.db, account.id, null);
-    return send(res, 200, publicAccount({ ...account, email: null }));
+  if (!("email" in body) && !("name" in body)) return send(res, 400, { error: "email or name is required" });
+  let next = account;
+  if ("name" in body) {
+    const name = body.name;
+    if (name !== null && (typeof name !== "string" || name.trim().length === 0 || name.trim().length > ACCOUNT_NAME_MAX)) {
+      return send(res, 400, { error: `Name the account in 1 to ${ACCOUNT_NAME_MAX} characters` });
+    }
+    next = { ...next, name: typeof name === "string" ? name.trim() : null };
   }
-  if (typeof email !== "string" || !EMAIL.test(email) || email.length > 200) return send(res, 400, { error: "That email is not usable" });
-  setEmail(ctx.db, account.id, email);
-  send(res, 200, publicAccount({ ...account, email }));
+  if ("email" in body) {
+    const email = body.email;
+    if (email === null || email === "") next = { ...next, email: null };
+    else if (typeof email !== "string" || !EMAIL.test(email) || email.length > 200) return send(res, 400, { error: "That email is not usable" });
+    else next = { ...next, email };
+  }
+  if (next.name !== account.name) setAccountName(ctx.db, account.id, next.name);
+  if (next.email !== account.email) setEmail(ctx.db, account.id, next.email);
+  send(res, 200, publicAccount(next));
 }
 
 async function overview(ctx: Ctx, res: ServerResponse, account: Account): Promise<void> {
@@ -474,10 +486,18 @@ async function recordClosed(ctx: Ctx, req: IncomingMessage, res: ServerResponse,
   send(res, 200, { txHash });
 }
 
-async function fundSession(ctx: Ctx, res: ServerResponse, account: Account): Promise<void> {
+// The setup wizard's deposits. Funding for one adds the deposit plus 140 test ADA for the
+// launch fees, the float and the outputs a vault sets aside.
+async function fundSession(ctx: Ctx, req: IncomingMessage, res: ServerResponse, account: Account): Promise<void> {
   if (!ctx.config.indexerUrl || !ctx.config.provider) return send(res, 403, { error: "Test ADA comes from the Cardano testnet faucet on this network." });
-  // Three outputs so the later vault seed can be a UTxO that holds only ADA.
-  const txHash = await fundOnDevnet(ctx.config.provider as ChainProvider & Parameters<typeof fundOnDevnet>[0], account.address, ["80", "40", "20"]);
+  const body = await readBody(req);
+  const deposit = body.depositAda;
+  if (deposit !== undefined && (typeof deposit !== "number" || !(WIZARD_DEPOSITS as readonly number[]).includes(deposit))) {
+    return send(res, 400, { error: "depositAda must be 500, 1000 or 2500" });
+  }
+  // Several outputs so the later vault seed can be a UTxO that holds only ADA.
+  const ada = typeof deposit === "number" ? [String(deposit + 80), "40", "20"] : ["80", "40", "20"];
+  const txHash = await fundOnDevnet(ctx.config.provider as ChainProvider & Parameters<typeof fundOnDevnet>[0], account.address, ada);
   note(ctx, account.id, "Devnet funds for the owner address", txHash);
   send(res, 200, { txHash });
 }
@@ -591,7 +611,7 @@ function mcpConfig(origin: string, name: string, token: string) {
 }
 
 function publicAccount(account: Account) {
-  return { id: account.id, address: account.address, paymentKeyHash: account.paymentKeyHash, email: account.email };
+  return { id: account.id, address: account.address, paymentKeyHash: account.paymentKeyHash, email: account.email, name: account.name };
 }
 
 function publicAgent(agent: { id: string; name: string; keyHash: string; floatAddress: string; createdAt: string }) {

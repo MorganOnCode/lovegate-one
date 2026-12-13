@@ -1,0 +1,463 @@
+import { useEffect, useState, type ReactNode } from "react";
+
+import heroUrl from "../brand/cast/hero.png";
+import capsuleUrl from "../brand/cast/capsule.png";
+import rocketUrl from "../brand/cast/rocket.png";
+import { walletNeed } from "../src/shared/session";
+import { api, type Account, type Agent, type Config } from "./api";
+import { Wordmark } from "./brand";
+import { fundVault, launchFleet, makeAgentKey, ownerOf, type Step } from "./chain";
+import type { Live } from "./data";
+import { walletSignIn } from "./SignIn";
+import { Copy, Download, Steps, errorText, installedWallets, savePayeeNames, short, tada, upsert } from "./ui";
+
+// The seven-step setup from the Lovegate prototype (onboarding.html), on the
+// app's real calls: CIP-30 sign-in, the fleet launch, a funded vault and an
+// agent key made in this browser.
+
+const LABELS = ["Welcome", "Connect wallet", "Create account", "Fund it", "Set the limits", "Review and sign", "Done"];
+const UP_NEXT = [
+  "connect the wallet that will own the account.",
+  "create your free smart account.",
+  "fund the account with test ADA.",
+  "set what the agent may spend and who it may pay.",
+  "review the policy in plain words before you sign.",
+  "your agent gets its key and setup is done.",
+  "your dashboard, where the agent's first payment will appear.",
+];
+const NEXT_LABEL = ["Get started", "Continue", "Create account", "Continue", "Review", "Sign and start"];
+const DEPOSITS = [500, 1000, 2500];
+const PERIOD_HOURS = { hour: 1, day: 24, week: 168 } as const;
+// The agent's float: the address its key spends from, refilled from the vault.
+const FLOAT_ADA = 10;
+// Launching the fee settings and the fleet needs about this much in the wallet.
+// On the devnet the step that launches them adds enough for the largest deposit
+// too, so one funding covers the whole setup.
+const LAUNCH_NEED = 15_000_000n;
+
+type Period = keyof typeof PERIOD_HOURS;
+type Payee = { name: string; address: string };
+type Made = { agent: Agent; words: string[]; token: string; mcp: string };
+
+export function Wizard({ config, account, live, walletName, setWalletName, onSignedIn, onDone, startAt }: {
+  config: Config | null;
+  account: Account | null;
+  live: Live;
+  walletName: string;
+  setWalletName: (n: string) => void;
+  onSignedIn: (a: Account) => Promise<void>;
+  onDone: () => void;
+  startAt: number;
+}) {
+  const o = live.overview;
+  const [step, setStep] = useState(startAt);
+  const [reached, setReached] = useState(startAt);
+  const [accountName, setAccountName] = useState(account?.name ?? "Team treasury");
+  const [deposit, setDeposit] = useState(0);
+  const [budget, setBudget] = useState("100");
+  const [period, setPeriod] = useState<Period>("hour");
+  const [cosign, setCosign] = useState("25");
+  const [expiryDays, setExpiryDays] = useState(7);
+  const [payees, setPayees] = useState<Payee[]>([]);
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState("");
+  const [steps, setSteps] = useState<Step[]>([]);
+  const [made, setMade] = useState<Made | null>(null);
+  const [key, setKey] = useState<{ words: string[]; keyHash: string; floatAddress: string } | null>(null);
+  useEffect(() => { if (account?.name) setAccountName(account.name); }, [account?.name]);
+
+  const network = config?.chainWrites ? "Local devnet" : "Preprod";
+  const netShort = config?.chainWrites ? "Devnet" : "Preprod";
+  const balance = o?.ownerLovelace ? BigInt(o.ownerLovelace) : null;
+  const need = deposit ? walletNeed({ depositAda: deposit, floatAda: FLOAT_ADA, hasProtocol: Boolean(o?.protocol), hasFleet: Boolean(o?.fleet) }) : null;
+  const periodHours = PERIOD_HOURS[period];
+  const agentName = made?.agent.name ?? `agent-${(o?.agents.length ?? 0) + 1}`;
+  const payeeText = [...payees.map((p) => p.name), "its own float"].join(", ");
+
+  function go(n: number) {
+    setStep(n);
+    setReached((r) => Math.max(r, n));
+    setNotice("");
+    setSteps([]);
+  }
+
+  function check(): string {
+    if (step === 2 && !accountName.trim()) return "Give the account a name.";
+    if (step === 2 && account && !o?.fleet && (balance === null || balance < LAUNCH_NEED)) return `Your wallet needs about ${tada(LAUNCH_NEED)} tADA to create the account. Add test ADA first.`;
+    if (step === 3 && !deposit) return "Pick an amount to deposit.";
+    if (step === 3 && account && need !== null && (balance === null || balance < need)) return `Your wallet needs about ${tada(need)} tADA for this deposit, with what a vault sets aside and the fees. Add test ADA first.`;
+    if (step === 4 && !(Number(budget) > 0)) return "Enter a budget above zero.";
+    if (step === 4 && !(Number(cosign) >= 0)) return "Enter an ask-first amount of zero or more.";
+    if (step === 4 && Number(cosign) > Number(budget)) return "Ask me first above must be at most the budget.";
+    return "";
+  }
+
+  async function run(kind: string, work: () => Promise<void>) {
+    setBusy(kind);
+    setNotice("");
+    try {
+      await work();
+    } catch (e) {
+      setSteps((prev) => prev.map((s) => (s.state === "signing" || s.state === "waiting" ? { ...s, state: "error" } : s)));
+      setNotice(errorText(e, "The wallet step failed"));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function owner() {
+    if (!account) throw new Error("Connect your wallet at step 2 first.");
+    if (!config?.chainWrites || !config.indexerUrl || !o?.networkClock) throw new Error("This server has no chain connection for signing.");
+    const name = walletName || installedWallets()[0];
+    if (!name) throw new Error("Connect a CIP-30 wallet first.");
+    return ownerOf(name, account.address, config.indexerUrl, o.networkClock);
+  }
+
+  async function signIn(name: string) {
+    await run(`wallet:${name}`, async () => {
+      const me = await walletSignIn(name);
+      setWalletName(name);
+      await onSignedIn(me);
+    });
+  }
+
+  async function addTestAda(depositAda?: number) {
+    await run("fund", async () => {
+      await api("/api/devnet/fund", { method: "POST", body: JSON.stringify(depositAda ? { depositAda } : {}) });
+      await live.reload();
+    });
+  }
+
+  async function createAccount() {
+    await run("create", async () => {
+      await api<Account>("/api/me", { method: "PATCH", body: JSON.stringify({ name: accountName.trim() }) });
+      if (!o?.fleet) {
+        await launchFleet(await owner(), Boolean(o?.protocol), (s) => setSteps((prev) => upsert(prev, s)));
+      }
+      await live.reload();
+      go(3);
+    });
+  }
+
+  async function signAndStart() {
+    await run("sign", async () => {
+      if (!o?.protocol || !o.fleet) throw new Error("Create the account first.");
+      const signer = await owner();
+      let agentKey = key;
+      let registered = made;
+      if (!registered) {
+        agentKey = agentKey ?? (await makeAgentKey(config?.networkId ?? 0));
+        setKey(agentKey);
+        setSteps((prev) => upsert(prev, { id: "key", label: "Make the agent's key in this browser", state: "done", detail: `key hash ${agentKey!.keyHash.slice(0, 16)}` }));
+        const res = await api<{ agent: Agent; token: string; mcp: { mcpServers: { lg1: { env: Record<string, string> } } } }>("/api/agents", {
+          method: "POST",
+          body: JSON.stringify({ name: agentName, keyHash: agentKey.keyHash, floatAddress: agentKey.floatAddress }),
+        });
+        res.mcp.mcpServers.lg1.env.AGENT_MNEMONIC = agentKey.words.join(" ");
+        registered = { agent: res.agent, words: agentKey.words, token: res.token, mcp: JSON.stringify(res.mcp, null, 2) };
+        setMade(registered);
+      }
+      savePayeeNames(Object.fromEntries(payees.map((p) => [p.address, p.name])));
+      await fundVault(signer, registered.agent, {
+        maxSpendAda: Number(budget),
+        periodHours,
+        cosignAda: Number(cosign),
+        expiryDays,
+        depositAda: deposit,
+        floatAda: FLOAT_ADA,
+        sellers: payees.map((p) => p.address),
+      }, o.protocol as never, o.fleet as never, (s) => setSteps((prev) => upsert(prev, s)));
+      await live.reload();
+      go(6);
+    });
+  }
+
+  function next() {
+    const m = check();
+    if (m) return setNotice(m);
+    // Signed out, the steps that sign on chain wait for a wallet; the rest can be tried first.
+    if (step === 2 && !account) return go(3);
+    if (step === 5 && !account) return go(1);
+    if (step === 2) return void createAccount();
+    if (step === 5) return void signAndStart();
+    go(step + 1);
+  }
+
+  function restart() {
+    setDeposit(0);
+    setMade(null);
+    setKey(null);
+    setSteps([]);
+    setNotice("");
+    setStep(0);
+    setReached(account ? 2 : 0);
+  }
+
+  const fundHelp = (needed: bigint | null, depositAda?: number) => {
+    if (needed === null || balance === null || balance >= needed) return null;
+    return (
+      <div className="notice">
+        <p>Your wallet holds {tada(balance)} tADA. This needs about {tada(needed)}.</p>
+        {config?.chainWrites ? (
+          <div className="acts" style={{ marginTop: 10 }}>
+            <button className="btn sm light" disabled={busy !== ""} onClick={() => addTestAda(depositAda)}>{busy === "fund" ? "Adding test ADA" : "Add devnet test ADA"}</button>
+          </div>
+        ) : (
+          <p style={{ marginTop: 8 }}>Get free test ADA from the <a href="https://docs.cardano.org/cardano-testnets/tools/faucet" target="_blank" rel="noreferrer" style={{ color: "#6B4200" }}>Cardano testnet faucet</a> for <span className="mono">{account ? short(account.address) : "your address"}</span>{account && <> <Copy text={account.address} label="Copy address" /></>}</p>
+        )}
+      </div>
+    );
+  };
+
+  const pill = (on: boolean) => ({ "aria-pressed": on });
+  const setup: [string, string, boolean][] = [
+    ["Wallet", account ? `${walletName || "Wallet"} · ${short(account.address)}` : "", Boolean(account)],
+    ["Account", accountName, reached >= 3],
+    ["Balance", `${deposit} tADA`, reached >= 4 && deposit > 0],
+    ["Budget", `${budget} tADA per ${period}, ask first above ${cosign}`, reached >= 5],
+    ["Payees", payeeText, reached >= 5],
+    ["Key expiry", `${expiryDays} day${expiryDays === 1 ? "" : "s"} after you sign`, reached >= 5],
+  ];
+
+  let body: ReactNode = null;
+  if (step === 0) {
+    body = (
+      <div className="wz-step start">
+        <img className="mascot" src={heroUrl} alt="" aria-hidden="true" style={{ width: "min(280px, 80%)", height: "auto", alignSelf: "center" }} />
+        <h1 className="big">Welcome to LG1.</h1>
+        <p className="lead">In about two minutes you will have a smart account, and an agent key that can only spend inside limits you set. You stay in control the whole time.</p>
+        <ul className="pills">
+          <li style={{ background: "var(--t-blue)" }}>Free to open</li>
+          <li style={{ background: "var(--t-gold)" }}>{netShort} test funds</li>
+          <li style={{ background: "var(--t-mint)" }}>Revoke any time</li>
+        </ul>
+        {!account && <p className="fine">Already set up? <a href="#sign-in" onClick={(e) => { e.preventDefault(); go(1); }}>Sign in</a></p>}
+      </div>
+    );
+  } else if (step === 1) {
+    const wallets = installedWallets();
+    body = (
+      <div className="wz-step">
+        <h1>Connect your wallet</h1>
+        <p className="mu">This wallet becomes the owner. It can always override, pause or revoke the agent.</p>
+        <div className="wz-wallets">
+          {wallets.map((w) => {
+            const on = Boolean(account) && walletName === w;
+            return (
+              <button key={w} className="choice" {...pill(on)} disabled={busy !== ""} onClick={() => signIn(w)}>
+                <span>{w}</span><span>{busy === `wallet:${w}` ? "Sign the message in your wallet" : on ? "Connected" : "Connect"}</span>
+              </button>
+            );
+          })}
+        </div>
+        {wallets.length === 0 && <div className="notice">No CIP-30 wallet is installed in this browser. Install Lace or Eternl, then reload this page.</div>}
+        <p className="fine">Any CIP-30 browser wallet set to {config?.chainWrites ? "the local devnet" : "Preprod"} works. Your wallet signs a one-time message; LG1 never sees your keys.</p>
+      </div>
+    );
+  } else if (step === 2) {
+    body = (
+      <div className="wz-step">
+        <h1>Create your account</h1>
+        <p className="mu">A smart account holds the funds. There is no account fee; creating it takes {o?.fleet ? "no" : o?.protocol ? "one signature" : "two signatures"} in your wallet.</p>
+        <div className="field">
+          <label htmlFor="acct" className="label">Account name</label>
+          <input id="acct" type="text" maxLength={60} value={accountName} onChange={(e) => setAccountName(e.target.value)} />
+        </div>
+        <div className="facts">
+          <div><span>Owner</span><b>{walletName || "Not connected"}</b></div>
+          <div><span>Modules</span><b>agent_rule, recipient allow-list, fee_cap</b></div>
+          <div><span>Account fee</span><b>None</b></div>
+          {o?.fleet && <div><span>Fleet</span><b>On chain</b></div>}
+        </div>
+        {!account && <p className="fine">You can look through every step first. Creating the account on chain needs your wallet from step 2.</p>}
+        {account && !o?.fleet && fundHelp(LAUNCH_NEED, Math.max(...DEPOSITS))}
+        <Steps steps={steps} />
+      </div>
+    );
+  } else if (step === 3) {
+    body = (
+      <div className="wz-step">
+        <h1>Fund it</h1>
+        <p className="mu">Put test ADA in the account. The agent can only ever spend from here, never from your wallet.</p>
+        <div className="wz-deposits">
+          {DEPOSITS.map((d) => <button key={d} className="choice" {...pill(deposit === d)} onClick={() => { setDeposit(d); setNotice(""); }}>{d} tADA</button>)}
+        </div>
+        {deposit > 0 && balance !== null && need !== null && balance >= need && <p className="fine">Your wallet holds {tada(balance)} tADA, enough for this deposit with about 76 tADA a vault sets aside and the fees.</p>}
+        {fundHelp(need, deposit)}
+        <div className="tip">The deposit goes in when you sign at step 6. Tip: later you can keep most funds in a cold treasury and drip them in on a schedule, so the hot account never holds much.</div>
+      </div>
+    );
+  } else if (step === 4) {
+    body = (
+      <div className="wz-step">
+        <h1>Set the agent's limits</h1>
+        <div className="row">
+          <div className="field">
+            <label htmlFor="budget" className="label">Budget (tADA)</label>
+            <input id="budget" type="number" min={1} value={budget} onChange={(e) => setBudget(e.target.value)} />
+          </div>
+          <div className="field">
+            <label htmlFor="period" className="label">Every</label>
+            <select id="period" value={period} onChange={(e) => setPeriod(e.target.value as Period)}>
+              <option value="hour">Hour</option>
+              <option value="day">Day</option>
+              <option value="week">Week</option>
+            </select>
+          </div>
+        </div>
+        <div className="row">
+          <div className="field">
+            <label htmlFor="cosign" className="label">Ask me first above (tADA)</label>
+            <input id="cosign" type="number" min={0} value={cosign} onChange={(e) => setCosign(e.target.value)} />
+          </div>
+          <div className="field">
+            <label htmlFor="expiry" className="label">Key expires after</label>
+            <select id="expiry" value={expiryDays} onChange={(e) => setExpiryDays(Number(e.target.value))}>
+              <option value={1}>1 day</option>
+              <option value={7}>7 days</option>
+              <option value={30}>30 days</option>
+            </select>
+          </div>
+        </div>
+        <PayeePicker payees={payees} setPayees={setPayees} />
+        <div className="check">
+          <input id="alert" type="checkbox" disabled />
+          <label htmlFor="alert">Alert me when the agent spends fast <span className="mu">(comes with the hosted plan)</span></label>
+        </div>
+      </div>
+    );
+  } else if (step === 5) {
+    const feeLine = live.chain?.fee ? `${live.chain.fee.rateBps} bps on agent payments, min ${tada(live.chain.fee.floor)} tADA` : "Read from the chain at signing";
+    body = (
+      <div className="wz-step">
+        <h1>Review and sign</h1>
+        <div className="gold-box">Your agent may spend up to {budget} tADA every {period}, fees included. It may pay {payeeText}. Anything above {cosign} tADA waits for your signature. You can override, pause or revoke at any time.</div>
+        <div className="facts">
+          <div><span>Deposit</span><b>{deposit} tADA, plus a {FLOAT_ADA} tADA float for the agent</b></div>
+          <div><span>Key expires</span><b>{expiryDays} day{expiryDays === 1 ? "" : "s"} after you sign</b></div>
+          <div><span>Protocol fee</span><b>{feeLine}</b></div>
+          <div><span>Anything else</span><b>Needs your signature</b></div>
+        </div>
+        <p className="fine">Four signatures store this policy on-chain: add the agent to the fleet, apply that change, create and fund the vault, publish its reference scripts. The validator enforces it, not this app.</p>
+        {!account && <p className="fine">Signing needs your wallet: Connect a wallet to sign takes you to step 2, and your choices stay as they are.</p>}
+        <Steps steps={steps} />
+      </div>
+    );
+  } else {
+    body = (
+      <div className="wz-step start">
+        <img className="mascot" src={capsuleUrl} alt="" aria-hidden="true" style={{ width: 180, height: "auto", alignSelf: "center" }} />
+        <h1 className="big">Your agent has its key.</h1>
+        <p className="lead">{accountName} is live with {deposit} tADA. Load the session key into your agent through the MCP server and it can start paying inside its limits.</p>
+        {made ? (
+          <div className="secret" style={{ alignSelf: "stretch" }}>
+            <b>MCP settings for {made.agent.name}</b>
+            <span className="mu">Shown once. They hold the agent's key words and token; LG1 keeps neither. Paste them into your agent's MCP client.</span>
+            <pre>{made.mcp}</pre>
+            <div className="acts">
+              <Copy text={made.mcp} label="Copy settings" />
+              <Download text={made.mcp} file={`lg1-${made.agent.name}-mcp.json`} />
+              <Copy text={made.words.join(" ")} label="Copy key words" />
+              <Copy text={made.token} label="Copy token" />
+            </div>
+          </div>
+        ) : (
+          <p className="mu">This agent's settings were shown when it was made.</p>
+        )}
+        <div className="acts">
+          <button className="btn lg blue" onClick={onDone}>Open the dashboard</button>
+          <button className="btn lg" onClick={() => { setMade(null); setKey(null); setDeposit(0); go(3); }}>Run the wizard again</button>
+        </div>
+      </div>
+    );
+  }
+
+  const done = step === 6;
+  const pct = `${Math.round((100 * step) / 6)}%`;
+  return (
+    <div className="sky wz">
+      <header className="wz-top">
+        <Wordmark />
+        <div className="right">
+          <span className="mu">{done ? "Setup complete" : `Step ${step + 1} of 6`}</span>
+          {!done && <button className="btn sm" onClick={onDone}>See the dashboard</button>}
+          <button className="btn sm" onClick={restart}>Start over</button>
+        </div>
+      </header>
+      <div className="wz-body">
+        <nav className="wz-rail" aria-label="Setup steps">
+          {LABELS.map((l, i) => {
+            const open = i <= reached && !busy;
+            const cls = [i === step ? "cur" : "", i < step || done ? "done" : "", i <= reached ? "open" : ""].join(" ");
+            return (
+              <button key={l} className={cls} disabled={!open} aria-current={i === step ? "step" : undefined} onClick={() => { if (open && !done) { setStep(i); setNotice(""); } }}>
+                <span className="n">{i + 1}</span><span>{l}</span>
+              </button>
+            );
+          })}
+        </nav>
+        <div className="wz-dots" aria-hidden="true">
+          {LABELS.map((l, i) => <i key={l} className={i === step ? "cur" : i < step || done ? "done" : ""} />)}
+        </div>
+        <main className="wz-main">
+          {body}
+          {notice && <div role="status" className="notice">{notice}</div>}
+          {!done && (
+            <div className="wz-nav">
+              <button className="btn lg" disabled={step === 0 || busy !== ""} onClick={() => go(step - 1)}>Back</button>
+              <button className="next" disabled={busy !== ""} onClick={next}>
+                {busy === "create" ? "Creating" : busy === "sign" ? "Signing" : !account && step === 5 ? "Connect a wallet to sign" : !account && step === 2 ? "Continue" : NEXT_LABEL[step]}
+              </button>
+            </div>
+          )}
+          <div className="wz-progress">
+            <div className="meta"><span>{done ? "Setup complete" : `Step ${step + 1} of 6`}</span><span>{pct} done</span></div>
+            <div className="bar" role="img" aria-label="Setup progress"><i style={{ width: pct }} /></div>
+            <p>Up next: {UP_NEXT[step]}</p>
+          </div>
+        </main>
+        <aside className="wz-aside" aria-label="Your setup so far">
+          <div className="label" style={{ letterSpacing: ".08em" }}>Your setup so far</div>
+          {setup.map(([k, v, ok]) => (
+            <div className="item" key={k}><span>{k}</span><b className={ok && v ? "" : "not"}>{ok && v ? v : "Not yet"}</b></div>
+          ))}
+          <div className="item"><span>Network</span><b>{network}</b></div>
+          <img className="mascot" src={rocketUrl} alt="" aria-hidden="true" style={{ width: 110, height: "auto", alignSelf: "flex-end" }} />
+        </aside>
+      </div>
+    </div>
+  );
+}
+
+function PayeePicker({ payees, setPayees }: { payees: Payee[]; setPayees: (p: Payee[]) => void }) {
+  const [name, setName] = useState("");
+  const [address, setAddress] = useState("");
+  const [fail, setFail] = useState("");
+  function add() {
+    const a = address.trim();
+    if (!name.trim()) return setFail("Name the payee.");
+    if (!/^addr(_test)?1[0-9a-z]{20,}$/.test(a)) return setFail("Paste a Cardano address that starts with addr_test1.");
+    if (payees.some((p) => p.address === a)) return setFail("That address is already listed.");
+    setPayees([...payees, { name: name.trim(), address: a }]);
+    setName("");
+    setAddress("");
+    setFail("");
+  }
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      <div className="label">Who the agent may pay</div>
+      <div className="pills">
+        <span className="choice pill locked" aria-pressed="true" title="The agent's float is always allowed">Agent's float · always</span>
+        {payees.map((p) => (
+          <button key={p.address} className="choice pill" aria-pressed="true" onClick={() => setPayees(payees.filter((x) => x.address !== p.address))} aria-label={`Remove ${p.name}`}>{p.name} ×</button>
+        ))}
+      </div>
+      <div className="payee-add">
+        <div className="field small"><label htmlFor="pname" className="label">Payee name</label><input id="pname" value={name} onChange={(e) => setName(e.target.value)} placeholder="Vendor A" /></div>
+        <div className="field small addr"><label htmlFor="paddr" className="label">Address</label><input id="paddr" className="mono" value={address} onChange={(e) => setAddress(e.target.value)} placeholder="addr_test1…" /></div>
+        <button className="btn sq raised" type="button" onClick={add}>Add payee</button>
+      </div>
+      {fail && <p className="fine" role="status" style={{ color: "#FFB4B4" }}>{fail}</p>}
+    </div>
+  );
+}
