@@ -15,8 +15,9 @@ agents, gate their spending.
 Each character keeps one rule, so the names are a way to remember the rules.
 Orbit is the agent and spends inside its budget. Nest is the cold treasury and
 stays offline. Dash is the drip from Nest into the vault. Pinch is a payee on
-the list. Boo is a stolen key, whose vault payments bounce off the gate; it can
-still spend the float. Keeper, the guardian that can only pause, is still being
+the list. Boo is a stolen agent key: vault payments off the list or past the
+budget bounce off the gate, but it can still refill the float inside the budget
+and spend it. A stolen owner key is outside the loss limit. Keeper, the guardian that can only pause, is still being
 built; today the owner freezes. Scout, Fluff, Astro and Snap are a fleet: one
 freeze stops all four vaults paying, though not what is already in a float.
 
@@ -63,8 +64,8 @@ One vault per agent: an unmodified library smart wallet. Every agent spend runs
 our `agent_rule` plus three library rules. Refills go to a small hot float that
 pays sellers; each refill also pays the protocol fee. The fee sits in the same
 script as the limits, so an owner who strips the fee also strips the limits.
-The strip under the diagram is the gate scene in three beats: a payment inside
-the budget passes, one over the budget bounces back, and a freeze pauses every
+The strip under the diagram is the gate scene in three beats: a small payment
+inside the budget and under the co-sign amount passes on the agent's key alone, one over the budget bounces back, and a freeze pauses every
 agent's vault payments.
 
 ## 8. The promise, in dollars (1:30)
