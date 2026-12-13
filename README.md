@@ -610,8 +610,9 @@ inside that window.
 It shares the operator commands' deployment record and co-sign queue, so
 `just cosign <id>` in `off-chain/` approves a refill it queued. It reads the
 vault's record again on every tool call, from the app or from `deployments/`,
-so a running server follows a limit change without a restart. If that read
-fails, it keeps the record it read last. The server
+so a running server follows a limit change without a restart. It takes only
+a record of the vault it started with, not a new vault funded under the same
+name. If that read fails or stalls, it keeps the record it read last. The server
 process gets only this agent's key; it never reads the owner's or the
 protocol's.
 

@@ -1,6 +1,25 @@
-import { AgentClient, type ChainInput, contextOf, type DeploymentRecord, Vault, type VaultDeployment } from "agentic-defi-off-chain";
+import {
+  AgentClient,
+  type ChainInput,
+  contextOf,
+  type DeploymentRecord,
+  Vault,
+  type VaultDeployment,
+  walletHashOf,
+} from "agentic-defi-off-chain";
 
 export type VaultRecord = { record: DeploymentRecord; vault: VaultDeployment };
+
+/**
+ * Which vault a record names: its network and its smart wallet's script hash
+ * (seed, owner and fleet). A limit change keeps both (Vault.changeLimits
+ * refuses otherwise); a vault the owner closed and funded again under the
+ * same name has another seed. Throws when the record has no fleet, as the
+ * vault cannot be built without it.
+ */
+function identityOf({ record, vault }: VaultRecord): string {
+  return `${record.network}:${walletHashOf(vault, contextOf(record))}`;
+}
 
 /**
  * Vault `name` as the newest record names it, read again on every call.
@@ -11,11 +30,15 @@ export type VaultRecord = { record: DeploymentRecord; vault: VaultDeployment };
  * its own budget state (decodeBudgetState refuses it) until the server is
  * restarted.
  *
- * A failed read, or a record that no longer lists the vault, keeps the last
- * one read, `first` at start: before, a running server never needed its
- * record source after start, and an app that is down for a moment must not
- * stop the agent. The record holds no authority of its own; the chain
- * enforces the limits whatever record the server holds.
+ * Only a record of the vault the server started with is taken: a replacement
+ * under the same name is another vault, which this process was never started
+ * for. A failed read, a record that no longer lists the vault or names
+ * another one keeps the last record taken, `first` at start: before, a
+ * running server never needed its record source after start, and an app that
+ * is down for a moment must not stop the agent. Reads can overlap and answer
+ * out of order, so an answer older than the record already taken is dropped.
+ *
+ * Throws at once when `first` cannot be built into a vault (no fleet).
  */
 export function latestVault(
   load: () => Promise<DeploymentRecord | null>,
@@ -23,13 +46,21 @@ export function latestVault(
   first: VaultRecord,
   warn: (message: string) => void,
 ): () => Promise<VaultRecord> {
+  const pinned = identityOf(first);
   let last = first;
+  let started = 0;
+  let taken = 0;
   return async () => {
+    const turn = ++started;
     try {
       const record = await load();
       const vault = record?.vaults.find((v) => v.name === name);
       if (!record || !vault) throw new Error(`the record no longer lists vault ${name}`);
-      last = { record, vault };
+      if (identityOf({ record, vault }) !== pinned) throw new Error(`the record's vault ${name} is not the vault this server started with`);
+      if (turn > taken) {
+        last = { record, vault };
+        taken = turn;
+      }
     } catch (err) {
       warn(`Could not read vault ${name} again, so the server keeps the record it read before: ${err instanceof Error ? err.message : String(err)}`);
     }

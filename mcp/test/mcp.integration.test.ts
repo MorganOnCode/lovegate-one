@@ -133,6 +133,7 @@ describe.runIf(indexerUrl !== "" && hasBundledBlueprint())("agent vault MCP serv
         ...queued.map((p) => queueRow("ee".repeat(32), JSON.stringify(p))),
         queueRow("ff".repeat(32), "{ not json"),
       ],
+      () => chainTime(provider),
     );
     const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
     await server.connect(serverSide);

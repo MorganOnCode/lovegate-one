@@ -13,11 +13,15 @@ export async function postApproval(url: string, token: string, pending: PendingC
   if (!res.ok) throw new Error(`The app did not take the co-sign request (${res.status})`);
 }
 
-/** The vault record the app stored for this agent's token, still as JSON. */
-export async function loadConnectedDeployment(approvalsUrl: string, token: string, fetchImpl: typeof fetch = fetch): Promise<unknown> {
+/**
+ * The vault record the app stored for this agent's token, still as JSON.
+ * `timeoutMs` bounds the whole read, body included.
+ */
+export async function loadConnectedDeployment(approvalsUrl: string, token: string, fetchImpl: typeof fetch = fetch, timeoutMs?: number): Promise<unknown> {
   const origin = new URL(approvalsUrl).origin;
   const res = await fetchImpl(`${origin}/api/agent/deployment`, {
     headers: { authorization: `Bearer ${token}` },
+    ...(timeoutMs === undefined ? {} : { signal: AbortSignal.timeout(timeoutMs) }),
   });
   if (!res.ok) throw new Error(`The app did not return the vault (${res.status})`);
   const body = (await res.json()) as { record: unknown };
@@ -25,8 +29,8 @@ export async function loadConnectedDeployment(approvalsUrl: string, token: strin
 }
 
 /** The same record, with its amounts read back as bigints. */
-export async function loadConnectedRecord(approvalsUrl: string, token: string, fetchImpl: typeof fetch = fetch): Promise<DeploymentRecord> {
-  return parseDeployment(JSON.stringify(await loadConnectedDeployment(approvalsUrl, token, fetchImpl)));
+export async function loadConnectedRecord(approvalsUrl: string, token: string, fetchImpl: typeof fetch = fetch, timeoutMs?: number): Promise<DeploymentRecord> {
+  return parseDeployment(JSON.stringify(await loadConnectedDeployment(approvalsUrl, token, fetchImpl, timeoutMs)));
 }
 
 export function approvalPosterFromEnv(env: NodeJS.ProcessEnv = process.env): ((p: PendingCosign) => Promise<void>) | undefined {

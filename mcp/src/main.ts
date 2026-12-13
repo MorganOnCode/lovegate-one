@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import type { DeploymentRecord, PendingCosign } from "agentic-defi-off-chain";
+import { chainTime, type DeploymentRecord, type PendingCosign } from "agentic-defi-off-chain";
 import {
   createProvider,
   deploymentName,
@@ -15,7 +15,7 @@ import {
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 
 import { approvalPosterFromEnv, loadConnectedRecord } from "./approvals.js";
-import { latestClient, latestVault } from "./latest.js";
+import { latestClient, latestVault, type VaultRecord } from "./latest.js";
 import { vaultServer } from "./server.js";
 import { spendWindow } from "./window.js";
 
@@ -25,6 +25,10 @@ import { spendWindow } from "./window.js";
 // connection files and the provider key file (never off-chain/.env.local,
 // which holds the owner's and the protocol's keys) and takes the one key from AGENT_MNEMONIC, never the
 // agent key file. Stdout carries the protocol: say nothing on it.
+
+// A record read again during a tool call gives up after this long and the
+// call goes on with the last record, well inside an MCP client's call timeout.
+const REFRESH_TIMEOUT_MS = 5_000;
 
 const name = process.argv[2] ?? process.env.VAULT_NAME;
 if (!name) {
@@ -37,9 +41,9 @@ const network = await resolveNetwork(env, provider);
 const approvalsUrl = process.env.APP_APPROVALS_URL?.trim();
 const agentToken = process.env.APP_AGENT_TOKEN?.trim();
 const connected = approvalsUrl && agentToken ? { approvalsUrl, agentToken } : null;
-const load = async (): Promise<DeploymentRecord | null> =>
+const load = async (timeoutMs?: number): Promise<DeploymentRecord | null> =>
   connected
-    ? await loadConnectedRecord(connected.approvalsUrl, connected.agentToken)
+    ? await loadConnectedRecord(connected.approvalsUrl, connected.agentToken, fetch, timeoutMs)
     : loadDeployment(deploymentName(env));
 const d = await load().catch((err: unknown) => {
   console.error(err instanceof Error ? err.message : String(err));
@@ -56,6 +60,13 @@ if (!mnemonic) {
   console.error(`AGENT_MNEMONIC is not set: start the server with just -f mcp/Justfile serve ${name}`);
   process.exit(1);
 }
+let current: () => Promise<VaultRecord>;
+try {
+  current = latestVault(() => load(REFRESH_TIMEOUT_MS), name, { record: d, vault: v }, (message) => console.error(message));
+} catch (err) {
+  console.error(err instanceof Error ? err.message : String(err));
+  process.exit(1);
+}
 const input = { provider, network, ...spendWindow(env.provider.kind) };
 const wallet = await walletFromMnemonic(provider, env.networkId, mnemonic);
 const fileQueue = queueWriter(d);
@@ -64,6 +75,11 @@ const onCosign = async (p: PendingCosign) => {
   await fileQueue(p);
   if (remote) await remote(p);
 };
-const current = latestVault(load, name, { record: d, vault: v }, (message) => console.error(message));
 const client = latestClient(current, input, wallet, { onCosign });
-await vaultServer(name, client, (h, vault) => waitForRefill(provider, h, vault), async () => readPendingQueue(d)).connect(new StdioServerTransport());
+await vaultServer(
+  name,
+  client,
+  (h, vault) => waitForRefill(provider, h, vault),
+  async () => readPendingQueue(d),
+  () => chainTime(provider),
+).connect(new StdioServerTransport());

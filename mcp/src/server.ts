@@ -1,4 +1,4 @@
-import { type AgentClient, chainTime, failureText, type PayResult, type QueueRow, type RefillResult, type Vault } from "agentic-defi-off-chain";
+import { type AgentClient, failureText, type PayResult, type QueueRow, type RefillResult, type Vault } from "agentic-defi-off-chain";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
@@ -62,13 +62,15 @@ function payView(r: PayResult) {
  * refill can be read at that vault's float and vault addresses; vault_refill
  * and vault_pay wait for a refill before answering or paying from the float.
  * `pending` reads the owner's co-sign queue, the one `onCosign` writes to,
- * each file checked on its own (readPendingQueue in the off-chain package).
+ * each file checked on its own (readPendingQueue in the off-chain package),
+ * and `now` the chain's time; neither depends on the vault's limits.
  */
 export function vaultServer(
   name: string,
   client: () => Promise<AgentClient>,
   wait: (txHash: string, vault: Vault) => Promise<void>,
   pending: () => Promise<QueueRow[]>,
+  now: () => Promise<number>,
 ): McpServer {
   const server = new McpServer({ name: "agent-vault", version: "0.0.0" });
 
@@ -151,7 +153,7 @@ export function vaultServer(
     },
     async () =>
       guarded(async () => {
-        const now = await chainTime((await client()).vault.input.provider);
+        const at = await now();
         const rows = (await pending()).filter((r) => r.vault === undefined || r.vault === name);
         return {
           pending: rows.flatMap(({ id, request: p }) =>
@@ -164,7 +166,7 @@ export function vaultServer(
                     unit: p.unit,
                     to: p.to,
                     validUntil: new Date(p.validUntil).toISOString(),
-                    expired: now >= p.validUntil,
+                    expired: at >= p.validUntil,
                   },
                 ]
               : [],
