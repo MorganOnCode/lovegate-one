@@ -50,6 +50,9 @@ export function useLive(config: Config | null, signedIn: boolean): Live {
     if (!signedIn) {
       setOverview(null);
       setChain(null);
+      setApprovals([]);
+      setActivity([]);
+      setError("");
       return;
     }
     try {

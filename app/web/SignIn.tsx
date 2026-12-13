@@ -18,7 +18,8 @@ export async function walletSignIn(name: string): Promise<Account> {
 /**
  * Sign-in for people already in the app. Nothing in LG1 waits on it: the
  * wizard and the dashboard open signed out, and only a step that signs on
- * chain or reads an owner's own record needs a session.
+ * chain or reads an owner's own record needs a session. Each way to sign in
+ * is one panel on this page, all ending in onSignedIn with the account.
  */
 export function SignInPage({ setWalletName, onSignedIn }: { setWalletName: (n: string) => void; onSignedIn: (a: Account) => Promise<void> }) {
   const [busy, setBusy] = useState("");
@@ -54,7 +55,6 @@ export function SignInPage({ setWalletName, onSignedIn }: { setWalletName: (n: s
         {wallets.length === 0 && <p className="mu">No CIP-30 wallet is installed in this browser. Install Lace or Eternl, then reload this page.</p>}
         {fail && <div role="alert" className="err">{fail}</div>}
       </section>
-      {/* Email sign-in with a one-time code goes here, as a second panel beside the wallet one. */}
     </div>
   );
 }

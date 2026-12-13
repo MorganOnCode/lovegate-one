@@ -739,8 +739,8 @@ describe("recording a preprod transaction the provider has not caught up on", ()
       await started.close();
     }
 describe("setup wizard and sessions", () => {
-  // Intent: HACK-146's approved spec: signed-out visitors land on the wizard,
-  // a signed-in owner with a live vault on the dashboard.
+  // Intent: the approved app plan: signed-out visitors land on the setup
+  // wizard, a signed-in owner with a live vault on the dashboard.
   it("sends signed-out visitors and owners without a vault to the wizard", async () => {
     const { entryFor } = await import("../dist/shared/session.js");
     assert.equal(entryFor({ signedIn: false, vaults: 0 }), "wizard");

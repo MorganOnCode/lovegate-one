@@ -25,6 +25,9 @@ export function entryFor(input: { signedIn: boolean; vaults: number }): "wizard"
   return input.signedIn && input.vaults > 0 ? "dashboard" : "wizard";
 }
 
+/** The setup wizard's deposit choices, in whole tADA. */
+export const WIZARD_DEPOSITS = [500, 1000, 2500] as const;
+
 /**
  * Lovelace the owner's wallet must hold before the vault step: the deposit,
  * the float, about 76 test ADA a vault sets aside (75.48: stake deposits and

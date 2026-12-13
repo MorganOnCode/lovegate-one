@@ -3,17 +3,13 @@ import { useEffect, useState, type ReactNode } from "react";
 import heroUrl from "../brand/cast/hero.png";
 import capsuleUrl from "../brand/cast/capsule.png";
 import rocketUrl from "../brand/cast/rocket.png";
-import { walletNeed } from "../src/shared/session";
+import { WIZARD_DEPOSITS, walletNeed } from "../src/shared/session";
 import { api, type Account, type Agent, type Config } from "./api";
 import { Wordmark } from "./brand";
 import { fundVault, launchFleet, makeAgentKey, ownerOf, type Step } from "./chain";
 import type { Live } from "./data";
 import { walletSignIn } from "./SignIn";
 import { Copy, Download, Steps, errorText, installedWallets, savePayeeNames, short, tada, upsert } from "./ui";
-
-// The seven-step setup from the Lovegate prototype (onboarding.html), on the
-// app's real calls: CIP-30 sign-in, the fleet launch, a funded vault and an
-// agent key made in this browser.
 
 const LABELS = ["Welcome", "Connect wallet", "Create account", "Fund it", "Set the limits", "Review and sign", "Done"];
 const UP_NEXT = [
@@ -26,7 +22,7 @@ const UP_NEXT = [
   "your dashboard, where the agent's first payment will appear.",
 ];
 const NEXT_LABEL = ["Get started", "Continue", "Create account", "Continue", "Review", "Sign and start"];
-const DEPOSITS = [500, 1000, 2500];
+const DEPOSITS = WIZARD_DEPOSITS;
 const PERIOD_HOURS = { hour: 1, day: 24, week: 168 } as const;
 // The agent's float: the address its key spends from, refilled from the vault.
 const FLOAT_ADA = 10;
@@ -64,6 +60,8 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
   const [steps, setSteps] = useState<Step[]>([]);
   const [made, setMade] = useState<Made | null>(null);
   const [key, setKey] = useState<{ words: string[]; keyHash: string; floatAddress: string } | null>(null);
+  // "" makes a new key in this browser; otherwise the id of an agent registered with keygen.
+  const [useAgent, setUseAgent] = useState("");
   useEffect(() => { if (account?.name) setAccountName(account.name); }, [account?.name]);
 
   const network = config?.chainWrites ? "Local devnet" : "Preprod";
@@ -71,7 +69,12 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
   const balance = o?.ownerLovelace ? BigInt(o.ownerLovelace) : null;
   const need = deposit ? walletNeed({ depositAda: deposit, floatAda: FLOAT_ADA, hasProtocol: Boolean(o?.protocol), hasFleet: Boolean(o?.fleet) }) : null;
   const periodHours = PERIOD_HOURS[period];
-  const agentName = made?.agent.name ?? `agent-${(o?.agents.length ?? 0) + 1}`;
+  // Agents registered with a key from their own machine that never had a vault.
+  // A revoked agent stays out: its key was meant to stop working.
+  const closed = new Set(live.activity.map((a) => /^Vault (\S+) closed$/.exec(a.label)?.[1]).filter(Boolean));
+  const spare = (o?.agents ?? []).filter((a) => !o?.vaults.some((v) => v.name === a.name) && !closed.has(a.name));
+  const chosen = spare.find((a) => a.id === useAgent);
+  const agentName = made?.agent.name ?? chosen?.name ?? `agent-${(o?.agents.length ?? 0) + 1}`;
   const payeeText = [...payees.map((p) => p.name), "its own float"].join(", ");
 
   function go(n: number) {
@@ -145,6 +148,10 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
       const signer = await owner();
       let agentKey = key;
       let registered = made;
+      if (!registered && chosen) {
+        registered = { agent: chosen, words: [], token: "", mcp: "" };
+        setMade(registered);
+      }
       if (!registered) {
         agentKey = agentKey ?? (await makeAgentKey(config?.networkId ?? 0));
         setKey(agentKey);
@@ -319,6 +326,15 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
             </select>
           </div>
         </div>
+        {spare.length > 0 && (
+          <div className="field">
+            <label htmlFor="agentkey" className="label">Agent key</label>
+            <select id="agentkey" value={useAgent} onChange={(e) => setUseAgent(e.target.value)}>
+              <option value="">Make a new key in this browser</option>
+              {spare.map((a) => <option key={a.id} value={a.id}>Use {a.name}, made on its own machine</option>)}
+            </select>
+          </div>
+        )}
         <PayeePicker payees={payees} setPayees={setPayees} />
         <div className="check">
           <input id="alert" type="checkbox" disabled />
@@ -349,7 +365,8 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
         <img className="mascot" src={capsuleUrl} alt="" aria-hidden="true" style={{ width: 180, height: "auto", alignSelf: "center" }} />
         <h1 className="big">Your agent has its key.</h1>
         <p className="lead">{accountName} is live with {deposit} tADA. Load the session key into your agent through the MCP server and it can start paying inside its limits.</p>
-        {made ? (
+        {made && made.words.length === 0 && <p className="mu">{made.agent.name} keeps the key made on its own machine. Its MCP settings were shown when you registered it.</p>}
+        {made && made.words.length > 0 ? (
           <div className="secret" style={{ alignSelf: "stretch" }}>
             <b>MCP settings for {made.agent.name}</b>
             <span className="mu">Shown once. They hold the agent's key words and token; LG1 keeps neither. Paste them into your agent's MCP client.</span>
@@ -361,12 +378,10 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
               <Copy text={made.token} label="Copy token" />
             </div>
           </div>
-        ) : (
-          <p className="mu">This agent's settings were shown when it was made.</p>
-        )}
+        ) : null}
         <div className="acts">
           <button className="btn lg blue" onClick={onDone}>Open the dashboard</button>
-          <button className="btn lg" onClick={() => { setMade(null); setKey(null); setDeposit(0); go(3); }}>Run the wizard again</button>
+          <button className="btn lg" onClick={() => { setMade(null); setKey(null); setUseAgent(""); setDeposit(0); go(3); }}>Run the wizard again</button>
         </div>
       </div>
     );

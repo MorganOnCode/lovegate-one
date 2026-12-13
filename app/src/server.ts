@@ -43,6 +43,7 @@ import {
   type Account,
   type ChainRecord,
 } from "./db.js";
+import { WIZARD_DEPOSITS } from "./shared/session.js";
 import { paymentAddress, paymentKeyHash, verifySignData } from "./verify.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -486,8 +487,8 @@ async function recordClosed(ctx: Ctx, req: IncomingMessage, res: ServerResponse,
   send(res, 200, { txHash });
 }
 
-// The setup wizard's deposits. Funding for one adds the deposit plus 140 test ADA for the
-// launch fees, the float and the outputs a vault sets aside.
+// Funding for a wizard deposit adds the deposit plus 140 test ADA for the launch fees, the
+// float and the outputs a vault sets aside.
 async function fundSession(ctx: Ctx, req: IncomingMessage, res: ServerResponse, account: Account): Promise<void> {
   if (!ctx.config.indexerUrl || !ctx.config.provider) return send(res, 403, { error: "Test ADA comes from the Cardano testnet faucet on this network." });
   const body = await readBody(req);

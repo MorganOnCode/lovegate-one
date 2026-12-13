@@ -9,10 +9,6 @@ import { changeLimits, closeVault, cosign, depositToVault, ownerOf, steerFleet, 
 import { ROLE_COLOR, trail, trailCsv, type Live, type Role } from "./data";
 import { Copy, Download, Steps, day, errorText, installedWallets, payeeNames, periodWord, short, tada, upsert, useNow } from "./ui";
 
-// The dashboard screens from the Lovegate prototype (dashboard.html), on the
-// chain: Dashboard, Sessions, Approvals and Activity trail, with Agents, Plan
-// and billing, and Settings in the same shell.
-
 type Props = { config: Config | null; live: Live; account: Account | null; walletName: string };
 
 /** One signing action at a time, with its live steps, result line and error. */
@@ -178,11 +174,9 @@ export function SessionsPage(props: Props) {
   const raise = (name: string) => act.run(`raise:${name}`, async (onStep) => {
     const v = o!.vaults.find((x) => x.name === name)!;
     onStep({ id: "limits", label: "Raise the budget by 100 tADA", state: "signing" });
-    const remaining = Math.max(1, Math.ceil((Number(v.expiresAt) - Date.now()) / 86_400_000));
     const tx = await changeLimits(await owner(), o!.protocol as never, o!.fleet as never, v, {
       maxSpendAda: Number(v.maxSpend) / 1_000_000 + 100,
       cosignAda: Number(v.cosignAbove) / 1_000_000,
-      expiryDays: remaining,
     });
     onStep({ id: "limits", label: "Raise the budget by 100 tADA", state: "done", detail: tx });
     return `${name} may now spend ${tada(BigInt(v.maxSpend) + 100_000_000n)} tADA every ${periodWord(Number(v.interval))}.`;

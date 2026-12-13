@@ -9,7 +9,7 @@ export function installedWallets(): string[] {
   return Object.entries(cardano).filter(([, w]) => typeof w?.enable === "function").map(([name]) => name);
 }
 
-/** tADA to at most two decimals, as the prototypes print amounts: 959.5, 40, 1.1. */
+/** tADA rounded to at most two decimals: 959.5, 40, 1.14. */
 export function tada(lovelace: bigint | string | number | null | undefined): string {
   if (lovelace === null || lovelace === undefined || lovelace === "") return "—";
   const n = typeof lovelace === "bigint" ? lovelace : BigInt(lovelace);

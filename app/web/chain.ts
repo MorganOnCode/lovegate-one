@@ -222,17 +222,6 @@ export async function fundVault(
   onStep({ id: "refs", label: "Publish reference scripts", state: "done", detail: refsHash });
 }
 
-export async function readLoss(owner: Owner, protocol: SettingsDeployment & { treasury: string }, fleet: SettingsDeployment, deployment: VaultDeployment): Promise<bigint> {
-  const current = readVault(deployment);
-  const vault = new Vault({ provider: owner.provider, network: owner.network }, current, contextOf({ network: "devnet", protocol, fleet, vaults: [], txs: [] }));
-  const state = await vault.read();
-  const now = await chainTime(owner.provider);
-  const utxos = await owner.provider.fetchAddressUTxOs(current.float);
-  const float = utxos.flatMap((u: UTxO) => u.output.amount).filter((a) => a.unit === "lovelace").reduce((s, a) => s + BigInt(a.quantity), 0n);
-  if (!state) return float;
-  return lossLimit(current, state.state, now, float);
-}
-
 // Freeze and unfreeze are the same two steps on the fleet Settings: propose
 // the new threshold, wait for the apply delay, then apply exactly that value.
 export async function steerFleet(owner: Owner, fleet: SettingsDeployment, kind: "freeze" | "unfreeze", onStep: (step: Step) => void): Promise<void> {
@@ -258,17 +247,16 @@ export async function changeLimits(
   protocol: SettingsDeployment & { treasury: string },
   fleet: SettingsDeployment,
   current: VaultDeployment,
-  next: { maxSpendAda: number; cosignAda: number; expiryDays: number },
+  next: { maxSpendAda: number; cosignAda: number },
 ): Promise<string> {
   const deployment = readVault(current);
   const vault = new Vault({ provider: owner.provider, network: owner.network }, deployment, contextOf({ network: "devnet", protocol, fleet, vaults: [], txs: [] }));
-  const now = await chainTime(owner.provider);
   const ada = (n: number) => BigInt(Math.round(n * 1_000_000));
+  // The key's expiry stays as it is: changing the budget must not lengthen the key's life.
   const updated: VaultDeployment = {
     ...deployment,
     maxSpend: ada(next.maxSpendAda),
     cosignAbove: ada(next.cosignAda),
-    expiresAt: now + next.expiryDays * 86_400_000,
   };
   const changed = await vault.changeLimits(owner.wallet as never, updated);
   const txHash = await send(owner, changed.built);
