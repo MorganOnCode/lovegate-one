@@ -4,7 +4,6 @@ import type { AddressInfo } from "node:net";
 import { KoiosProvider } from "@meshsdk/core";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { hasBundledBlueprint } from "./blueprint.js";
 import { vaultHistory } from "./history.js";
 import { readAddressUTxOs, readFailure } from "./providers.js";
 import { ADA_BUDGET, chainTime, Vault, type VaultContext, type VaultDeployment } from "./vault.js";
@@ -94,8 +93,7 @@ describe("a failed chain read as the console shows it", () => {
     expect(readFailure(err, KEYLESS).cause).toContain("answered 429");
   });
 
-  // A vault's address comes from its scripts, which the blueprint holds.
-  it.runIf(hasBundledBlueprint())("keeps the refusal that cut a vault's history short, so the console can name it beside what was read", async () => {
+  it("keeps the refusal that cut a vault's history short, so the console can name it beside what was read", async () => {
     const provider = await koiosAnswering(429, "");
     const vault = new Vault({ provider: provider as never, network: "preprod" }, VAULT, CONTEXT);
     const history = await vaultHistory(vault, TREASURY);
