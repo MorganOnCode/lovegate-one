@@ -56,8 +56,6 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
   const [steps, setSteps] = useState<Step[]>([]);
   const [made, setMade] = useState<Made | null>(null);
   const [key, setKey] = useState<{ words: string[]; keyHash: string; floatAddress: string } | null>(null);
-  // "" makes a new key in this browser; otherwise the id of an agent already registered.
-  const [useAgent, setUseAgent] = useState("");
   useEffect(() => { if (account?.name) setAccountName(account.name); }, [account?.name]);
 
   const devnet = config?.network === "devnet";
@@ -67,13 +65,8 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
   const balance = o?.ownerLovelace ? BigInt(o.ownerLovelace) : null;
   const need = deposit ? walletNeed({ depositAda: deposit, floatAda: FLOAT_ADA, hasProtocol: Boolean(o?.protocol), hasFleet: Boolean(o?.fleet) }) : null;
   const periodHours = PERIOD_HOURS[period];
-  // Registered agents that never had a vault, such as one whose first signing failed.
-  // A revoked agent stays out: its key was meant to stop working.
-  const closed = new Set(live.activity.map((a) => /^Vault (\S+) closed$/.exec(a.label)?.[1]).filter(Boolean));
-  const spare = (o?.agents ?? []).filter((a) => !o?.vaults.some((v) => v.name === a.name) && !closed.has(a.name));
-  const chosen = spare.find((a) => a.id === useAgent);
   const [newName, setNewName] = useState("");
-  const agentName = made?.agent.name ?? chosen?.name ?? (newName.trim() || `agent-${(o?.agents.length ?? 0) + 1}`);
+  const agentName = made?.agent.name ?? (newName.trim() || `agent-${(o?.agents.length ?? 0) + 1}`);
   const payeeText = [...payees.map((p) => p.name), "its own float"].join(", ");
 
   function go(n: number) {
@@ -84,8 +77,8 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
   }
 
   function check(): string {
-    if (step === 1 && !chosen && !/^[a-z0-9][a-z0-9-]{0,40}$/.test(agentName)) return "Name the agent with lowercase letters, numbers and hyphens.";
-    if (step === 1 && !chosen && o?.agents.some((a) => a.name === agentName)) return `An agent named ${agentName} is already registered. Pick another name.`;
+    if (step === 1 && !/^[a-z0-9][a-z0-9-]{0,40}$/.test(agentName)) return "Name the agent with lowercase letters, numbers and hyphens.";
+    if (step === 1 && o?.agents.some((a) => a.name === agentName)) return `An agent named ${agentName} is already registered. Pick another name.`;
     if (step === 2 && !accountName.trim()) return "Give the account a name.";
     if (step === 3 && !deposit) return "Pick an amount to deposit.";
     if (step === 3 && account && need !== null && (balance === null || balance < need)) return `Your wallet needs about ${tada(need)} tADA for this deposit, with what a vault sets aside and the fees. Add test ADA first.`;
@@ -137,10 +130,6 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
       await api<Account>("/api/me", { method: "PATCH", body: JSON.stringify({ name: accountName.trim() }) });
       // The agent is registered before any chain step, so a refusal (a name already taken) spends nothing.
       let registered = made;
-      if (!registered && chosen) {
-        registered = { agent: chosen, words: [], token: "" };
-        setMade(registered);
-      }
       if (!registered) {
         const agentKey = key ?? (await makeAgentKey(config?.networkId ?? 0));
         setKey(agentKey);
@@ -220,7 +209,7 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
 
   const pill = (on: boolean) => ({ "aria-pressed": on });
   const setup: [string, string, boolean][] = [
-    ["Agent", chosen ? `${agentName}, registered key` : `${agentName}, new key in this browser`, reached >= 2],
+    ["Agent", `${agentName}, new key in this browser`, reached >= 2],
     ["Wallet", account ? `${walletName || "Wallet"} · ${short(account.address)}` : "", Boolean(account)],
     ["Account", accountName, reached >= 3],
     ["Balance", `${deposit} tADA`, reached >= 4 && deposit > 0],
@@ -249,24 +238,13 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
       <div className="wz-step">
         <h1>Connect an agent</h1>
         <p className="mu">Your agent gets a key of its own that can only spend inside the limits you set. It never holds your wallet key.</p>
-        {spare.length > 0 && (
-          <div className="field">
-            <label htmlFor="agentkey" className="label">Agent key</label>
-            <select id="agentkey" value={useAgent} onChange={(e) => setUseAgent(e.target.value)}>
-              <option value="">Make a new key in this browser</option>
-              {spare.map((a) => <option key={a.id} value={a.id}>Use {a.name}, registered with no vault yet</option>)}
-            </select>
-          </div>
-        )}
-        {!chosen && (
-          <div className="field">
-            <label htmlFor="agentname" className="label">Agent name</label>
-            <input id="agentname" type="text" maxLength={41} value={newName} placeholder={`agent-${(o?.agents.length ?? 0) + 1}`} onChange={(e) => setNewName(e.target.value.toLowerCase())} />
-          </div>
-        )}
+        <div className="field">
+          <label htmlFor="agentname" className="label">Agent name</label>
+          <input id="agentname" type="text" maxLength={41} value={newName} placeholder={`agent-${(o?.agents.length ?? 0) + 1}`} onChange={(e) => setNewName(e.target.value.toLowerCase())} />
+        </div>
         <div className="facts">
-          <div><span>Key</span><b>{chosen ? "The one it was registered with" : "Made in this browser when you sign"}</b></div>
-          <div><span>Key words</span><b>{chosen ? "Shown when it was registered" : "Shown once at the end"}</b></div>
+          <div><span>Key</span><b>Made in this browser when you sign</b></div>
+          <div><span>Key words</span><b>Shown once at the end</b></div>
         </div>
       </div>
     );
@@ -374,8 +352,7 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
         <img className="mascot" src={capsuleUrl} alt="" aria-hidden="true" style={{ width: 180, height: "auto", alignSelf: "center" }} />
         <h1 className="big">Your agent has its key.</h1>
         <p className="lead">{accountName} is live with {deposit} tADA. Give your agent its key words below. It can spend only inside the limits you set.</p>
-        {made && made.words.length === 0 && <p className="mu">{made.agent.name} keeps the key it was registered with. Its key words were shown when it was registered.</p>}
-        {made && made.words.length > 0 ? (
+        {made ? (
           <div className="secret" style={{ alignSelf: "stretch" }}>
             <b>Key words for {made.agent.name}</b>
             <span className="mu">Shown once. LG1 keeps neither the key words nor the agent token. Save them where only your agent can read them.</span>
@@ -391,7 +368,7 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
         ) : null}
         <div className="acts">
           <button className="btn lg blue" onClick={onDone}>Open the dashboard</button>
-          <button className="btn lg" onClick={() => { setMade(null); setKey(null); setUseAgent(""); setNewName(""); setDeposit(0); go(1); }}>Run the wizard again</button>
+          <button className="btn lg" onClick={() => { setMade(null); setKey(null); setNewName(""); setDeposit(0); go(1); }}>Run the wizard again</button>
         </div>
       </div>
     );
