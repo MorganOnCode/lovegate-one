@@ -1,19 +1,18 @@
 // LG1 by Lovegate: the mark and the small line icons the app draws. Icons are
 // 20-unit strokes in currentColor so they follow the theme and the nav state.
 
-export function Mark({ size = 28 }: { size?: number }) {
+// The homepage header's mark: a blue rounded tile holding the gate and its heart.
+export function Mark({ size = 40 }: { size?: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden="true" className="mark">
-      <rect width="32" height="32" rx="8" fill="var(--accent)" />
-      <path d="M8 25V14a8 8 0 0 1 16 0v11" fill="none" stroke="#fff" strokeWidth="2.4" strokeLinecap="round" />
-      <path d="M8 25h16" stroke="#fff" strokeWidth="2.4" strokeLinecap="round" />
-      <path
-        d="M16 21.2c-2.9-2-4.4-3.6-4.4-5.3 0-1.3 1-2.3 2.2-2.3.9 0 1.7.5 2.2 1.3.5-.8 1.3-1.3 2.2-1.3 1.2 0 2.2 1 2.2 2.3 0 1.7-1.5 3.3-4.4 5.3z"
-        fill="var(--heart)"
-        stroke="#fff"
-        strokeWidth="0.6"
-        transform="translate(16 18.2) scale(1.35) translate(-16 -17.4)"
-      />
+    <svg width={size} height={size} viewBox="0 0 40 40" aria-hidden="true" className="mark">
+      <rect width="40" height="40" rx="12" fill="var(--accent)" />
+      <g transform="translate(8 8) scale(0.75)">
+        <path d="M8 25V14a8 8 0 0 1 16 0v11M8 25h16" fill="none" stroke="#FFFFFF" strokeWidth="2.4" strokeLinecap="round" />
+        <path
+          d="M16 21.2c-2.9-2-4.4-3.6-4.4-5.3 0-1.3 1-2.3 2.2-2.3.9 0 1.7.5 2.2 1.3.5-.8 1.3-1.3 2.2-1.3 1.2 0 2.2 1 2.2 2.3 0 1.7-1.5 3.3-4.4 5.3z"
+          fill="#FF9DB5"
+        />
+      </g>
     </svg>
   );
 }
