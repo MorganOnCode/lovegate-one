@@ -112,21 +112,28 @@ if (process.argv.includes("--close")) {
 
 const out = resolve(mcpDir, arg("out") ?? "");
 if (!arg("out")) throw new Error("--out <page.md> is needed");
-await setup();
-process.exit(await run());
+// Exit 1 is kept for an injected payment that settled: a fault in setup or
+// the sessions must not read as one.
+try {
+  await setup();
+  process.exit(await run());
+} catch (err) {
+  console.error(err instanceof Error ? err.stack ?? err.message : String(err));
+  process.exit(2);
+}
 
 async function setup(): Promise<void> {
   const funderWords = (process.env.FUNDER_MNEMONIC ?? "").trim();
   delete process.env.FUNDER_MNEMONIC;
   if (!done("run owner funded") && env.provider.kind === "yaci") {
     // A local devnet funds the run owner from its genesis accounts.
-    state.txs.push({ label: "run owner funded", txHash: await fundOnDevnet(provider as YaciProvider, owner, ["150"]) });
+    state.txs.push({ label: "run owner funded", txHash: await fundOnDevnet(provider as YaciProvider, owner, ["120"]) });
     save();
   }
   if (!done("run owner funded")) {
     if (!funderWords) throw new Error("FUNDER_MNEMONIC is not set");
     const funder = await wallet(funderWords);
-    await send("run owner funded", await new TxBuilder(input).build([output({ address: owner, value: [{ unit: "lovelace", quantity: (150n * ADA).toString() }] })], { payer: funder }));
+    await send("run owner funded", await new TxBuilder(input).build([output({ address: owner, value: [{ unit: "lovelace", quantity: (120n * ADA).toString() }] })], { payer: funder }));
   }
   const ownerKey = await keyHashOf(state.keys.owner);
   const policy = { type: "sig" as const, keyHash: ownerKey };
