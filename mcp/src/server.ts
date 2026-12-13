@@ -68,7 +68,7 @@ function payView(r: PayResult) {
 
 /**
  * An MCP server over vault `name`. `client` gives the agent client each
- * vault_budget, vault_refill and vault_pay call uses, built from the vault's
+ * vault_budget, vault_refill, vault_pay and tool_rent call uses, built from the vault's
  * newest record (see latestVault), so a limit change by the owner reaches a
  * running server. `wait` resolves once a
  * refill can be read at that vault's float and vault addresses; vault_refill
