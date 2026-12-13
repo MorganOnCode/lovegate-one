@@ -206,9 +206,15 @@ function skeleton(): void {
 <div class="wrap" id="app">
   <header class="top">
     <div class="brand">
-      <div class="mark" aria-hidden="true">dx</div>
+      <svg class="mark" viewBox="0 0 40 40" aria-hidden="true">
+        <rect width="40" height="40" rx="10" />
+        <g transform="translate(8 8) scale(0.75)">
+          <path class="mark-gate" d="M8 25V14a8 8 0 0 1 16 0v11M8 25h16" />
+          <path class="mark-heart" d="M16 21.2c-2.9-2-4.4-3.6-4.4-5.3 0-1.3 1-2.3 2.2-2.3.9 0 1.7.5 2.2 1.3.5-.8 1.3-1.3 2.2-1.3 1.2 0 2.2 1 2.2 2.3 0 1.7-1.5 3.3-4.4 5.3z" />
+        </g>
+      </svg>
       <div>
-        <h1>devex-hackathon</h1>
+        <h1>LG1 <span class="by">by Lovegate</span></h1>
         <p>Give your AI agent a budget, not your wallet.</p>
       </div>
     </div>
