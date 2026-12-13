@@ -10,7 +10,6 @@ import { fundOnDevnet, resolveNetwork, type ChainProvider } from "agentic-defi-o
 
 import { lovelaceToAda, previewLossLimit } from "./shared/loss.js";
 import { PRICE_USD_PER_AGENT } from "./shared/price.js";
-import { WIZARD_DEPOSITS } from "./shared/session.js";
 import { loadConfig, PRODUCT, tokenHash, type AppConfig } from "./config.js";
 import {
   accountByAddress,

@@ -738,6 +738,9 @@ describe("recording a preprod transaction the provider has not caught up on", ()
       url = saved;
       await started.close();
     }
+  });
+});
+
 describe("setup wizard and sessions", () => {
   // Intent: the approved app plan: signed-out visitors land on the setup
   // wizard, a signed-in owner with a live vault on the dashboard.

@@ -5,7 +5,7 @@ import heroUrl from "../brand/cast/hero.png";
 import { sessionStatus, type SessionStatus } from "../src/shared/session";
 import { api, type Account, type Agent, type Approval, type Config } from "./api";
 import { Icon } from "./brand";
-import { changeLimits, closeVault, cosign, depositToVault, ownerOf, steerFleet, type Step } from "./chain";
+import { changeLimits, closeVault, cosign, depositToVault, ownerOf, reachable, steerFleet, type Step } from "./chain";
 import { ROLE_COLOR, trail, trailCsv, type Live, type Role } from "./data";
 import { Copy, Download, Steps, day, errorText, installedWallets, payeeNames, periodWord, short, tada, upsert, useNow } from "./ui";
 
@@ -47,10 +47,10 @@ function useOwner({ config, live, account, walletName }: Props) {
   return () => {
     const o = live.overview;
     if (!account) throw new Error("Sign in with your wallet first.");
-    if (!config?.chainWrites || !config.indexerUrl || !o?.networkClock || !o.protocol || !o.fleet) throw new Error("This server has no chain connection for signing.");
+    if (!config?.chainWrites || !reachable(config) || !o?.networkClock || !o.protocol || !o.fleet) throw new Error("This server has no chain connection for signing.");
     const name = walletName || installedWallets()[0];
     if (!name) throw new Error("Connect a CIP-30 wallet in Settings first.");
-    return ownerOf(name, account.address, config.indexerUrl, o.networkClock);
+    return ownerOf(name, account.address, config, o.networkClock);
   };
 }
 

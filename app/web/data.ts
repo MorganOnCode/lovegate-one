@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { VaultDeployment } from "agentic-defi-off-chain";
 
 import { api, type Account, type Agent, type Approval, type Config } from "./api";
-import { fleetFrozen, readFee, readVaults, type VaultView } from "./chain";
+import { fleetFrozen, reachable, readFee, readVaults, type VaultView } from "./chain";
 import { payeeNames, short, tada } from "./ui";
 
 export type Clock = { name: string; magic?: number; systemStart: number; slotLengthMs: number; epochLength: number };
@@ -65,11 +65,11 @@ export function useLive(config: Config | null, signedIn: boolean): Live {
       setApprovals(a.approvals);
       setActivity(act.activity);
       setError("");
-      if (config?.indexerUrl && o.networkClock && o.protocol && o.fleet) {
+      if (reachable(config) && o.networkClock && o.protocol && o.fleet) {
         const [vaults, frozen, fee] = await Promise.all([
-          readVaults(config.indexerUrl, o.networkClock, o.protocol as never, o.fleet as never, o.vaults).catch(() => []),
-          fleetFrozen(config.indexerUrl, o.networkClock, o.fleet as never).catch(() => null),
-          readFee(config.indexerUrl, o.networkClock, o.protocol as never).catch(() => null),
+          readVaults(config, o.networkClock, o.protocol as never, o.fleet as never, o.vaults).catch(() => []),
+          fleetFrozen(config, o.networkClock, o.fleet as never).catch(() => null),
+          readFee(config, o.networkClock, o.protocol as never).catch(() => null),
         ]);
         setChain({ vaults, frozen, fee });
       } else {

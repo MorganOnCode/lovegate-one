@@ -296,8 +296,8 @@ export async function cosign(
 }
 
 /** A chain reader with no wallet, for what the dashboard shows. */
-function readerInput(indexerUrl: string, clock: Clock) {
-  return { provider: new YaciProvider(indexerUrl), network: networkOf(clock) };
+function readerInput(at: ChainAt, clock: Clock) {
+  return { provider: readerFor(at), network: networkOf(clock) };
 }
 
 export type VaultView = {
@@ -314,13 +314,13 @@ export type VaultView = {
 
 /** Balance, this period's spend, loss limit and spend history of each vault, read from the chain. */
 export async function readVaults(
-  indexerUrl: string,
+  at: ChainAt,
   clock: Clock,
   protocol: SettingsDeployment & { treasury: string },
   fleet: SettingsDeployment,
   deployments: unknown[],
 ): Promise<VaultView[]> {
-  const input = readerInput(indexerUrl, clock);
+  const input = readerInput(at, clock);
   const now = await chainTime(input.provider);
   const ctx = contextOf({ network: "devnet", protocol, fleet, vaults: [], txs: [] });
   return Promise.all(deployments.map(async (raw) => {
@@ -339,8 +339,8 @@ export async function readVaults(
 }
 
 /** The protocol fee the chain holds now: basis points and the lovelace floor. */
-export async function readFee(indexerUrl: string, clock: Clock, protocol: SettingsDeployment): Promise<{ rateBps: number; floor: bigint }> {
-  const fee = await new ProtocolFee(readerInput(indexerUrl, clock), protocol).read();
+export async function readFee(at: ChainAt, clock: Clock, protocol: SettingsDeployment): Promise<{ rateBps: number; floor: bigint }> {
+  const fee = await new ProtocolFee(readerInput(at, clock), protocol).read();
   return { rateBps: fee.current.rateBps, floor: fee.current.floor };
 }
 

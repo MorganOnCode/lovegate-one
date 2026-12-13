@@ -6,7 +6,7 @@ import rocketUrl from "../brand/cast/rocket.png";
 import { WIZARD_DEPOSITS, walletNeed } from "../src/shared/session";
 import { api, type Account, type Agent, type Config } from "./api";
 import { Wordmark } from "./brand";
-import { fundVault, launchFleet, makeAgentKey, ownerOf, type Step } from "./chain";
+import { fundVault, launchFleet, makeAgentKey, ownerOf, reachable, type Step } from "./chain";
 import type { Live } from "./data";
 import { walletSignIn } from "./SignIn";
 import { Copy, Download, Steps, errorText, installedWallets, savePayeeNames, short, tada, upsert } from "./ui";
@@ -60,8 +60,10 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
   const [useAgent, setUseAgent] = useState("");
   useEffect(() => { if (account?.name) setAccountName(account.name); }, [account?.name]);
 
-  const network = config?.chainWrites ? "Local devnet" : "Preprod";
-  const netShort = config?.chainWrites ? "Devnet" : "Preprod";
+  const devnet = config?.network === "devnet";
+  const netName = config?.network ? config.network.charAt(0).toUpperCase() + config.network.slice(1) : "Preprod";
+  const network = devnet ? "Local devnet" : netName;
+  const netShort = devnet ? "Devnet" : netName;
   const balance = o?.ownerLovelace ? BigInt(o.ownerLovelace) : null;
   const need = deposit ? walletNeed({ depositAda: deposit, floatAda: FLOAT_ADA, hasProtocol: Boolean(o?.protocol), hasFleet: Boolean(o?.fleet) }) : null;
   const periodHours = PERIOD_HOURS[period];
@@ -108,10 +110,10 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
 
   async function owner() {
     if (!account) throw new Error("Connect your wallet at step 3 first.");
-    if (!config?.chainWrites || !config.indexerUrl || !o?.networkClock) throw new Error("This server has no chain connection for signing.");
+    if (!config?.chainWrites || !reachable(config) || !o?.networkClock) throw new Error("This server has no chain connection for signing.");
     const name = walletName || installedWallets()[0];
     if (!name) throw new Error("Connect a CIP-30 wallet first.");
-    return ownerOf(name, account.address, config.indexerUrl, o.networkClock);
+    return ownerOf(name, account.address, config, o.networkClock);
   }
 
   async function signIn(name: string) {
@@ -154,6 +156,10 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
       let protocol = o?.protocol;
       let fleet = o?.fleet;
       if (!fleet) {
+        // On a public network the fee settings every vault shares come only from LG1's operator wallet.
+        if (!protocol && !devnet && config?.operatorAddress !== account?.address) {
+          throw new Error("LG1's fee settings on this network launch from the operator's wallet first; your vault can start once they are on chain.");
+        }
         await launchFleet(signer, Boolean(protocol), (s) => setSteps((prev) => upsert(prev, s)));
         // Reload at once, so a retry after a later failure sees the fleet and does not launch another.
         await live.reload();
@@ -201,7 +207,7 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
     return (
       <div className="notice">
         <p>Your wallet holds {tada(balance)} tADA. This needs about {tada(needed)}.</p>
-        {config?.chainWrites ? (
+        {devnet ? (
           <div className="acts" style={{ marginTop: 10 }}>
             <button className="btn sm light" disabled={busy !== ""} onClick={() => addTestAda(depositAda)}>{busy === "fund" ? "Adding test ADA" : "Add devnet test ADA"}</button>
           </div>
@@ -290,7 +296,7 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
           <div><span>Modules</span><b>agent_rule, recipient allow-list, fee_cap</b></div>
           <div><span>Account fee</span><b>None</b></div>
         </div>
-        <p className="fine">Any CIP-30 browser wallet set to {config?.chainWrites ? "the local devnet" : "Preprod"} works. Your wallet signs a one-time message; LG1 never sees your keys.</p>
+        <p className="fine">Any CIP-30 browser wallet set to {devnet ? "the local devnet" : netName} works. Your wallet signs a one-time message; LG1 never sees your keys.</p>
       </div>
     );
   } else if (step === 3) {

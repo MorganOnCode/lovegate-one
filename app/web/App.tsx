@@ -124,7 +124,7 @@ export function App() {
         </nav>
         <div className="side-foot">
           <div className="net">
-            <div><span className={config?.chainWrites ? "dotok" : "dotwarn"} aria-hidden="true" />{config?.chainWrites ? "Local devnet" : "Cardano Preprod"}</div>
+            <div><span className={config?.chainWrites ? "dotok" : "dotwarn"} aria-hidden="true" />{config?.network === "devnet" ? "Local devnet" : `Cardano ${config?.network ? config.network.charAt(0).toUpperCase() + config.network.slice(1) : "Preprod"}`}</div>
             <span>Test funds only</span>
           </div>
           <a className="site" href="https://lovegate.one/">lovegate.one</a>
