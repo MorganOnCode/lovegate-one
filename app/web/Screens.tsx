@@ -366,29 +366,7 @@ export function ActivityPage({ live }: Props) {
 }
 
 export function AgentsPage({ config, live }: Props) {
-  const [name, setName] = useState("");
-  const [keyHash, setKeyHash] = useState("");
-  const [floatAddress, setFloatAddress] = useState("");
-  const [made, setMade] = useState<{ token: string; mcp: string } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [fail, setFail] = useState("");
   const agents: Agent[] = live.overview?.agents ?? [];
-  async function add() {
-    setFail("");
-    setBusy(true);
-    try {
-      const res = await api<{ agent: Agent; token: string; mcp: unknown }>("/api/agents", { method: "POST", body: JSON.stringify({ name, keyHash, floatAddress }) });
-      setMade({ token: res.token, mcp: JSON.stringify(res.mcp, null, 2) });
-      setName("");
-      setKeyHash("");
-      setFloatAddress("");
-      await live.reload();
-    } catch (e) {
-      setFail(errorText(e, "Could not add the agent"));
-    } finally {
-      setBusy(false);
-    }
-  }
   return (
     <div className="page">
       <h1>Agents</h1>
@@ -406,25 +384,6 @@ export function AgentsPage({ config, live }: Props) {
                 </div>
               );
             })}
-          </div>
-        )}
-      </section>
-      <section className="panel">
-        <div className="panel-head"><div><h2>Bring a key made on the agent's machine</h2><p className="mu">Optional: the wizard makes keys in your browser. To keep the key on the agent's machine instead, run keygen there and register its key hash.</p></div><span className="status">MCP</span></div>
-        <div className="secret"><pre>just -f app/Justfile keygen</pre></div>
-        <div className="row">
-          <div className="field small"><label className="label" htmlFor="an">Name</label><input id="an" value={name} onChange={(e) => setName(e.target.value)} placeholder="research-buyer" /></div>
-          <div className="field small"><label className="label" htmlFor="ak">Key hash</label><input id="ak" className="mono" value={keyHash} onChange={(e) => setKeyHash(e.target.value.trim())} placeholder="56 hex characters" /></div>
-        </div>
-        <div className="field small"><label className="label" htmlFor="af">Float address</label><input id="af" className="mono" value={floatAddress} onChange={(e) => setFloatAddress(e.target.value.trim())} placeholder="addr_test1…" /></div>
-        <div className="acts"><button className="btn sq blue" disabled={busy || !name || !keyHash || !floatAddress} onClick={add}>{busy ? "Registering" : "Register key hash"}</button></div>
-        {fail && <div className="err">{fail}</div>}
-        {made && (
-          <div className="secret">
-            <b>MCP settings, shown once</b>
-            <span className="mu">Put the mnemonic keygen printed in place of the placeholder. Then start a session for this agent in the setup wizard.</span>
-            <pre>{made.mcp}</pre>
-            <div className="acts"><Copy text={made.mcp} label="Copy settings" /><Copy text={made.token} label="Copy token" /></div>
           </div>
         )}
       </section>

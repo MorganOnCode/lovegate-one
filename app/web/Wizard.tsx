@@ -29,7 +29,7 @@ const FLOAT_ADA = 10;
 
 type Period = keyof typeof PERIOD_HOURS;
 type Payee = { name: string; address: string };
-type Made = { agent: Agent; words: string[]; token: string; mcp: string };
+type Made = { agent: Agent; words: string[]; token: string };
 
 export function Wizard({ config, account, live, walletName, setWalletName, onSignedIn, onDone, startAt }: {
   config: Config | null;
@@ -56,7 +56,7 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
   const [steps, setSteps] = useState<Step[]>([]);
   const [made, setMade] = useState<Made | null>(null);
   const [key, setKey] = useState<{ words: string[]; keyHash: string; floatAddress: string } | null>(null);
-  // "" makes a new key in this browser; otherwise the id of an agent registered with keygen.
+  // "" makes a new key in this browser; otherwise the id of an agent already registered.
   const [useAgent, setUseAgent] = useState("");
   useEffect(() => { if (account?.name) setAccountName(account.name); }, [account?.name]);
 
@@ -65,7 +65,7 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
   const balance = o?.ownerLovelace ? BigInt(o.ownerLovelace) : null;
   const need = deposit ? walletNeed({ depositAda: deposit, floatAda: FLOAT_ADA, hasProtocol: Boolean(o?.protocol), hasFleet: Boolean(o?.fleet) }) : null;
   const periodHours = PERIOD_HOURS[period];
-  // Registered agents that never had a vault, such as one with a key from keygen.
+  // Registered agents that never had a vault, such as one whose first signing failed.
   // A revoked agent stays out: its key was meant to stop working.
   const closed = new Set(live.activity.map((a) => /^Vault (\S+) closed$/.exec(a.label)?.[1]).filter(Boolean));
   const spare = (o?.agents ?? []).filter((a) => !o?.vaults.some((v) => v.name === a.name) && !closed.has(a.name));
@@ -133,34 +133,35 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
     await run("sign", async () => {
       const signer = await owner();
       await api<Account>("/api/me", { method: "PATCH", body: JSON.stringify({ name: accountName.trim() }) });
+      // The agent is registered before any chain step, so a refusal (a name already taken) spends nothing.
+      let registered = made;
+      if (!registered && chosen) {
+        registered = { agent: chosen, words: [], token: "" };
+        setMade(registered);
+      }
+      if (!registered) {
+        const agentKey = key ?? (await makeAgentKey(config?.networkId ?? 0));
+        setKey(agentKey);
+        setSteps((prev) => upsert(prev, { id: "key", label: "Make the agent's key in this browser", state: "done", detail: `key hash ${agentKey.keyHash.slice(0, 16)}` }));
+        const res = await api<{ agent: Agent; token: string }>("/api/agents", {
+          method: "POST",
+          body: JSON.stringify({ name: agentName, keyHash: agentKey.keyHash, floatAddress: agentKey.floatAddress }),
+        });
+        registered = { agent: res.agent, words: agentKey.words, token: res.token };
+        setMade(registered);
+      }
       // The fleet the vault joins is launched here the first time, in the same list of signatures.
       let protocol = o?.protocol;
       let fleet = o?.fleet;
       if (!fleet) {
         await launchFleet(signer, Boolean(protocol), (s) => setSteps((prev) => upsert(prev, s)));
+        // Reload at once, so a retry after a later failure sees the fleet and does not launch another.
+        await live.reload();
         const fresh = await api<{ protocol: typeof protocol; fleet: typeof fleet }>("/api/overview");
         protocol = fresh.protocol;
         fleet = fresh.fleet;
       }
       if (!protocol || !fleet) throw new Error("The fleet launch did not reach the server's record.");
-      let agentKey = key;
-      let registered = made;
-      if (!registered && chosen) {
-        registered = { agent: chosen, words: [], token: "", mcp: "" };
-        setMade(registered);
-      }
-      if (!registered) {
-        agentKey = agentKey ?? (await makeAgentKey(config?.networkId ?? 0));
-        setKey(agentKey);
-        setSteps((prev) => upsert(prev, { id: "key", label: "Make the agent's key in this browser", state: "done", detail: `key hash ${agentKey!.keyHash.slice(0, 16)}` }));
-        const res = await api<{ agent: Agent; token: string; mcp: { mcpServers: { lg1: { env: Record<string, string> } } } }>("/api/agents", {
-          method: "POST",
-          body: JSON.stringify({ name: agentName, keyHash: agentKey.keyHash, floatAddress: agentKey.floatAddress }),
-        });
-        res.mcp.mcpServers.lg1.env.AGENT_MNEMONIC = agentKey.words.join(" ");
-        registered = { agent: res.agent, words: agentKey.words, token: res.token, mcp: JSON.stringify(res.mcp, null, 2) };
-        setMade(registered);
-      }
       savePayeeNames(Object.fromEntries(payees.map((p) => [p.address, p.name])));
       await fundVault(signer, registered.agent, {
         maxSpendAda: Number(budget),
@@ -259,8 +260,7 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
         )}
         <div className="facts">
           <div><span>Key</span><b>{chosen ? "The one it was registered with" : "Made in this browser when you sign"}</b></div>
-          <div><span>Connects through</span><b>The LG1 MCP server</b></div>
-          <div><span>Settings</span><b>{chosen ? "Shown when it was registered" : "Shown once at the end"}</b></div>
+          <div><span>Key words</span><b>{chosen ? "Shown when it was registered" : "Shown once at the end"}</b></div>
         </div>
       </div>
     );
@@ -367,18 +367,19 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
       <div className="wz-step start">
         <img className="mascot" src={capsuleUrl} alt="" aria-hidden="true" style={{ width: 180, height: "auto", alignSelf: "center" }} />
         <h1 className="big">Your agent has its key.</h1>
-        <p className="lead">{accountName} is live with {deposit} tADA. Load the session key into your agent through the MCP server and it can start paying inside its limits.</p>
-        {made && made.words.length === 0 && <p className="mu">{made.agent.name} keeps the key it was registered with. Its MCP settings were shown when you registered it.</p>}
+        <p className="lead">{accountName} is live with {deposit} tADA. Give your agent its key words below. It can spend only inside the limits you set.</p>
+        {made && made.words.length === 0 && <p className="mu">{made.agent.name} keeps the key it was registered with. Its key words were shown when it was registered.</p>}
         {made && made.words.length > 0 ? (
           <div className="secret" style={{ alignSelf: "stretch" }}>
-            <b>MCP settings for {made.agent.name}</b>
-            <span className="mu">Shown once. They hold the agent's key words and token; LG1 keeps neither. Paste them into your agent's MCP client.</span>
-            <pre>{made.mcp}</pre>
+            <b>Key words for {made.agent.name}</b>
+            <span className="mu">Shown once. LG1 keeps neither the key words nor the agent token. Save them where only your agent can read them.</span>
+            <pre data-key-words>{made.words.join(" ")}</pre>
+            <span className="label">Agent token</span>
+            <pre data-agent-token>{made.token}</pre>
             <div className="acts">
-              <Copy text={made.mcp} label="Copy settings" />
-              <Download text={made.mcp} file={`lg1-${made.agent.name}-mcp.json`} />
               <Copy text={made.words.join(" ")} label="Copy key words" />
               <Copy text={made.token} label="Copy token" />
+              <Download text={JSON.stringify({ agent: made.agent.name, keyWords: made.words.join(" "), token: made.token }, null, 2)} file={`lg1-${made.agent.name}-key.json`} />
             </div>
           </div>
         ) : null}
