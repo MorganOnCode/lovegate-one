@@ -11,6 +11,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { deserializeAddress, type YaciProvider } from "@meshsdk/core";
 import {
   ADA_BUDGET,
+  AgentClient,
   type DeploymentRecord,
   queueRow,
   chainTime,
@@ -242,7 +243,9 @@ describe.runIf(indexerUrl !== "" && hasBundledBlueprint())("agent vault MCP serv
     await send(await low.create(owner.wallet, [{ unit: "lovelace", quantity: (10n * ADA).toString() }]));
     const lowBefore = (await low.read())!.utxo.input;
     const [lowClientSide, lowServerSide] = InMemoryTransport.createLinkedPair();
-    await vaultServer(new AgentClient(low, agent.wallet), onChain, async () => []).connect(lowServerSide);
+    await vaultServer("agent-mcp-low", async () => new AgentClient(low, agent.wallet), onChain, async () => [], () => chainTime(provider)).connect(
+      lowServerSide,
+    );
     const lowMcp = new Client({ name: "devnet-test-low", version: "0.0.0" });
     await lowMcp.connect(lowClientSide);
     const r = (await lowMcp.callTool({ name: "vault_refill", arguments: { amount: (15n * ADA).toString() } })) as { content: { text: string }[]; isError?: boolean };

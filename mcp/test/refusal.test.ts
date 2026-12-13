@@ -17,7 +17,7 @@ import { vaultServer } from "../src/server.js";
 const MAINNET_SELLER = "addr1qx2fxv2umyhttkxyxp8x0dlpdt3k6cwng5pxj3jhsydzer3n0d3vllmyqwsx5wktcd8cc3sq835lu7drv2xwl2wywfgse35a3x";
 
 async function connect(client: AgentClient) {
-  const server = vaultServer(client, async () => {}, async () => []);
+  const server = vaultServer("agent-1", async () => client, async () => {}, async () => [], async () => 0);
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   await server.connect(serverSide);
   const mcp = new Client({ name: "refusal-test", version: "0.0.0" });

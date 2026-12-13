@@ -30,7 +30,7 @@ beforeEach(async () => {
       return { status: "paid", txHash: "cd".repeat(32) };
     },
   } as unknown as AgentClient;
-  const server = vaultServer(client, async () => {}, async () => []);
+  const server = vaultServer("agent-1", async () => client, async () => {}, async () => [], async () => 0);
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   await server.connect(serverSide);
   mcp = new Client({ name: "tool-input-test", version: "0.0.0" });
