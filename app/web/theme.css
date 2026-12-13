@@ -4,7 +4,8 @@
    The homepage keeps its values inline, so they are repeated here as tokens;
    change both together. Night is the default; light is the same palette by day. */
 /* Served with the app, like Inter, so first paint never waits on another host.
-   One variable file covers both heading weights; licence in fonts/OFL.txt. */
+   One variable file covers both heading weights. Its licence ships beside the
+   build from public/fonts/OFL.txt, served at /app/fonts/OFL.txt. */
 @font-face {
   font-family: "Space Grotesk"; font-style: normal; font-weight: 300 700; font-display: swap;
   src: url("./fonts/space-grotesk-latin.woff2") format("woff2");
@@ -239,6 +240,8 @@ pre.box { margin: 0; padding: 14px 16px; background: var(--surface-2); border-ra
   main.page { padding: 24px 16px 48px; }
   .stats, .stats.two, .grid2, fieldset, .rules { grid-template-columns: 1fr; }
   .top { flex-wrap: wrap; padding: 10px 16px; gap: 10px; min-height: 64px; }
+  /* Pill labels such as "Waiting for the wallet" outgrow a 320px card on one line. */
+  .btn, .btn.lg { white-space: normal; text-align: center; padding-block: 8px; }
   .brand-words b { font-size: 22px; }
   .brand-words small { font-size: 14px; }
   .who { display: none; }
