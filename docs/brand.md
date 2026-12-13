@@ -150,7 +150,7 @@ The pills in the scene (100 tADA a day, 7 days, 2 payees) are a sample session, 
 
 ## The private rail (Midnight)
 
-An agent can have a second vault on Midnight Preview, a test network, beside its Cardano vault. A zero-knowledge proof checks the limit per payment, the daily cap and the payee list, so the chain never sees the amount, the payee or the balance. A sponsor pool pays each fee in DUST, so the agent holds no NIGHT and no DUST. The two budgets are separate: no bridge joins the chains. This section covers how that rail looks, sounds and moves. Every screen of the design sits in [`docs/design/midnight/`](design/midnight/).
+Setup is Midnight first: the owner connects a Midnight wallet, then a Cardano wallet, and each agent gets a private vault on Midnight Preview and a public vault on Cardano preprod, both test networks. The private vault comes first on every screen that shows both. A zero-knowledge proof checks the limit per payment, the daily cap and the payee list, so the chain never sees the amount, the payee or the balance. A sponsor pool pays each fee in DUST, so the agent holds no NIGHT and no DUST. The two budgets are separate: no bridge joins the chains. This section covers how that rail looks, sounds and moves. Every screen of the design sits in [`docs/design/midnight/`](design/midnight/).
 
 ### Two new characters
 
