@@ -172,6 +172,28 @@ function ownerRelayHosts(): string[] {
   return hosts;
 }
 
+/**
+ * The hosted demo's two pages: the landing page, a replay that signs nothing,
+ * at the front, and the live console, whose buttons sign on this server, at
+ * /live. Other runs keep the operator console at the front.
+ */
+function hostedRoutes(): Plugin {
+  const pages: Record<string, string> = { "/": "/landing.html", "/index.html": "/landing.html", "/live": "/index.html", "/live/": "/index.html" };
+  return {
+    name: "agent-console-hosted-routes",
+    configureServer(server) {
+      server.middlewares.use((req, _res, next) => {
+        const url = req.url ?? "";
+        const at = url.indexOf("?");
+        const path = at === -1 ? url : url.slice(0, at);
+        const page = pages[path];
+        if (page) req.url = page + (at === -1 ? "" : url.slice(at));
+        next();
+      });
+    },
+  };
+}
+
 /** Stops the dev server when the relay would listen anywhere else (see ownerRelayHosts). */
 function ownerRelayGuard(): Plugin {
   return {
@@ -234,7 +256,7 @@ export function consoleConfig({ command, isPreview }: ConfigEnv, env: Record<str
         // off-chain/node_modules where the plugin is not installed and the build
         // fails. src/globals.ts sets the globals instead.
         globals: { Buffer: false, global: false, process: false },
-      }), localFiles(network, relay), ...(relay ? [ownerRelayGuard()] : []), ...(blockfrost ? [blockfrostUrlRelay(blockfrost.url, blockfrost.key)] : [])],
+      }), localFiles(network, relay), ...(relay ? [ownerRelayGuard(), hostedRoutes()] : []), ...(blockfrost ? [blockfrostUrlRelay(blockfrost.url, blockfrost.key)] : [])],
     server: {
       port: Number(process.env.FRONTEND_PORT ?? 5173),
       host: "127.0.0.1",
@@ -277,7 +299,9 @@ export function consoleConfig({ command, isPreview }: ConfigEnv, env: Record<str
             }),
       },
     },
-    build: { target: "es2022" },
+    // Two pages: the console (index.html) and the landing page, a replay of
+    // recorded preprod runs that reads nothing from the server.
+    build: { target: "es2022", rollupOptions: { input: { main: resolve(__dirname, "index.html"), landing: resolve(__dirname, "landing.html") } } },
     optimizeDeps: { esbuildOptions: { target: "es2022" } },
   };
 }

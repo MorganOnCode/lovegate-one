@@ -40,12 +40,13 @@ type Network = "preview" | "preprod" | "mainnet";
 /**
  * What the console's dev server gives its page and relays for it, from the
  * merged settings. `hosted` is the private demo (an owner signer behind the
- * console): its page gets no provider setting at all, its configuration must
- * be one the console can serve without a key in the page (a BLOCKFROST_URL
- * through the relay, or Koios through /koios), and that connection must be
- * the one CARDANO_INIT_EXPECT_CONNECTION pins for the signer and agent;
- * anything else stops the server before it serves or sends a request. Local
- * use keeps every provider mode, with the relay where a BLOCKFROST_URL applies.
+ * console): its page gets no provider setting at all, its network must be
+ * preprod, its configuration must be one the console can serve without a key
+ * in the page (a BLOCKFROST_URL through the relay, or Koios through /koios),
+ * and that connection must be the one CARDANO_INIT_EXPECT_CONNECTION pins for
+ * the signer and agent; anything else stops the server before it serves or
+ * sends a request. Local use keeps every provider mode, with the relay where a
+ * BLOCKFROST_URL applies.
  */
 export function consoleProvider(
   env: Record<string, string | undefined>,
@@ -60,6 +61,8 @@ export function consoleProvider(
     if (relay) keys.BLOCKFROST_URL = keys.BLOCKFROST_PROJECT_ID = "";
     return { pageKeys: keys, relay };
   }
+  // The hosted demo spends test ADA only: it serves preprod and nothing else.
+  if (network !== "preprod") throw new Error(`The hosted console serves preprod only, not ${network}`);
   if (keys.DEMETER_API_KEY) throw new Error("The hosted console cannot keep DEMETER_API_KEY out of the page; use BLOCKFROST_URL with its key instead");
   if (!relay && (keys.BLOCKFROST_URL || keys.BLOCKFROST_PROJECT_ID)) {
     throw new Error(`The hosted console cannot relay this Blockfrost setting for ${network}: it needs BLOCKFROST_URL, its key and a matching BLOCKFROST_NETWORK`);

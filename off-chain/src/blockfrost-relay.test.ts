@@ -271,5 +271,14 @@ describe("what the hosted console gives its page", () => {
     expect(refused({ ...hostedSettings, BLOCKFROST_URL: "https://other-port.blockfrost-m1.example.run/api/v0" })).toThrow(/pins/);
     expect(() => consoleProvider(hostedSettings, "preprod", true)).toThrow(/pins nothing/);
   });
+
+  it("serves preprod only, even when the pin names the other network's connection", () => {
+    // Intent: the hosted demo spends preprod test ADA only, never mainnet.
+    const pin = signerConnection(hostedSettings);
+    for (const network of ["mainnet", "preview"] as const) {
+      const settings = { ...hostedSettings, BLOCKFROST_NETWORK: network, CARDANO_INIT_EXPECT_CONNECTION: pin.replace(/^preprod/, network) };
+      expect(() => consoleProvider(settings, network, true)).toThrow(`The hosted console serves preprod only, not ${network}`);
+    }
+  });
 });
 

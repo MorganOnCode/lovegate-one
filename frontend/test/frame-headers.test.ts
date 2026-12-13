@@ -9,7 +9,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type ViteDevServer } from "vite";
 
 // The hosted console must not be framed: a page that frames it could steer
-// a click onto freeze or co-sign. Every answer the console's server gives a
+// a click onto freeze or co-sign. It serves two pages: the replay at / and
+// the signing console at /live, each with its own entry script. Every answer the console's server gives a
 // browser must forbid framing: its page and scripts, its own API, the
 // provider relay (whose sandbox stays) and the proxied owner signer.
 //
@@ -100,6 +101,8 @@ describe("the console's server", () => {
   it("forbids framing on its page, scripts, API and proxied signer, each answered by its own handler", async () => {
     const answers: [string, RegExp][] = [
       ["/", /^text\/html/],
+      ["/live", /^text\/html/],
+      ["/src/landing/main.ts", /javascript/],
       ["/src/entry.ts", /javascript/],
       ["/api/live-agent/status", /^application\/json/],
       ["/api/pending", /^application\/json/],
@@ -113,6 +116,12 @@ describe("the console's server", () => {
       expect(res.headers.get("content-security-policy"), path).toBe("frame-ancestors 'none'");
       expect(res.headers.get("x-content-type-options"), path).toBe("nosniff");
     }
+    // Each route answers with its own page, not one shell for both.
+    const page = async (path: string) => await (await fetch(`${base}${path}`)).text();
+    expect(await page("/")).toContain('src="/src/landing/main.ts"');
+    expect(await page("/")).not.toContain('src="/src/entry.ts"');
+    expect(await page("/live")).toContain('src="/src/entry.ts"');
+    expect(await page("/live")).not.toContain('src="/src/landing/main.ts"');
     expect(await (await fetch(`${base}/api/owner/info`)).json()).toEqual({ fleet: null });
     expect(await (await fetch(`${base}/api/live-agent/status`)).json()).toMatchObject({ vault: "agent-3", roundSeconds: 30 });
   }, 60_000);
