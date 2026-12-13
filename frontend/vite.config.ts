@@ -172,7 +172,6 @@ function ownerRelayHosts(): string[] {
   return hosts;
 }
 
-/** Stops the dev server when the relay would listen anywhere else (see ownerRelayHosts). */
 /**
  * The hosted demo's two pages: the landing page, a replay that signs nothing,
  * at the front, and the live console, whose buttons sign on this server, at
@@ -195,6 +194,7 @@ function hostedRoutes(): Plugin {
   };
 }
 
+/** Stops the dev server when the relay would listen anywhere else (see ownerRelayHosts). */
 function ownerRelayGuard(): Plugin {
   return {
     name: "agent-console-owner-relay-guard",
