@@ -184,6 +184,9 @@
   .beat figcaption b { color: var(--ink); font-weight: 600; }
 
   /* How it earns: three revenue lines side by side */
+  /* The rentals panel holds the most text; the console panel the least. Even
+     columns let the rentals panel push the note below into the footer. */
+  .earn { grid-template-columns: 1fr 1.05fr 0.95fr; }
   .earn .panel h3 { font-size: 20px; margin: 6px 0 6px; }
   .earn .panel p, .earn .panel li { font-size: 15.5px; line-height: 1.42; }
   .earn .panel li { margin-bottom: 4px; }
