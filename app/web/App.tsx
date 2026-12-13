@@ -145,6 +145,7 @@ export function App() {
             <div><span className={config?.chainWrites ? "dotok" : "dotwarn"} aria-hidden="true" />{config?.network === "devnet" ? "Local devnet" : `Cardano ${config?.network ? config.network.charAt(0).toUpperCase() + config.network.slice(1) : "Preprod"}`}</div>
             <span>Test funds only</span>
           </div>
+          <a className="site" href="/skill.md">Agent skill file</a>
           <a className="site" href="https://lovegate.one/">lovegate.one</a>
         </div>
       </aside>

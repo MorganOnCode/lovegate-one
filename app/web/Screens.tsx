@@ -81,6 +81,7 @@ export function DashboardPage(props: Props) {
   const first = o?.vaults[0];
   const firstView = views.find((v) => v.name === first?.name);
   const balance = views.length ? views.reduce((s, v) => s + (v.balance ?? 0n), 0n) : null;
+  const wallet = o?.ownerLovelace ? BigInt(o.ownerLovelace) : null;
   const spent = views.reduce((s, v) => s + v.spent, 0n);
   const budget = (o?.vaults ?? []).reduce((s, v) => s + BigInt(v.maxSpend), 0n);
   const loss = views.length && views.every((v) => v.loss !== null) ? views.reduce((s, v) => s + (v.loss ?? 0n), 0n) : null;
@@ -100,8 +101,9 @@ export function DashboardPage(props: Props) {
       <div className="hero-row">
         <div className="balance">
           <img className="mascot" src={heroUrl} alt="" aria-hidden="true" />
-          <div className="k">ACCOUNT BALANCE · {config?.chainWrites ? "LOCAL DEVNET" : "PREPROD"}</div>
-          <div className="v">{balance === null ? "—" : tada(balance)} tADA</div>
+          {/* With no vault yet the hero shows the owner's wallet, the funds a first session would draw on. */}
+          <div className="k">{balance === null && wallet !== null ? "WALLET BALANCE" : "ACCOUNT BALANCE"} · {(config?.network === "devnet" ? "LOCAL DEVNET" : config?.network ?? "PREPROD").toUpperCase()}</div>
+          <div className="v">{balance !== null ? tada(balance) : wallet !== null ? tada(wallet) : "—"} tADA</div>
           <div className="spent"><span className="dotok" aria-hidden="true" /><span>{tada(spent)} of {tada(budget)} tADA spent by the agent this period</span></div>
           <div className="acts">
             <button className="btn light" disabled={!first || act.busy !== ""} onClick={deposit}>{act.busy === "deposit" ? "Depositing" : "Deposit 500 tADA"}</button>
@@ -117,6 +119,7 @@ export function DashboardPage(props: Props) {
               : "No agent session yet. Start one to give an agent its key."}
           </div>
           <div style={{ fontWeight: 700 }}>Fee: {feeText(live)}</div>
+          <a href="/skill.md" style={{ color: "inherit", fontWeight: 700 }}>Agent skill file</a>
         </div>
       </div>
       {act.view}
