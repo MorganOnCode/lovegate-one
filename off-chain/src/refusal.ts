@@ -10,6 +10,10 @@ export type ClientRefusalRule =
   | "payee-allow-list"
   /** The owner froze the fleet. */
   | "fleet-freeze"
+  /** The payee's address is a script's, where a payment with no datum could be locked for good. */
+  | "payee-script"
+  /** The payee's address does not decode, or is not a payment address (such as a reward address). */
+  | "payee-address"
   /** The payment output holds less than the ledger's minimum ADA. */
   | "payment-minimum"
   /** The float lacks an asset a refill of the budget asset cannot add. */

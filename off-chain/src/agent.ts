@@ -161,25 +161,26 @@ export type PayResult =
  * key and allowed.
  */
 export function assertKeyPaymentAddress(to: string, networkId: number): void {
-  if (!to.startsWith(networkId === 0 ? "addr_test1" : "addr1")) throw new Error(`${to} is not an address on this network`);
+  if (!to.startsWith(networkId === 0 ? "addr_test1" : "addr1")) throw new ClientRefusal("network", `${to} is not an address on this network`);
   let address: core.Address;
   try {
     address = core.Address.fromBech32(to);
   } catch {
-    throw new Error(`${to} is not a valid address`);
+    throw new ClientRefusal("payee-address", `${to} is not a valid address`);
   }
   // The decoder reads the header byte and does not compare it with the
   // printed prefix, so the network and kind are checked from the bytes too.
-  if (address.getNetworkId() !== networkId) throw new Error(`${to} is not an address on this network`);
+  if (address.getNetworkId() !== networkId) throw new ClientRefusal("network", `${to} is not an address on this network`);
   const type = address.getType();
   if (SCRIPT_PAYMENT.has(type)) {
-    throw new Error(
+    throw new ClientRefusal(
+      "payee-script",
       `${to} is a script address: a contract, not a key, decides who may spend what it holds. ` +
         "A payment from the float carries no datum, and a contract that needs one can never release it, so the " +
         "funds could be locked for good. The float pays key addresses only.",
     );
   }
-  if (!KEY_PAYMENT.has(type)) throw new Error(`${to} is not a payment address`);
+  if (!KEY_PAYMENT.has(type)) throw new ClientRefusal("payee-address", `${to} is not a payment address`);
 }
 
 const KEY_PAYMENT = new Set<number>([
