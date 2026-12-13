@@ -57,7 +57,15 @@ npm install -g @bloxbean/yaci-devkit
 Each devnet launch keeps its own process ID file, in
 `devnet/.devnet-home/<launch>/.yaci-cli/`, so starting or stopping one devnet, in this checkout or another,
 does not act on another's through that file. Your `~/.yaci-cli/devkit.properties` still applies,
-and downloaded components stay in `~/.yaci-cli`.
+and downloaded components stay in `~/.yaci-cli` (or the `yaci.cli.home` that file names).
+
+`just dev` runs the devnet in your own `~/.yaci-cli`, as `yaci-devkit up` does: it replaces the
+`default` cluster there and stops the processes yaci-cli recorded there. `just test` never touches
+that state. Its yaci-cli home is `devnet/.devnet-home/<launch>/.yaci-cli/`, so its process ID files
+and generated keys stay there, and its cluster lives in `/tmp/yaci-devnet-<launch>/`, a short path
+because the node's socket sits inside it. The test removes both when it ends, whether it passed or
+its devnet failed to start; `just clean` removes any a killed test left behind. An existing
+`default` cluster, its process ID files and the devnet they name keep running untouched.
 
 `just test` also needs `lsof`, which macOS includes; on Debian or Ubuntu,
 `sudo apt-get install lsof`. Without it, the test stops before starting a

@@ -24,8 +24,11 @@ build:
 # Spin up an ephemeral devnet, run the integration test, tear it down (always).
 # The lifecycle lives in a script so teardown is guaranteed even on failure;
 # the assertions live in integration.test.mjs (standalone, Node built-in fetch,
-# reads ../blueprint/plutus.json if present).
+# reads ../blueprint/plutus.json if present). launch-state.test.mjs first
+# checks, with no devnet, that a test launch leaves the user's own yaci-cli
+# cluster and PID files alone.
 test:
+    @node --test launch-state.test.mjs
     @sh scripts/devnet-test.sh
 
 # Start a PERSISTENT local devnet and publish its connection details to ../.env

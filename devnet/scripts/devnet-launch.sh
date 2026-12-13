@@ -85,20 +85,39 @@ fi
 # home its own launch made; no other launch, in this checkout or another, uses
 # it, devnet-stop.sh removes it with the record, and a file a crash leaves
 # there is never read again. The user's
-# ~/.yaci-cli/devkit.properties still applies through a link, and yaci-cli
-# keeps its downloads and data in the real ~/.yaci-cli unless that file or
-# YACI_CLI_HOME names another place.
+# ~/.yaci-cli/devkit.properties still applies through a link.
+#
+# `just dev` runs yaci-cli on the user's own yaci-cli home, the real
+# ~/.yaci-cli unless devkit.properties or YACI_CLI_HOME names another place,
+# as `yaci-devkit up` does by itself. A test launch keeps yaci-cli's state
+# to itself instead: yaci-cli force-kills every process named in its home's
+# pids/*.pid when it starts and deletes those files, and `up` deletes and
+# recreates local-clusters/default before it checks the node's port, so a
+# test sharing the user's home killed, deleted and replaced the devnet kept
+# there, even when its own start then failed. A test's yaci-cli home is
+# $own_home/.yaci-cli, its pids and generated keys with it, and its cluster
+# folder is /tmp/yaci-devnet-ID: the node's socket lives in the cluster
+# folder, and a Unix socket's path is limited to 104 bytes on macOS (108 on
+# Linux), too few under most checkouts. Both are made before the record is
+# published and removed with it (devnet-stop.sh). Downloaded components stay
+# shared, where the user's yaci-cli home keeps them.
 real_home=$HOME
 own_home="$(pwd)/.devnet-home/$id"
-# Before the record is published, only the home is this launch's to undo.
+test_launch=""
+[ "${1:-}" = --publish ] || test_launch=1
+# Set once this launch has made it, never for a folder it did not make.
+cluster=""
+# Before the record is published, only the homes this launch made are its to
+# undo.
 unmake() {
   rm -rf "$own_home"
+  [ -z "$cluster" ] || rm -rf "$cluster"
   refuse "$1"
 }
-# After it: removes the home first, so a record whose home is still there
+# After it: removes the homes first, so a record whose homes are still there
 # stays and the next clean retries.
 gone() {
-  rm -rf "$own_home" && rm -f "$rec"
+  { [ -z "$cluster" ] || rm -rf "$cluster"; } && rm -rf "$own_home" && rm -f "$rec"
   refuse "$1"
 }
 # mkdir without -p fails on a folder that is already there: a launch never
@@ -110,12 +129,19 @@ if [ -e "$real_home/.yaci-cli/devkit.properties" ]; then
   ln -s "$real_home/.yaci-cli/devkit.properties" "$own_home/.yaci-cli/devkit.properties" ||
     unmake "Could not link ~/.yaci-cli/devkit.properties into $own_home; not starting the devnet."
 fi
+if [ -n "$test_launch" ]; then
+  # -m 700 and no -p: a folder already there, whoever made it, refuses.
+  mkdir -m 700 "/tmp/yaci-devnet-$id" ||
+    unmake "Could not create /tmp/yaci-devnet-$id, or it already exists; not starting the devnet."
+  cluster="/tmp/yaci-devnet-$id"
+fi
 printf '%s\n%s\n' "$$" "$started" > "$rec.$$.tmp" ||
   { rm -f "$rec.$$.tmp"; unmake "Could not write $rec.$$.tmp; not starting the devnet."; }
 # ln, unlike mv, fails when the name is taken: one record per id.
 if ! ln "$rec.$$.tmp" "$rec" 2>/dev/null; then
   rm -f "$rec.$$.tmp"
   rm -rf "$own_home"
+  [ -z "$cluster" ] || rm -rf "$cluster"
   release
   echo "✗ Launch id $id is already in use; not starting the devnet."
   exit 1
@@ -125,10 +151,52 @@ release
 if [ -e "$rec.cancel" ]; then
   gone "Cancelled before it started."
 fi
-if [ -z "${YACI_CLI_HOME:-}" ] &&
-  ! grep -Eq '^[[:space:]]*yaci\.cli\.home([[:space:]=:]|$)' "$real_home/.yaci-cli/devkit.properties" 2>/dev/null; then
-  YACI_CLI_HOME="$real_home/.yaci-cli"
-  export YACI_CLI_HOME
+# The last value devkit.properties gives key $1 (a regular expression), in
+# any of the separators a properties file allows: =, : or blanks.
+prop() {
+  sed -n -e "s/^[[:space:]]*$1[[:space:]]*[=:][[:space:]]*//p" \
+    -e "s/^[[:space:]]*$1[[:space:]][[:space:]]*//p" \
+    "$real_home/.yaci-cli/devkit.properties" 2>/dev/null | tail -n 1 | sed 's/[[:space:]]*$//'
+}
+if [ -z "$test_launch" ]; then
+  if [ -z "${YACI_CLI_HOME:-}" ] &&
+    ! grep -Eq '^[[:space:]]*yaci\.cli\.home([[:space:]=:]|$)' "$real_home/.yaci-cli/devkit.properties" 2>/dev/null; then
+    YACI_CLI_HOME="$real_home/.yaci-cli"
+    export YACI_CLI_HOME
+  fi
+else
+  shared="${YACI_CLI_HOME:-}"
+  [ -n "$shared" ] || shared="$(prop 'yaci\.cli\.home')"
+  [ -n "$shared" ] || shared="$real_home/.yaci-cli"
+  # yaci-cli would resolve a placeholder or escape in the file; this script
+  # cannot, and must not guess where the user's downloads are.
+  case "$shared" in
+    /*) case "$shared" in *'$'* | *'\'*) gone "Cannot read yaci.cli.home in ~/.yaci-cli/devkit.properties; set YACI_CLI_HOME to the same folder instead. Not starting the devnet." ;; esac ;;
+    *) gone "yaci.cli.home must be an absolute path; not starting the devnet." ;;
+  esac
+  # Each component folder yaci-cli would find under the user's home, unless
+  # the caller's environment or devkit.properties already names it: $1 is
+  # the variable Spring reads property $2 from, $3 the folder under the home.
+  # An environment variable outranks devkit.properties.
+  component() {
+    eval "given=\${$1:-}"
+    [ -z "$given" ] || return 0
+    [ -z "$(prop "$2")" ] || return 0
+    eval "$1=\"\$shared/$3\""
+    export "$1"
+  }
+  component CARDANO_NODE_FOLDER 'cardano\.node\.folder' cardano-node
+  component YACI_STORE_FOLDER 'yaci\.store\.folder' components/store
+  component OGMIOS_FOLDER 'ogmios\.folder' components/ogmios
+  component KUPO_FOLDER 'kupo\.folder' components/kupo
+  component YANO_FOLDER 'yano\.folder' components/yano
+  component JRE_FOLDER 'jre\.folder' components/jre
+  # These outrank the caller's environment and devkit.properties alike.
+  YACI_CLI_HOME="$own_home/.yaci-cli"
+  LOCAL_CLUSTER_HOME="$cluster"
+  POOL_KEYS_HOME="$own_home/.yaci-cli/pool-keys"
+  GENESIS_KEYS_HOME="$own_home/.yaci-cli/genesis-keys"
+  export YACI_CLI_HOME LOCAL_CLUSTER_HOME POOL_KEYS_HOME GENESIS_KEYS_HOME
 fi
 if [ "${1:-}" = --publish ]; then
   node scripts/set-env.mjs

@@ -25,8 +25,9 @@
 # group is empty or its number provably belongs to another process; otherwise
 # it keeps the record and fails, so `just clean` stops before clearing ../.env
 # and can run again. With a record it removes the launch's own wrapper home,
-# devnet/.devnet-home/ID, which holds the wrapper's PID file; it never reads
-# that file.
+# devnet/.devnet-home/ID, which holds the wrapper's PID file, and, for a test
+# launch, its yaci-cli cluster folder /tmp/yaci-devnet-ID; it never reads
+# what they hold.
 set -eu
 
 DIR=.devnet-launches
@@ -180,15 +181,19 @@ elif [ -d "$DIR" ]; then
 else
   set --
 fi
-# The launch has ended: forget its wrapper home, then its record, so a home
-# that cannot be removed keeps the record and the next clean tries again.
+# The launch has ended: forget its cluster folder (a test launch's only) and
+# its wrapper home, then its record, so a folder that cannot be removed keeps
+# the record and the next clean tries again.
 # The home also holds the request proxy's FIFO and state file of a test of
 # this launch (scripts/devnet-clients.sh). A proxy still running keeps its
 # FIFO open, so removing them ends no reservation; without the state file,
 # which it cannot write again once the home is gone, any later ownership
 # check fails, as it should once the launch has ended.
 retire() {
-  if rm -rf ".devnet-home/$id"; then
+  if ! rm -rf "/tmp/yaci-devnet-$id"; then
+    echo "✗ Could not remove /tmp/yaci-devnet-$id; kept its record so the next 'just clean' tries again."
+    status=1
+  elif rm -rf ".devnet-home/$id"; then
     rm -f "$rec"
   else
     echo "✗ Could not remove .devnet-home/$id; kept its record so the next 'just clean' tries again."
