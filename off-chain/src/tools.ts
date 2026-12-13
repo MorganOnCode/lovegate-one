@@ -236,6 +236,8 @@ export async function addressTrail(provider: IFetcher, address: string, limit: n
   const payments: TrailPayment[] = [];
   let spent = 0;
   for (const ref of refs) {
+    // The hash goes into request paths and error messages: only a hash may.
+    if (typeof ref?.tx_hash !== "string" || !/^[0-9a-f]{64}$/.test(ref.tx_hash)) throw new ToolFailure("The chain provider listed a transaction without a valid hash");
     const info = (await provider.get(`txs/${ref.tx_hash}`)) as { hash?: string; valid_contract?: boolean };
     const tx = (await provider.get(`txs/${ref.tx_hash}/utxos`)) as BlockfrostTxUtxos;
     if (info?.hash !== ref.tx_hash || tx?.hash !== ref.tx_hash) throw new ToolFailure(`The chain provider answered for another transaction than ${ref.tx_hash}`);

@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AgentClient } from "./agent.js";
 import { core } from "@meshsdk/core";
 
-import { checkPayment, checkTransaction, failureForCaller, type Invoice, ToolFailure, invoiceMemo, requestDigest, rentTool, servesPreprod, type ToolInput, type ToolName } from "./tools.js";
+import { addressTrail, checkPayment, checkTransaction, failureForCaller, type Invoice, ToolFailure, invoiceMemo, requestDigest, rentTool, servesPreprod, type ToolInput, type ToolName } from "./tools.js";
 import { blockfrostAt } from "./providers.js";
 
 // The approved tool gateway plan: "A payment is tied to the tool and request
@@ -387,5 +387,18 @@ describe("checkTransaction", () => {
     const tx = await spending(made, 0, [{ unit: "lovelace", quantity: "6000000" }]);
     await expect(checkTransaction(provider, tx)).rejects.toThrow("carries a native reference script");
     expect(sent).toEqual([]);
+  });
+});
+
+// A trail's error messages reach the renter: a transaction reference from the
+// provider is used only when it is a transaction hash.
+describe("addressTrail", () => {
+  it("refuses a listed reference that is not a hash, before reading it or repeating it", async () => {
+    const MARKER = "disposable-marker-55d1";
+    const asked: string[] = [];
+    const provider = { get: async (u: string) => (asked.push(u), u.startsWith("addresses/") ? [{ tx_hash: MARKER }] : undefined) };
+    const err = await addressTrail(provider as never, ADDRESS, 20).catch((e: unknown) => e as Error);
+    expect(failureForCaller(err)).toBe("The chain provider listed a transaction without a valid hash");
+    expect(asked.filter((u) => u.startsWith("txs/"))).toEqual([]);
   });
 });
