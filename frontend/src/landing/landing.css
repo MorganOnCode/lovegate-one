@@ -254,6 +254,13 @@ html,body{margin:0;background:#0e0c1d;color-scheme:dark}
 .payoff .pt{grid-column:2;grid-row:1 / span 2;font-size:14px;color:var(--muted);text-wrap:pretty;max-width:720px}
 .payoff.on{border-color:var(--you);box-shadow:0 0 0 1px var(--you),0 18px 40px -20px rgba(255,198,92,.45)}
 
+/* Between the width where the section links appear and 1280 px, the
+   header has no room for the mark, "by Lovegate", the chip, the links and
+   both buttons on one row; dropping "by Lovegate" keeps it on one row
+   down to about 1200 px. */
+@container (min-width: 861px) and (max-width: 1279px){
+.brand-by{display:none}
+}
 @container (max-width: 1100px){
 .steps{grid-template-columns:repeat(5,minmax(176px,1fr));overflow-x:auto;padding-bottom:6px}
 }

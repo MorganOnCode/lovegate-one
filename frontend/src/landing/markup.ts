@@ -51,9 +51,9 @@ const dot = `<span aria-hidden="true" style="width: 8px; height: 8px; border-rad
 
 function header(): string {
   return `<header class="top">
-<div class="wrap" style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding-top: 10px; padding-bottom: 10px">
-<div style="display: flex; align-items: center; gap: 10px">
-<span style="display: flex; align-items: center; gap: 10px"><svg aria-hidden="true" width="32" height="32" viewBox="0 0 40 40" style="flex: none; display: block"><rect width="40" height="40" rx="10" fill="#2447F9"></rect><g transform="translate(8 8) scale(0.75)"><path d="M8 25V14a8 8 0 0 1 16 0v11M8 25h16" fill="none" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round"></path><path d="M16 21.2c-2.9-2-4.4-3.6-4.4-5.3 0-1.3 1-2.3 2.2-2.3.9 0 1.7.5 2.2 1.3.5-.8 1.3-1.3 2.2-1.3 1.2 0 2.2 1 2.2 2.3 0 1.7-1.5 3.3-4.4 5.3z" fill="#FF9DB5"></path></g></svg><span style="font-size: 18px; font-weight: 700; letter-spacing: -0.01em; white-space: nowrap">LG1 <span style="font-size: 13px; font-weight: 600; letter-spacing: 0; color: var(--muted)">by Lovegate</span></span></span>
+<div class="wrap" style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding-top: 10px; padding-bottom: 10px">
+<div style="display: flex; align-items: center; gap: 8px">
+<span style="display: flex; align-items: center; gap: 8px"><svg aria-hidden="true" width="26" height="26" viewBox="0 0 40 40" style="flex: none; display: block"><rect width="40" height="40" rx="10" fill="#2447F9"></rect><g transform="translate(8 8) scale(0.75)"><path d="M8 25V14a8 8 0 0 1 16 0v11M8 25h16" fill="none" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round"></path><path d="M16 21.2c-2.9-2-4.4-3.6-4.4-5.3 0-1.3 1-2.3 2.2-2.3.9 0 1.7.5 2.2 1.3.5-.8 1.3-1.3 2.2-1.3 1.2 0 2.2 1 2.2 2.3 0 1.7-1.5 3.3-4.4 5.3z" fill="#FF9DB5"></path></g></svg><span style="font-size: 16px; font-weight: 700; letter-spacing: -0.01em; white-space: nowrap">LG1 <span class="brand-by" style="font-size: 12px; font-weight: 600; letter-spacing: 0; color: var(--muted)">by Lovegate</span></span></span>
 <span class="chip held">Preprod test network</span>
 </div>
 <nav class="nav" aria-label="Sections">
