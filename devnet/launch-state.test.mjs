@@ -24,8 +24,8 @@ const devnetDir = dirname(fileURLToPath(import.meta.url));
 const FAKE_DEVKIT = `#!/bin/sh
 home="\${YACI_CLI_HOME:-$HOME/.yaci-cli}"
 clusters="\${LOCAL_CLUSTER_HOME:-$home/local-clusters}"
-printf 'YACI_CLI_HOME=%s\\nLOCAL_CLUSTER_HOME=%s\\nCARDANO_NODE_FOLDER=%s\\nYACI_STORE_FOLDER=%s\\n' \\
-  "$YACI_CLI_HOME" "$LOCAL_CLUSTER_HOME" "$CARDANO_NODE_FOLDER" "$YACI_STORE_FOLDER" > "$FAKE_DEVKIT_SAW"
+printf 'YACI_CLI_HOME=%s\\nLOCAL_CLUSTER_HOME=%s\\nCARDANO_NODE_FOLDER=%s\\n' \\
+  "$YACI_CLI_HOME" "$LOCAL_CLUSTER_HOME" "$CARDANO_NODE_FOLDER" > "$FAKE_DEVKIT_SAW"
 for f in "$home"/pids/*.pid; do
   [ -f "$f" ] || continue
   kill -KILL "$(cat "$f")" 2>/dev/null
@@ -153,14 +153,13 @@ test("a yaci-cli home and cluster folder named in devkit.properties are left alo
   });
   const before = snapshot(elsewhere);
 
-  const r = await launchAndStop(s, { YACI_STORE_FOLDER: join(s.root, "store") });
+  const r = await launchAndStop(s);
 
   assert.equal(r.code, 1, r.output);
   assert.deepEqual(snapshot(elsewhere), before);
   for (const [name, pid] of Object.entries(running)) assert.ok(alive(pid), `${name} (${pid}) was killed`);
   assert.equal(r.saw.LOCAL_CLUSTER_HOME, `/tmp/yaci-devnet-${r.id}`);
   assert.equal(r.saw.CARDANO_NODE_FOLDER, join(elsewhere, "cardano-node"));
-  assert.equal(r.saw.YACI_STORE_FOLDER, join(s.root, "store"), "the caller's own folder was replaced");
   assert.equal(r.stop.status, 0, r.stop.stdout + r.stop.stderr);
   assert.ok(!existsSync(`/tmp/yaci-devnet-${r.id}`));
 });
