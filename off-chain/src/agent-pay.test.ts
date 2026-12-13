@@ -40,10 +40,11 @@ async function stage() {
   const seller = await (await walletFromMnemonic(provider, 0, newMnemonic())).getChangeAddress();
   const asked: bigint[] = [];
   const vault = {
-    deployment: { name: "agent-3", budget: { policyId: "", assetName: "" }, float: floatAddress, maxSpend: 30n * ADA, interval: 3_600_000, owner: "00".repeat(28) },
+    deployment: { name: "agent-3", budget: { policyId: "", assetName: "" }, sellers: [seller], float: floatAddress, maxSpend: 30n * ADA, interval: 3_600_000, owner: "00".repeat(28) },
     address: floatAddress,
     input: { network: "preprod", provider },
     protocol: { fetch: async () => ({}) },
+    fleet: { read: async () => ({ frozen: false }) },
     read: async () => {
       // Every later read of the float lists another balance.
       later = true;
