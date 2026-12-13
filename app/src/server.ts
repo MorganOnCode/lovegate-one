@@ -5,6 +5,7 @@ import { dirname, join, extname, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { queueRow } from "agentic-defi-off-chain";
+import { blockfrostRelay, RELAY_PREFIX, type Relay } from "agentic-defi-off-chain/blockfrost-relay";
 import { fundOnDevnet, resolveNetwork, type ChainProvider } from "agentic-defi-off-chain/node";
 
 import { lovelaceToAda, previewLossLimit } from "./shared/loss.js";
@@ -63,12 +64,15 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // Without it the request's own address is used, which suits loopback development only.
 // trustedProxyHeader names the header a proxy in front sets to the visitor's address; only
 // trust one that overwrites any value the visitor sent (Cloudflare's CF-Connecting-IP does).
-type Ctx = { config: AppConfig; db: ReturnType<typeof openDb>; publicOrigin: string | null; trustedProxyHeader: string | null };
+type Ctx = { config: AppConfig; db: ReturnType<typeof openDb>; publicOrigin: string | null; trustedProxyHeader: string | null; relay: Relay | null };
 
 export function start(opts: { port: number; dbPath: string; config?: AppConfig; serveClient?: boolean; publicOrigin?: string; trustedProxyHeader?: string }): Promise<{ url: string; close: () => Promise<void> }> {
   const publicOrigin = opts.publicOrigin ? new URL(opts.publicOrigin) : null;
   if (publicOrigin && publicOrigin.protocol !== "https:") throw new Error("APP_PUBLIC_ORIGIN must be an https address");
-  const ctx: Ctx = { config: opts.config ?? loadConfig(), db: openDb(opts.dbPath), publicOrigin: publicOrigin?.origin ?? null, trustedProxyHeader: opts.trustedProxyHeader?.toLowerCase() || null };
+  const config = opts.config ?? loadConfig();
+  // One relay per server, so every page's chain reads share one pace under the key's limit.
+  const relay = config.relay ? blockfrostRelay(config.relay.url, config.relay.key, 1) : null;
+  const ctx: Ctx = { config, db: openDb(opts.dbPath), publicOrigin: publicOrigin?.origin ?? null, trustedProxyHeader: opts.trustedProxyHeader?.toLowerCase() || null, relay };
   const server = createServer((req, res) => {
     handle(ctx, req, res, opts.serveClient !== false).catch((err) => {
       const message = err instanceof Error ? err.message : "Request failed";
@@ -92,6 +96,13 @@ async function handle(ctx: Ctx, req: IncomingMessage, res: ServerResponse, serve
   const path = url.pathname;
   if (path.startsWith("/api/")) {
     await api(ctx, req, res, path, url);
+    return;
+  }
+  if (path === RELAY_PREFIX || path.startsWith(`${RELAY_PREFIX}/`)) {
+    // Only a signed-in owner's page reaches the chain through the server's key.
+    if (!ctx.relay) return send(res, 404, { error: "Not found" });
+    if (!currentAccount(ctx, req)) return send(res, 401, { error: "Sign in with your wallet" });
+    ctx.relay(req, res, () => send(res, 404, { error: "Not found" }));
     return;
   }
   if (!serveClient) {
@@ -177,11 +188,13 @@ async function api(ctx: Ctx, req: IncomingMessage, res: ServerResponse, path: st
 function publicConfig(ctx: Ctx, url: URL) {
   return {
     product: PRODUCT,
-    network: ctx.config.chainWrites ? "devnet" : ctx.config.env.network,
+    network: networkKey(ctx),
     networkId: ctx.config.env.networkId,
     chainWrites: ctx.config.chainWrites,
     reason: ctx.config.reason,
     indexerUrl: ctx.config.indexerUrl,
+    relayUrl: ctx.relay ? RELAY_PREFIX : null,
+    operatorAddress: ctx.config.operatorAddress ?? null,
     priceUsdPerAgent: PRICE_USD_PER_AGENT,
     origin: originOf(ctx, url),
   };
@@ -277,7 +290,7 @@ async function patchMe(ctx: Ctx, req: IncomingMessage, res: ServerResponse, acco
 }
 
 async function overview(ctx: Ctx, res: ServerResponse, account: Account): Promise<void> {
-  const record = readChain(ctx.db, account.id);
+  const record = readChain(ctx.db, account.id, networkKey(ctx));
   const protocol = readProtocol(ctx.db, networkKey(ctx));
   const open = listApprovals(ctx.db, account.id, "open");
   send(res, 200, {
@@ -391,7 +404,7 @@ async function markSubmitted(ctx: Ctx, req: IncomingMessage, res: ServerResponse
   const body = await readBody(req);
   const txHash = stringField(body, "txHash");
   if (!txHash || !HEX64.test(txHash)) return send(res, 400, { error: "txHash must be the submitted transaction" });
-  if (!(await txExists(ctx, txHash))) return send(res, 409, { error: "That transaction is not on the local devnet" });
+  if (!(await txExists(ctx, txHash))) return send(res, 409, { error: "That transaction is not on the chain yet" });
   setApprovalStatus(ctx.db, id, "submitted", txHash);
   note(ctx, account.id, `Co-signed refill ${id}`, txHash);
   send(res, 200, { id, status: "submitted", txHash });
@@ -399,6 +412,14 @@ async function markSubmitted(ctx: Ctx, req: IncomingMessage, res: ServerResponse
 
 async function recordProtocol(ctx: Ctx, req: IncomingMessage, res: ServerResponse, account: Account): Promise<void> {
   const body = await readBody(req);
+  // The fee settings are shared by every account on the network, so on a public
+  // network only the operator launches them, with its own address as treasury.
+  if (networkKey(ctx) !== "devnet") {
+    if (!ctx.config.operatorAddress || account.address !== ctx.config.operatorAddress) {
+      return send(res, 403, { error: "Only LG1's operator launches the fee settings on this network" });
+    }
+    if (stringField(body, "treasury") !== account.address) return send(res, 400, { error: "The treasury must be the operator's address" });
+  }
   const txHash = await requireTx(ctx, res, body);
   if (!txHash) return;
   const deployment = body.deployment;
@@ -415,9 +436,9 @@ async function recordFleet(ctx: Ctx, req: IncomingMessage, res: ServerResponse, 
   const txHash = await requireTx(ctx, res, body);
   if (!txHash) return;
   if (!body.deployment || typeof body.deployment !== "object") return send(res, 400, { error: "deployment is required" });
-  const record = readChain(ctx.db, account.id);
+  const record = readChain(ctx.db, account.id, networkKey(ctx));
   record.fleet = body.deployment;
-  writeChain(ctx.db, account.id, record);
+  writeChain(ctx.db, account.id, networkKey(ctx), record);
   note(ctx, account.id, "Fleet launched", txHash);
   send(res, 200, { txHash });
 }
@@ -429,10 +450,10 @@ async function recordVault(ctx: Ctx, req: IncomingMessage, res: ServerResponse, 
   const deployment = body.deployment as { name?: string } | undefined;
   if (!deployment || typeof deployment.name !== "string") return send(res, 400, { error: "deployment.name is required" });
   const label = stringField(body, "label") ?? `Vault ${deployment.name} updated`;
-  const record = readChain(ctx.db, account.id);
+  const record = readChain(ctx.db, account.id, networkKey(ctx));
   const rest = record.vaults.filter((v) => (v as { name?: string }).name !== deployment.name);
   record.vaults = [...rest, deployment];
-  writeChain(ctx.db, account.id, record);
+  writeChain(ctx.db, account.id, networkKey(ctx), record);
   note(ctx, account.id, label, txHash);
   send(res, 200, { txHash });
 }
@@ -443,15 +464,15 @@ async function recordClosed(ctx: Ctx, req: IncomingMessage, res: ServerResponse,
   if (!txHash) return;
   const name = stringField(body, "name");
   if (!name) return send(res, 400, { error: "name is required" });
-  const record = readChain(ctx.db, account.id);
+  const record = readChain(ctx.db, account.id, networkKey(ctx));
   record.vaults = record.vaults.filter((v) => (v as { name?: string }).name !== name);
-  writeChain(ctx.db, account.id, record);
+  writeChain(ctx.db, account.id, networkKey(ctx), record);
   note(ctx, account.id, `Vault ${name} closed`, txHash);
   send(res, 200, { txHash });
 }
 
 async function fundSession(ctx: Ctx, res: ServerResponse, account: Account): Promise<void> {
-  if (!ctx.config.chainWrites || !ctx.config.provider) return send(res, 403, { error: ctx.config.reason });
+  if (!ctx.config.indexerUrl || !ctx.config.provider) return send(res, 403, { error: "Test ADA comes from the Cardano testnet faucet on this network." });
   // Three outputs so the later vault seed can be a UTxO that holds only ADA.
   const txHash = await fundOnDevnet(ctx.config.provider as ChainProvider & Parameters<typeof fundOnDevnet>[0], account.address, ["80", "40", "20"]);
   note(ctx, account.id, "Devnet funds for the owner address", txHash);
@@ -479,7 +500,7 @@ async function requireTx(ctx: Ctx, res: ServerResponse, body: Record<string, unk
     return null;
   }
   if (!(await txExists(ctx, txHash))) {
-    send(res, 409, { error: "That transaction is not on the local devnet" });
+    send(res, 409, { error: "That transaction is not on the chain yet" });
     return null;
   }
   return txHash;
@@ -505,9 +526,9 @@ async function txExists(ctx: Ctx, txHash: string): Promise<boolean> {
 }
 
 function note(ctx: Ctx, accountId: string, label: string, txHash: string): void {
-  const record = readChain(ctx.db, accountId);
+  const record = readChain(ctx.db, accountId, networkKey(ctx));
   record.txs.push({ label, txHash, at: new Date().toISOString() });
-  writeChain(ctx.db, accountId, record);
+  writeChain(ctx.db, accountId, networkKey(ctx), record);
   insertActivity(ctx.db, { id: randomBytes(16).toString("hex"), accountId, label, txHash, at: new Date().toISOString() });
 }
 
@@ -517,7 +538,7 @@ async function networkClock(ctx: Ctx): Promise<unknown> {
 }
 
 function networkKey(ctx: Ctx): string {
-  return ctx.config.chainWrites ? "devnet" : ctx.config.env.network;
+  return ctx.config.indexerUrl ? "devnet" : ctx.config.env.network;
 }
 
 function agentDeployment(ctx: Ctx, req: IncomingMessage, res: ServerResponse): void {
@@ -525,7 +546,7 @@ function agentDeployment(ctx: Ctx, req: IncomingMessage, res: ServerResponse): v
   const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
   const agent = token ? agentByTokenHash(ctx.db, tokenHash(token)) : null;
   if (!agent) return send(res, 401, { error: "That token does not match an agent" });
-  const record = readChain(ctx.db, agent.accountId);
+  const record = readChain(ctx.db, agent.accountId, networkKey(ctx));
   const protocol = readProtocol(ctx.db, networkKey(ctx));
   const vault = record.vaults.find((v) => (v as { name?: string }).name === agent.name);
   if (!protocol || !record.fleet || !vault) return send(res, 404, { error: "Fund the vault before connecting the agent" });

@@ -1,12 +1,16 @@
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 
 import { MeshWallet } from "@meshsdk/core";
 
 import { start } from "../dist/server.js";
+import { openDb, readChain, writeChain } from "../dist/db.js";
 
 // Intent: the approved app-core journey (captain's sign-in answer and the plan).
 // The spec's loss-limit example is the fixture: a 7-day key, 10 ADA float and
@@ -29,7 +33,7 @@ before(async () => {
       env: { network: "preprod", networkId: 0, provider: { kind: "koios", network: "preprod" } },
       provider: null,
       chainWrites: false,
-      reason: "Preprod stays closed until 13 Dec 18:00 UTC. Chain writes need a local devnet.",
+      reason: "Chain writes need a local devnet (INDEXER_URL) or a Blockfrost URL and key on this server (BLOCKFROST_URL, BLOCKFROST_PROJECT_ID).",
       indexerUrl: null,
     },
   });
@@ -41,8 +45,7 @@ after(async () => {
   await close();
 });
 
-async function signedSession() {
-  const words = MeshWallet.brew();
+async function signedSession(words = MeshWallet.brew()) {
   const list = Array.isArray(words) ? words : words.split(" ");
   const wallet = new MeshWallet({ networkId: 0, key: { type: "mnemonic", words: list } });
   const address = await wallet.getChangeAddress();
@@ -210,7 +213,7 @@ describe("own agent and approvals", () => {
 });
 
 describe("chain writes and email", () => {
-  it("refuses to record a transaction while preprod is closed", async () => {
+  it("refuses to record a transaction when the server has no chain to write to", async () => {
     const { cookie } = await signedSession();
     const res = await fetch(`${url}/api/chain/note`, {
       method: "POST",
@@ -483,5 +486,186 @@ describe("approved sellers typed on the Budget page", () => {
   it("refuses a mainnet address and an empty list", () => {
     assert.equal(parseSellers(`${TESTNET} ${MAINNET}`).problem, `${MAINNET} is not a test network address`);
     assert.equal(parseSellers("  \n").problem, "Add at least one seller the agent may pay");
+  });
+});
+
+// Intent: the captain's ask that preprod is live in the app now ("its live, it
+// should work"), with the provider key kept on the server and never mainnet.
+describe("preprod chain writes", () => {
+  const configModule = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "config.js");
+  // A Demeter-style Blockfrost URL and key, as the provider file holds them.
+  const KEY = "preprodTestKey0123456789abcdef";
+
+  function configFor(network) {
+    // A fresh directory, so no ../.env from this checkout (a running devnet's
+    // INDEXER_URL) and no provider file on this machine take part.
+    const cwd = mkdtempSync(join(tmpdir(), "app-config-"));
+    const out = execFileSync(
+      process.execPath,
+      ["--input-type=module", "-e", `const m = await import(${JSON.stringify(configModule)}); const c = m.loadConfig(); console.log(JSON.stringify({ chainWrites: c.chainWrites, reason: c.reason, indexerUrl: c.indexerUrl, relay: c.relay }));`],
+      {
+        cwd,
+        env: {
+          PATH: process.env.PATH,
+          HOME: cwd,
+          DEVEX_PROVIDER_ENV: join(cwd, "none.env"),
+          CARDANO_NETWORK: network,
+          BLOCKFROST_URL: "https://blockfrost-preprod.example.demeter.run/api/v0",
+          BLOCKFROST_PROJECT_ID: KEY,
+          BLOCKFROST_NETWORK: network,
+        },
+      },
+    );
+    return JSON.parse(out);
+  }
+
+  it("turns chain writes on for preprod with a Blockfrost URL and key, and names no closing date", () => {
+    const c = configFor("preprod");
+    assert.equal(c.chainWrites, true);
+    assert.equal(c.reason, "Live on preprod.");
+    assert.equal(c.indexerUrl, null);
+    assert.deepEqual(c.relay, { url: "https://blockfrost-preprod.example.demeter.run/api/v0", key: KEY });
+  });
+
+  it("keeps chain writes off on mainnet with the same settings", () => {
+    const c = configFor("mainnet");
+    assert.equal(c.chainWrites, false);
+    assert.equal(c.relay, null);
+  });
+
+  describe("the relay to the provider", () => {
+    // Stands in for the Blockfrost API: it records what reached it and answers
+    // with a preprod latest-block body.
+    const seen = [];
+    let upstream;
+    let relayUrl = "";
+    let closeRelay = async () => {};
+    const operatorWords = MeshWallet.brew();
+    let operator = "";
+    const BLOCK = { hash: "4ebf5ca0bce4e5c9aa4fc4f7d0b6d1e2c3f4a5b6c7d8e9f00112233445566778", slot: 108_000_000, height: 4_100_000, epoch: 230 };
+
+    before(async () => {
+      upstream = createServer((req, res) => {
+        seen.push({ url: req.url, key: req.headers["dmtr-api-key"] });
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(BLOCK));
+      });
+      await new Promise((done) => upstream.listen(0, "127.0.0.1", done));
+      const base = `http://127.0.0.1:${upstream.address().port}/api/v0`;
+      operator = await new MeshWallet({ networkId: 0, key: { type: "mnemonic", words: Array.isArray(operatorWords) ? operatorWords : operatorWords.split(" ") } }).getChangeAddress();
+      const started = await start({
+        port: 0,
+        dbPath: join(mkdtempSync(join(tmpdir(), "app-relay-")), "app.sqlite"),
+        serveClient: false,
+        config: {
+          env: { network: "preprod", networkId: 0, provider: { kind: "blockfrost-url", url: base, key: KEY } },
+          provider: null,
+          chainWrites: true,
+          reason: "Live on preprod.",
+          indexerUrl: null,
+          relay: { url: base, key: KEY },
+          operatorAddress: operator,
+        },
+      });
+      relayUrl = started.url;
+      closeRelay = started.close;
+    });
+
+    after(async () => {
+      await closeRelay();
+      await new Promise((done) => upstream.close(done));
+    });
+
+    it("tells the page where the relay is and never the key", async () => {
+      const res = await fetch(`${relayUrl}/api/config`);
+      const text = await res.text();
+      const body = JSON.parse(text);
+      assert.equal(body.network, "preprod");
+      assert.equal(body.chainWrites, true);
+      assert.equal(body.relayUrl, "/blockfrost");
+      assert.equal(text.includes(KEY), false);
+    });
+
+    it("refuses a visitor who has not signed in and sends nothing upstream", async () => {
+      const before = seen.length;
+      const res = await fetch(`${relayUrl}/blockfrost/blocks/latest`);
+      assert.equal(res.status, 401);
+      assert.equal(seen.length, before);
+    });
+
+    async function sessionOn(words) {
+      const saved = url;
+      url = relayUrl;
+      try {
+        return await signedSession(words);
+      } finally {
+        url = saved;
+      }
+    }
+
+    // Intent: the captain's choice on the review that only the operator's
+    // address may launch the shared preprod fee settings.
+    it("refuses fee settings on preprod from any account but the operator's", async () => {
+      const { cookie, address } = await sessionOn();
+      const res = await fetch(`${relayUrl}/api/chain/protocol`, {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({ txHash: "ab".repeat(32), deployment: { applyDelay: 86_400_000 }, treasury: address }),
+      });
+      assert.equal(res.status, 403);
+    });
+
+    it("lets the operator past that check, with its own address as treasury", async () => {
+      const { cookie, address } = await sessionOn(operatorWords);
+      assert.equal(address, operator);
+      const elsewhere = await fetch(`${relayUrl}/api/chain/protocol`, {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({ txHash: "ab".repeat(32), deployment: { applyDelay: 86_400_000 }, treasury: "addr_test1qsomeoneelse" }),
+      });
+      assert.equal(elsewhere.status, 400);
+      // Past the operator check, the server looks the transaction up; this server has no chain reader, so it is not found.
+      const own = await fetch(`${relayUrl}/api/chain/protocol`, {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({ txHash: "ab".repeat(32), deployment: { applyDelay: 86_400_000 }, treasury: address }),
+      });
+      assert.equal(own.status, 409);
+    });
+
+    it("relays a signed-in owner's read with the key added on the server", async () => {
+      const { cookie } = await sessionOn();
+      const res = await fetch(`${relayUrl}/blockfrost/blocks/latest`, { headers: { cookie } });
+      assert.equal(res.status, 200);
+      assert.deepEqual(await res.json(), BLOCK);
+      assert.deepEqual(seen.at(-1), { url: "/api/v0/blocks/latest", key: KEY });
+    });
+  });
+});
+
+// Intent: a review finding on opening preprod. An account's fleet and vaults
+// from a local devnet are not on preprod, so on preprod that account starts
+// with an empty record instead of a launched fleet it cannot use.
+describe("chain records per network", () => {
+  const LAUNCH = { label: "Fleet launched", txHash: "9f2c4e1b7a6d5c3e8f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6a", at: "2026-12-12T10:04:00.000Z" };
+  const record = { fleet: { applyDelay: 0 }, vaults: [], txs: [LAUNCH] };
+
+  it("reads an account's devnet record on the devnet only", () => {
+    const db = openDb(join(mkdtempSync(join(tmpdir(), "app-chain-")), "app.sqlite"));
+    db.prepare("INSERT INTO accounts (id, address, payment_key_hash) VALUES (?, ?, ?)").run("acct-1", "addr_test1qnew", "cd".repeat(28));
+    writeChain(db, "acct-1", "devnet", record);
+    assert.deepEqual(readChain(db, "acct-1", "devnet"), record);
+    assert.deepEqual(readChain(db, "acct-1", "preprod"), { fleet: null, vaults: [], txs: [] });
+    writeChain(db, "acct-1", "preprod", record);
+    assert.deepEqual(readChain(db, "acct-1", "preprod"), record);
+    assert.deepEqual(readChain(db, "acct-1", "devnet"), { fleet: null, vaults: [], txs: [] });
+  });
+
+  it("treats a record saved before the network stamp as a devnet record", () => {
+    const db = openDb(join(mkdtempSync(join(tmpdir(), "app-chain-")), "app.sqlite"));
+    db.prepare("INSERT INTO accounts (id, address, payment_key_hash) VALUES (?, ?, ?)").run("acct-2", "addr_test1qold", "ab".repeat(28));
+    db.prepare("INSERT INTO chain_records (account_id, body) VALUES (?, ?)").run("acct-2", JSON.stringify(record));
+    assert.deepEqual(readChain(db, "acct-2", "devnet"), record);
+    assert.deepEqual(readChain(db, "acct-2", "preprod"), { fleet: null, vaults: [], txs: [] });
   });
 });

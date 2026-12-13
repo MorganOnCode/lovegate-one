@@ -1,7 +1,7 @@
 # User app: the web client and its server. Part of agentic-defi.
 #
 # It imports the off-chain package (../off-chain, built into its dist/) and
-# reads the root .env for the chain connection. It does not read or write
+# reads the root .env files and the provider file for the chain connection. It does not read or write
 # deployments/*.json, and it does not serve the judges' landing page.
 
 _install:

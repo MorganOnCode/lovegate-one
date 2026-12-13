@@ -175,16 +175,22 @@ export function deleteSession(db: DatabaseSync, token: string): void {
   db.prepare("DELETE FROM sessions WHERE token = ?").run(token);
 }
 
-export function readChain(db: DatabaseSync, accountId: string): ChainRecord {
+// One record per account, stamped with the network it was written on, as the
+// fee settings are: a fleet launched on a devnet is not on preprod, so on
+// another network the account starts empty. Records from before the stamp were
+// only ever written on a devnet.
+export function readChain(db: DatabaseSync, accountId: string, network: string): ChainRecord {
   const row = db.prepare("SELECT body FROM chain_records WHERE account_id = ?").get(accountId) as { body: string } | undefined;
-  if (!row) return { fleet: null, vaults: [], txs: [] };
-  return JSON.parse(row.body) as ChainRecord;
+  const empty = { fleet: null, vaults: [], txs: [] };
+  if (!row) return empty;
+  const { network: written = "devnet", ...record } = JSON.parse(row.body) as ChainRecord & { network?: string };
+  return written === network ? record : empty;
 }
 
-export function writeChain(db: DatabaseSync, accountId: string, record: ChainRecord): void {
+export function writeChain(db: DatabaseSync, accountId: string, network: string, record: ChainRecord): void {
   db.prepare(
     "INSERT INTO chain_records (account_id, body) VALUES (?, ?) ON CONFLICT(account_id) DO UPDATE SET body = excluded.body",
-  ).run(accountId, JSON.stringify(record));
+  ).run(accountId, JSON.stringify({ ...record, network }));
 }
 
 export function readProtocol(db: DatabaseSync, network: string): unknown | null {
