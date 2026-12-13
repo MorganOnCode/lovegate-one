@@ -234,7 +234,9 @@ function counter(el, format, onStep) {
     go(v, now) { from = value; to = v; t0 = now; },
     tick(now) {
       if (!t0) return;
-      const k = Math.min(1, (now - t0) / TWEEN_MS);
+      // A frame's timestamp can precede the timer that set t0, so k is clamped at 0 too:
+      // a negative k would run the ease backwards and draw "-0" or a figure past the start.
+      const k = Math.min(1, Math.max(0, (now - t0) / TWEEN_MS));
       value = from + (to - from) * (1 - Math.pow(1 - k, 3));
       if (k === 1) { value = to; t0 = 0; }
       draw();
