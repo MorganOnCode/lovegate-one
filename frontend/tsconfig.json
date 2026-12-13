@@ -9,5 +9,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src", "test", "vite.config.ts", "vitest.config.ts", "frame-policy.ts"]
+  "include": ["src", "test", "vite.config.ts", "vitest.config.ts", "vite.pages.config.ts", "frame-policy.ts"]
 }
