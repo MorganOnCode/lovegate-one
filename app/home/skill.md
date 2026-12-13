@@ -74,7 +74,8 @@ const LOG_FILE = "lg1-agent-spends.log";
 // Spending limits, in ADA. The person can change them; ask before going above them.
 const MAX_PER_PAYMENT = Number(process.env.LG1_MAX_PER_PAYMENT_ADA ?? 5);
 const MAX_PER_DAY = Number(process.env.LG1_MAX_PER_DAY_ADA ?? 20);
-const provider = new KoiosProvider("https://preprod.koios.rest/api/v1");
+// Koios preprod with no API key (the URL form of this constructor sends an empty key, which Koios refuses).
+const provider = new KoiosProvider("preprod");
 
 async function wallet() {
   if (!existsSync(KEY_FILE)) throw new Error("No wallet yet: run `node lg1-agent.mjs new` first");
@@ -84,11 +85,16 @@ async function wallet() {
   return w;
 }
 
+// Read straight from Koios: the provider's own UTxO lookup answers [] on any error, which would read as an empty wallet.
 async function lovelaceAt(address) {
-  const utxos = await provider.fetchAddressUTxOs(address);
-  let total = 0n;
-  for (const u of utxos) for (const a of u.output.amount) if (a.unit === "lovelace") total += BigInt(a.quantity);
-  return total;
+  const res = await fetch("https://preprod.koios.rest/api/v1/address_info", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ _addresses: [address] }),
+  });
+  if (!res.ok) throw new Error(`Koios answered ${res.status}; try again shortly`);
+  const [info] = await res.json();
+  return BigInt(info?.balance ?? 0);
 }
 
 function spentToday() {
