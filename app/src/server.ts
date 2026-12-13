@@ -50,6 +50,7 @@ const clientDir = join(here, "client");
 // The homepage is plain files with no build step; the React client is served under APP_BASE.
 const homeDir = resolve(here, "..", "home");
 const APP_BASE = "/app/";
+const SHORT_ROUTES: Record<string, string> = { "/dashboard": "dashboard", "/onboarding": "setup" };
 const APP_ROUTES = new Set(["/agents", "/budget", "/approvals", "/activity", "/plan", "/settings"]);
 const SESSION_MS = 12 * 60 * 60 * 1000;
 const NONCE_MS = 10 * 60 * 1000;
@@ -117,6 +118,13 @@ async function handle(ctx: Ctx, req: IncomingMessage, res: ServerResponse, serve
   // The client's routes lived at the root before the homepage took it; old bookmarks still land in the app.
   // React Router matched them ignoring case and a trailing slash, so the redirect does too.
   const legacy = path.toLowerCase().replace(/\/+$/, "");
+  // Short addresses for the hosted demo: /dashboard opens the dashboard and /onboarding the setup wizard.
+  const short = SHORT_ROUTES[legacy];
+  if (short) {
+    res.writeHead(302, { location: `${APP_BASE}${short}${url.search}` });
+    res.end();
+    return;
+  }
   if (path === APP_BASE.slice(0, -1) || APP_ROUTES.has(legacy)) {
     res.writeHead(301, { location: `${APP_BASE}${APP_ROUTES.has(legacy) ? legacy.slice(1) : ""}${url.search}` });
     res.end();
@@ -161,14 +169,20 @@ async function api(ctx: Ctx, req: IncomingMessage, res: ServerResponse, path: st
   if (req.method === "GET" && path === "/api/loss-limit") return loss(res, url);
   if (req.method === "POST" && path === "/api/session/nonce") return nonce(ctx, req, res);
   if (req.method === "POST" && path === "/api/session") return session(ctx, req, res);
-  if (req.method === "GET" && path === "/api/session") return send(res, 200, { account: currentAccount(ctx, req) });
+  if (req.method === "POST" && path === "/api/session/demo") return demoSession(ctx, res);
+  if (req.method === "GET" && path === "/api/session") {
+    const current = currentAccount(ctx, req);
+    return send(res, 200, { account: current && accountView(current, isDemo(req)), demo: Boolean(current) && isDemo(req) });
+  }
   if (req.method === "DELETE" && path === "/api/session") return signOut(ctx, req, res);
   if (req.method === "POST" && path === "/api/approvals") return postApproval(ctx, req, res);
   if (req.method === "GET" && path === "/api/agent/deployment") return agentDeployment(ctx, req, res);
 
   const account = currentAccount(ctx, req);
   if (!account) return send(res, 401, { error: "Sign in with your wallet" });
-  if (req.method === "GET" && path === "/api/me") return send(res, 200, publicAccount(account));
+  // The demo wallet is shared by every visitor, so its session only reads.
+  if (isDemo(req) && req.method !== "GET") return send(res, 403, { error: DEMO_REFUSAL });
+  if (req.method === "GET" && path === "/api/me") return send(res, 200, accountView(account, isDemo(req)));
   if (req.method === "PATCH" && path === "/api/me") return patchMe(ctx, req, res, account);
   if (req.method === "GET" && path === "/api/overview") return overview(ctx, res, account);
   if (req.method === "GET" && path === "/api/agents") return send(res, 200, { agents: listAgents(ctx.db, account.id).map(publicAgent) });
@@ -201,6 +215,7 @@ function publicConfig(ctx: Ctx, url: URL) {
     indexerUrl: ctx.config.indexerUrl,
     relayUrl: ctx.relay ? RELAY_PREFIX : null,
     operatorAddress: ctx.config.operatorAddress ?? null,
+    demo: Boolean(ctx.config.demoAddress),
     priceUsdPerAgent: PRICE_USD_PER_AGENT,
     origin: originOf(ctx, url),
   };
@@ -272,6 +287,34 @@ async function session(ctx: Ctx, req: IncomingMessage, res: ServerResponse): Pro
   putSession(ctx.db, token, account.id, Date.now() + SESSION_MS);
   res.setHeader("set-cookie", `session=${token}; ${cookieFlags(ctx)}; Max-Age=${SESSION_MS / 1000}`);
   send(res, 200, publicAccount(account));
+}
+
+const DEMO_PREFIX = "demo.";
+const DEMO_REFUSAL = "The demo wallet is view only. Connect your own wallet to sign and make changes.";
+
+function isDemo(req: IncomingMessage): boolean {
+  return cookie(req, "session")?.startsWith(DEMO_PREFIX) ?? false;
+}
+
+// Anyone may open the demo wallet, so its view leaves out the owner's email.
+function accountView(account: Account, demo: boolean) {
+  const view = publicAccount(account);
+  return demo ? { ...view, email: null } : view;
+}
+
+function demoSession(ctx: Ctx, res: ServerResponse): void {
+  const raw = ctx.config.demoAddress;
+  if (!raw) return send(res, 404, { error: "This server has no demo wallet" });
+  const address = paymentAddress(raw);
+  let account = accountByAddress(ctx.db, address);
+  if (!account) {
+    account = { id: randomBytes(16).toString("hex"), address, paymentKeyHash: paymentKeyHash(address), email: null, name: null };
+    insertAccount(ctx.db, account);
+  }
+  const token = DEMO_PREFIX + randomBytes(32).toString("hex");
+  putSession(ctx.db, token, account.id, Date.now() + SESSION_MS);
+  res.setHeader("set-cookie", `session=${token}; ${cookieFlags(ctx)}; Max-Age=${SESSION_MS / 1000}`);
+  send(res, 200, { account: accountView(account, true), demo: true });
 }
 
 function signOut(ctx: Ctx, req: IncomingMessage, res: ServerResponse): void {

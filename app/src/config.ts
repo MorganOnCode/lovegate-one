@@ -19,16 +19,22 @@ export type AppConfig = {
   // On a public network only this address may launch the shared fee settings,
   // whose treasury receives every vault's protocol fee (APP_OPERATOR_ADDRESS).
   operatorAddress?: string | null;
+  // A wallet whose records anyone may view without signing in (APP_DEMO_ADDRESS); null turns demo access off.
+  demoAddress?: string | null;
 };
+
+// The preprod wallet the hosted demo shows when APP_DEMO_ADDRESS is not set.
+const PREPROD_DEMO_ADDRESS = "addr_test1qqds7nlrq0x2yturce4073dm8s77xzde9zgsezxw2wyudu9d0g5yyqtlwkuh3ml86287jxk9e97r0yjhk2vyahk5yc8qtgqjpn";
 
 export function loadConfig(): AppConfig {
   // The root connection files and the provider file, never off-chain/.env.local.
   const env = loadEnv(demoEnvFiles());
   const operatorAddress = (process.env.APP_OPERATOR_ADDRESS ?? "").trim() || null;
+  const demoSetting = (process.env.APP_DEMO_ADDRESS ?? "").trim() || null;
   const yaci = env.provider.kind === "yaci" ? env.provider : null;
   if (yaci) {
     if (!isLoopback(yaci.url)) return off(env, "INDEXER_URL is not on this machine. Chain writes stay off.");
-    return { env, provider: createProvider(env.provider), chainWrites: true, reason: "Local devnet.", indexerUrl: yaci.url, relay: null, operatorAddress };
+    return { env, provider: createProvider(env.provider), chainWrites: true, reason: "Local devnet.", indexerUrl: yaci.url, relay: null, operatorAddress, demoAddress: demoSetting };
   }
   if (env.network === "mainnet") return off(env, "LG1 runs on test networks only. Chain writes stay off on mainnet.");
   if (env.provider.kind === "blockfrost-url") {
@@ -40,6 +46,7 @@ export function loadConfig(): AppConfig {
       indexerUrl: null,
       relay: { url: env.provider.url, key: env.provider.key },
       operatorAddress,
+      demoAddress: demoSetting ?? (env.network === "preprod" ? PREPROD_DEMO_ADDRESS : null),
     };
   }
   return off(env, "Chain writes need a local devnet (INDEXER_URL) or a Blockfrost URL and key on this server (BLOCKFROST_URL, BLOCKFROST_PROJECT_ID).");

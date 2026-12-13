@@ -289,3 +289,7 @@ table.trail td.mono, table.trail td .mono { font-size: 13px; }
   .panel { padding: 18px; }
   .hero-row > * { flex-basis: 100%; }
 }
+
+/* Demo access on the welcome step: one row of buttons that never blocks the wizard. */
+.demo-pass { display: flex; flex-direction: column; gap: 8px; align-items: center; padding: 14px 16px; border: 1px solid var(--line, rgba(255,255,255,.14)); border-radius: 14px; background: rgba(255,255,255,.04); }
+.demo-pass .acts { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }

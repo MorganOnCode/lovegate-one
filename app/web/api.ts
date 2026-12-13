@@ -11,6 +11,8 @@ export type Config = {
   indexerUrl: string | null;
   relayUrl: string | null;
   operatorAddress: string | null;
+  /** Whether this server offers a view-only demo wallet. */
+  demo?: boolean;
   priceUsdPerAgent: number;
 };
 

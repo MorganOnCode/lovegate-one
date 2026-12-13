@@ -24,6 +24,7 @@ const CRUMBS: Record<string, string> = {
 export function App() {
   const [account, setAccount] = useState<Account | null>(null);
   const [checked, setChecked] = useState(false);
+  const [demo, setDemo] = useState(false);
   const [config, setConfig] = useState<Config | null>(null);
   const [walletName, setWalletNameState] = useState(() => {
     try { return localStorage.getItem("lg1.wallet") ?? ""; } catch { return ""; }
@@ -42,8 +43,8 @@ export function App() {
 
   useEffect(() => {
     api<Config>("/api/config").then(setConfig).catch(() => setConfig(null));
-    api<{ account: Account | null }>("/api/session")
-      .then((r) => setAccount(r.account))
+    api<{ account: Account | null; demo?: boolean }>("/api/session")
+      .then((r) => { setAccount(r.account); setDemo(Boolean(r.demo)); })
       .catch(() => setAccount(null))
       .finally(() => setChecked(true));
   }, []);
@@ -75,6 +76,21 @@ export function App() {
     return <div className="boot sky"><Mark size={44} /></div>;
   }
 
+  // Every demo button lands on the dashboard at once, signed in to the shared view-only wallet.
+  const enterDemo = config?.demo ? async () => {
+    const r = await api<{ account: Account }>("/api/session/demo", { method: "POST" });
+    setAccount(r.account);
+    setDemo(true);
+    setClosing(true);
+    nav("/");
+  } : undefined;
+  const leaveDemo = async () => {
+    await api("/api/session", { method: "DELETE" });
+    setAccount(null);
+    setDemo(false);
+    nav("/signin");
+  };
+
   if (wizard !== null) {
     return (
       <Wizard
@@ -85,6 +101,7 @@ export function App() {
         walletName={walletName}
         setWalletName={setWalletName}
         startAt={wizard}
+        onDemo={enterDemo}
         onSignedIn={async (me) => {
           setAccount(me);
           const fresh = await api<{ vaults: unknown[] }>("/api/overview");
@@ -133,20 +150,23 @@ export function App() {
       <div className="content">
         <div className="topbar">
           <div className="crumb"><span>Home</span><span aria-hidden="true">›</span><b>{CRUMBS[location.pathname] ?? "Dashboard"}</b></div>
-          {account
+          {account && demo
+            ? <span className="acts"><span className="owner" title={account.address}>Demo wallet · {short(account.address)} · view only</span><button className="btn light sm" onClick={leaveDemo}>Use my wallet</button></span>
+            : account
             ? <span className="owner" title={account.address}>Owner · {short(account.address)}</span>
             : <span className="acts"><button className="btn blue sm" onClick={() => nav("/setup")}>Set up an account</button><button className="btn light sm" onClick={() => nav("/signin")}>Sign in</button></span>}
         </div>
         <main>
           <Routes>
             <Route path="/" element={<DashboardPage config={config} live={live} account={account} walletName={walletName} />} />
+            <Route path="/dashboard" element={<DashboardPage config={config} live={live} account={account} walletName={walletName} />} />
             <Route path="/sessions" element={<SessionsPage config={config} live={live} account={account} walletName={walletName} />} />
             <Route path="/approvals" element={<ApprovalsPage config={config} live={live} account={account} walletName={walletName} />} />
             <Route path="/activity" element={<ActivityPage config={config} live={live} account={account} walletName={walletName} />} />
             <Route path="/agents" element={<AgentsPage config={config} live={live} account={account} walletName={walletName} />} />
             <Route path="/plan" element={<PlanPage config={config} live={live} account={account} walletName={walletName} />} />
             <Route path="/settings" element={account
-              ? <SettingsPage account={account} onAccount={setAccount} onOut={() => { setAccount(null); nav("/"); }} walletName={walletName} setWalletName={setWalletName} />
+              ? <SettingsPage account={account} onAccount={setAccount} onOut={() => { setAccount(null); setDemo(false); nav("/"); }} walletName={walletName} setWalletName={setWalletName} />
               : <SignInPage setWalletName={setWalletName} onSignedIn={signedIn} />} />
             <Route path="/signin" element={account ? <Navigate to="/" replace /> : <SignInPage setWalletName={setWalletName} onSignedIn={signedIn} />} />
             <Route path="/budget" element={<Navigate to="/sessions" replace />} />

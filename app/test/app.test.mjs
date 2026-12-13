@@ -754,7 +754,7 @@ describe("setup wizard and sessions", () => {
 
   it("answers a signed-out visit with no account", async () => {
     const res = await fetch(`${url}/api/session`);
-    assert.deepEqual(await res.json(), { account: null });
+    assert.deepEqual(await res.json(), { account: null, demo: false });
   });
 
   // Intent: the spec's session statuses Live, Paused, Expired and Closed.
@@ -794,5 +794,70 @@ describe("setup wizard and sessions", () => {
     const me = await (await fetch(`${url}/api/me`, { headers: { cookie } })).json();
     assert.equal(me.name, "Team treasury");
     assert.equal(me.email, null);
+  });
+});
+
+// Intent: the captain's ask that onboarding offer "skip for demo", "use demo wallet" and
+// "I'm a judge, let me in", reaching the dashboard on preprod without a sign-in, and that
+// lovegate.one/dashboard and /onboarding open the app. The demo wallet is the captain's
+// funded preprod address; every visitor shares it, so its session must not change records.
+describe("demo access", () => {
+  const DEMO = "addr_test1qqds7nlrq0x2yturce4073dm8s77xzde9zgsezxw2wyudu9d0g5yyqtlwkuh3ml86287jxk9e97r0yjhk2vyahk5yc8qtgqjpn";
+  let demoUrl = "";
+  let stop = async () => {};
+
+  before(async () => {
+    const started = await start({
+      port: 0,
+      dbPath: join(mkdtempSync(join(tmpdir(), "app-demo-")), "app.sqlite"),
+      serveClient: true,
+      config: {
+        env: { network: "preprod", networkId: 0, provider: { kind: "koios", network: "preprod" } },
+        provider: null,
+        chainWrites: false,
+        reason: "Chain writes off in this test.",
+        indexerUrl: null,
+        demoAddress: DEMO,
+      },
+    });
+    demoUrl = started.url;
+    stop = started.close;
+  });
+
+  after(async () => {
+    await stop();
+  });
+
+  it("signs a visitor in to the demo wallet with no signature, view only", async () => {
+    const config = await (await fetch(`${demoUrl}/api/config`)).json();
+    assert.equal(config.demo, true);
+    const entered = await fetch(`${demoUrl}/api/session/demo`, { method: "POST" });
+    assert.equal(entered.status, 200);
+    const cookie = entered.headers.get("set-cookie").split(";")[0];
+    const session = await (await fetch(`${demoUrl}/api/session`, { headers: { cookie } })).json();
+    assert.equal(session.demo, true);
+    assert.equal(session.account.address, DEMO);
+    assert.equal((await fetch(`${demoUrl}/api/overview`, { headers: { cookie } })).status, 200);
+    const rename = await fetch(`${demoUrl}/api/me`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ name: "Taken over" }),
+    });
+    assert.equal(rename.status, 403);
+    const me = await (await fetch(`${demoUrl}/api/me`, { headers: { cookie } })).json();
+    assert.equal(me.name, null);
+  });
+
+  it("offers no demo wallet where none is set", async () => {
+    assert.equal((await (await fetch(`${url}/api/config`)).json()).demo, false);
+    assert.equal((await fetch(`${url}/api/session/demo`, { method: "POST" })).status, 404);
+  });
+
+  it("opens the dashboard at /dashboard and the setup wizard at /onboarding", async () => {
+    const dash = await fetch(`${demoUrl}/dashboard`, { redirect: "manual" });
+    assert.equal(dash.status, 302);
+    assert.equal(dash.headers.get("location"), "/app/dashboard");
+    const onboarding = await fetch(`${demoUrl}/onboarding`, { redirect: "manual" });
+    assert.equal(onboarding.headers.get("location"), "/app/setup");
   });
 });

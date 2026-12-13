@@ -31,7 +31,7 @@ type Period = keyof typeof PERIOD_HOURS;
 type Payee = { name: string; address: string };
 type Made = { agent: Agent; words: string[]; token: string };
 
-export function Wizard({ config, account, live, walletName, setWalletName, onSignedIn, onDone, startAt }: {
+export function Wizard({ config, account, live, walletName, setWalletName, onSignedIn, onDone, onDemo, startAt }: {
   config: Config | null;
   account: Account | null;
   live: Live;
@@ -39,6 +39,8 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
   setWalletName: (n: string) => void;
   onSignedIn: (a: Account) => Promise<void>;
   onDone: () => void;
+  /** Opens the dashboard on the server's view-only demo wallet; absent when the server has none. */
+  onDemo?: () => Promise<void>;
   startAt: number;
 }) {
   const o = live.overview;
@@ -192,7 +194,8 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
   }
 
   const fundHelp = (needed: bigint | null, depositAda?: number) => {
-    if (needed === null || balance === null || balance >= needed) return null;
+    const faucet = <>Get free test ADA from the <a href="https://docs.cardano.org/cardano-testnets/tools/faucet" target="_blank" rel="noreferrer" style={{ color: "#6B4200" }}>Cardano testnet faucet</a> for <span className="mono">{account ? short(account.address) : "your wallet address"}</span>{account && <> <Copy text={account.address} label="Copy address" /></>}</>;
+    if (needed === null || balance === null || balance >= needed) return devnet ? null : <p className="fine">{faucet}</p>;
     return (
       <div className="notice">
         <p>Your wallet holds {tada(balance)} tADA. This needs about {tada(needed)}.</p>
@@ -201,7 +204,7 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
             <button className="btn sm light" disabled={busy !== ""} onClick={() => addTestAda(depositAda)}>{busy === "fund" ? "Adding test ADA" : "Add devnet test ADA"}</button>
           </div>
         ) : (
-          <p style={{ marginTop: 8 }}>Get free test ADA from the <a href="https://docs.cardano.org/cardano-testnets/tools/faucet" target="_blank" rel="noreferrer" style={{ color: "#6B4200" }}>Cardano testnet faucet</a> for <span className="mono">{account ? short(account.address) : "your address"}</span>{account && <> <Copy text={account.address} label="Copy address" /></>}</p>
+          <p style={{ marginTop: 8 }}>{faucet}</p>
         )}
       </div>
     );
@@ -230,6 +233,17 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
           <li style={{ background: "var(--t-gold)" }}>{netShort} test funds</li>
           <li style={{ background: "var(--t-mint)" }}>Revoke any time</li>
         </ul>
+        {onDemo && (
+          <div className="demo-pass">
+            <b>Just looking?</b>
+            <div className="acts">
+              <button className="btn blue" disabled={busy !== ""} onClick={() => run("demo", onDemo)}>I'm a judge, let me in</button>
+              <button className="btn light" disabled={busy !== ""} onClick={() => run("demo", onDemo)}>Use demo wallet</button>
+              <button className="btn light" disabled={busy !== ""} onClick={() => run("demo", onDemo)}>Skip for demo</button>
+            </div>
+            <span className="fine">Opens the full dashboard on a funded preprod wallet, view only. No sign-in.</span>
+          </div>
+        )}
         {!account && <p className="fine">Already set up? <a href="#sign-in" onClick={(e) => { e.preventDefault(); go(2); }}>Sign in</a></p>}
       </div>
     );
@@ -382,7 +396,9 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
         <Wordmark />
         <div className="right">
           <span className="mu">{done ? "Setup complete" : `Step ${step + 1} of 6`}</span>
-          {!done && <button className="btn sm" onClick={onDone}>See the dashboard</button>}
+          {!done && (onDemo
+            ? <button className="btn sm" disabled={busy !== ""} onClick={() => run("demo", onDemo)}>Skip for demo</button>
+            : <button className="btn sm" onClick={onDone}>See the dashboard</button>)}
           <button className="btn sm" onClick={restart}>Start over</button>
         </div>
       </header>
