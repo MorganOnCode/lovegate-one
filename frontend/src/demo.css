@@ -44,8 +44,15 @@ h1, h2, h3, p { margin: 0; }
 /* Header */
 .top { display: flex; flex-wrap: wrap; gap: var(--s4); justify-content: space-between; align-items: flex-start; }
 .brand { display: flex; gap: var(--s3); align-items: center; }
-.mark { width: 36px; height: 36px; border-radius: 10px; background: var(--accent); color: var(--accent-fg); display: grid; place-items: center; font-weight: 700; font-size: 15px; }
+/* The LG1 mark (docs/brand.md, app/web/brand.tsx): the gate and its heart on
+   Lovegate's button blue in both themes, since the console's dark accent is too
+   light for the white gate and pink heart. */
+.mark { flex: none; width: 36px; height: 36px; display: block; }
+.mark rect { fill: #2447F9; }
+.mark .mark-gate { fill: none; stroke: #FFFFFF; stroke-width: 2.4; stroke-linecap: round; }
+.mark .mark-heart { fill: #FF9DB5; }
 .brand h1 { font-size: var(--t-xl); font-weight: 650; letter-spacing: -.01em; }
+.brand h1 .by { font-size: var(--t-md); font-weight: 500; color: var(--muted); letter-spacing: 0; }
 .brand p { color: var(--muted); font-size: var(--t-md); }
 .chips { display: flex; gap: var(--s2); flex-wrap: wrap; align-items: center; }
 .chip { display: inline-flex; gap: 6px; align-items: center; height: 28px; padding: 0 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); font-size: var(--t-xs); color: var(--muted); }
