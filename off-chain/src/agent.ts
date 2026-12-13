@@ -268,7 +268,9 @@ export class AgentClient {
   }
 
   /**
-   * Pay a seller `amount` of the budget asset from the float. When the float
+   * Pay a seller `amount` of the budget asset from the float: only one of the
+   * vault's approved sellers, exactly as listed, and never while the fleet is
+   * frozen. When the float
    * cannot pay, refill it first: what the payment lacks, or up to
    * `floatTarget` when the budget and the vault allow. A `memo` goes into the
    * payment as transaction metadata (a tool invoice's CIP-20 message). Before a refill is
@@ -292,6 +294,13 @@ export class AgentClient {
     const d = this.vault.deployment;
     const net = networkConfig(this.vault.input.network);
     if (!to.startsWith(net.networkId === 0 ? "addr_test1" : "addr1")) throw new ClientRefusal("network", `${to} is not an address on this network`);
+    // The float is an ordinary key-held address, so no script checks where a
+    // payment from it goes, or that the fleet is running: these two checks are
+    // the only ones between an agent talked into paying someone else, or
+    // paying while frozen, and the payment. The key itself can still sign
+    // around them (spec/agent-vault.md, "Not protected").
+    if (!d.sellers.includes(to)) throw new ClientRefusal("payee-allow-list", `${to} is not one of vault ${d.name}'s approved sellers`);
+    if ((await this.vault.fleet.read()).frozen) throw new ClientRefusal("fleet-freeze", `The owner froze the fleet, so vault ${d.name}'s agent pays no one`);
     const builder = () => new TxBuilder({ network: this.vault.input.network, provider: this.vault.input.provider });
     const payParts = [
       output({ address: to, value: [{ unit: this.unit, quantity: amount.toString() }] }),

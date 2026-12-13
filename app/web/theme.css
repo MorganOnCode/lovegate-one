@@ -137,11 +137,16 @@ main.page { padding: 40px 40px 64px; display: flex; flex-direction: column; gap:
 label.f { display: flex; flex-direction: column; gap: 6px; font-size: 14px; font-weight: 600; color: var(--fg-2); }
 label.f.wide { grid-column: 1 / -1; }
 input, select { height: 46px; border: 1px solid var(--line-2); border-radius: var(--r2); padding: 0 14px; background: var(--surface-2); font-weight: 400; }
-input::placeholder { color: var(--faint); }
-input:focus, select:focus { border-color: var(--accent-ink); outline: 3px solid var(--accent-soft); }
+textarea { border: 1px solid var(--line-2); border-radius: var(--r2); padding: 12px 14px; background: var(--surface-2); font-weight: 400; resize: vertical; }
+input::placeholder, textarea::placeholder { color: var(--faint); }
+input:focus, select:focus, textarea:focus { border-color: var(--accent-ink); outline: 3px solid var(--accent-soft); }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 fieldset { border: 0; border-top: 1px solid var(--line); margin: 6px 0 0; padding: 16px 0 0; display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 legend { display: inline-flex; align-items: center; gap: 8px; font-family: var(--display); font-weight: 600; font-size: 16px; color: var(--fg); padding-right: 10px; }
+div.f { display: flex; flex-direction: column; gap: 6px; font-size: 14px; font-weight: 600; color: var(--fg-2); }
+div.f.wide { grid-column: 1 / -1; }
+.f .seller { overflow-wrap: anywhere; font-weight: 400; color: var(--fg); }
+.f .mu { font-weight: 400; }
 
 /* Messages */
 .warn { background: var(--warn-soft); border: 1px solid var(--warn-line); color: var(--warn); border-radius: 18px; padding: 12px 12px 12px 18px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }

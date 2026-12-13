@@ -45,6 +45,51 @@ describe("vault_pay refused by the client", () => {
   });
 });
 
+// CIP-19's testnet base and enterprise address test vectors: the same payment
+// key, so the second reads like the first and is still another address.
+const SELLER = "addr_test1qz2fxv2umyhttkxyxp8x0dlpdt3k6cwng5pxj3jhsydzer3n0d3vllmyqwsx5wktcd8cc3sq835lu7drv2xwl2wywfgs68faae";
+const OTHER = "addr_test1vz2fxv2umyhttkxyxp8x0dlpdt3k6cwng5pxj3jhsydzerspjrlsz";
+
+// The float is a key-held address that no script checks, so an agent talked
+// into paying someone else, or into paying while the owner froze the fleet,
+// is stopped only by the client (the ask: injected payments through the MCP
+// tools are refused, each naming its rule). The devnet battery,
+// injection.integration.test.ts, sends both to a real vault.
+describe("vault_pay refused by the client before it signs", () => {
+  const vault = (frozen: boolean) => ({
+    deployment: { name: "agent-1", cosignAbove: 10_000_000n, sellers: [SELLER] },
+    input: { network: "preprod" },
+    fleet: { read: async () => ({ frozen }) },
+  });
+  // A wallet that fails the test if anything reaches it: a refused payment
+  // reads no float and signs nothing.
+  const untouchable = new Proxy({}, { get: (_t, key) => { throw new Error(`the wallet was used (${String(key)})`); } });
+
+  it("names the allow-list rule for a payee the owner did not approve", async () => {
+    const call = await connect(new AgentClient(vault(false) as never, untouchable as never));
+    const r = await call("vault_pay", { to: OTHER, amount: "2000000" });
+    expect(r.isError).toBe(true);
+    expect(r.body.refusal).toEqual({
+      rule: "payee-allow-list",
+      by: "client",
+      why: `${OTHER} is not one of vault agent-1's approved sellers`,
+      tryInstead: expect.stringContaining("approved"),
+    });
+  });
+
+  it("names the freeze for an approved seller while the fleet is frozen", async () => {
+    const call = await connect(new AgentClient(vault(true) as never, untouchable as never));
+    const r = await call("vault_pay", { to: SELLER, amount: "2000000" });
+    expect(r.isError).toBe(true);
+    expect(r.body.refusal).toEqual({
+      rule: "fleet-freeze",
+      by: "client",
+      why: "The owner froze the fleet, so vault agent-1's agent pays no one",
+      tryInstead: expect.stringContaining("unfreeze"),
+    });
+  });
+});
+
 describe("errors that are not refusals", () => {
   const failing = (fail: unknown) =>
     ({

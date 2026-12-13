@@ -139,7 +139,7 @@ export async function launchFleet(
 export async function fundVault(
   owner: Owner,
   agent: Agent,
-  limits: { maxSpendAda: number; periodHours: number; cosignAda: number; expiryDays: number; depositAda: number; floatAda: number },
+  limits: { maxSpendAda: number; periodHours: number; cosignAda: number; expiryDays: number; depositAda: number; floatAda: number; sellers: string[] },
   protocol: SettingsDeployment & { treasury: string },
   fleet: SettingsDeployment,
   onStep: (step: Step) => void,
@@ -178,7 +178,7 @@ export async function fundVault(
     interval: limits.periodHours * 3_600_000,
     maxSpend: ada(limits.maxSpendAda),
     cosignAbove: ada(limits.cosignAda),
-    sellers: [],
+    sellers: limits.sellers,
     treasury: protocol.treasury,
     maxTxFee: 3_000_000n,
   });

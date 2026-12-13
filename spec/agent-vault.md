@@ -258,7 +258,12 @@ sellers.
 **Not protected:**
 
 - **The float.** It is an ordinary key-held address. Anything in it is the
-  agent's to spend; this is why it should stay small.
+  agent's to spend; this is why it should stay small. The agent client (and so
+  the MCP server) pays from it only an approved seller, exactly as listed, and
+  nothing while the fleet is frozen (`payee-allow-list` and `fleet-freeze`,
+  checked before signing). Those checks stop an agent that is talked into a
+  payment, such as by a prompt injection; they do not stop a thief holding the
+  agent key, who can sign a float payment without the client.
 - **A stolen owner (admin) key.** The admin can close a vault and send
   everything anywhere; no rule runs. The admin key must be kept offline.
 - **A closed or broken fee config.** If the protocol closes its Settings

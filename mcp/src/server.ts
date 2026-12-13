@@ -143,8 +143,9 @@ export function vaultServer(
     {
       title: "Pay a seller",
       description:
-        "Pay an address an amount of the budget asset from the float, refilling the float from the vault first when " +
-        "it holds too little. A payment the budget left cannot cover is refused before any refill.",
+        "Pay one of the vault's approved sellers an amount of the budget asset from the float, refilling the float " +
+        "from the vault first when it holds too little. A payee the owner did not approve, a payment while the fleet " +
+        "is frozen, and a payment the budget left cannot cover are refused before any refill.",
       inputSchema: args({ to: z.string().min(1).describe("The seller's address on this network"), amount: units }),
     },
     async ({ to, amount }) =>

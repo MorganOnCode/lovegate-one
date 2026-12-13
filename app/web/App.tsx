@@ -6,6 +6,7 @@ import { BrowserWallet } from "@meshsdk/core";
 import { api, type Account, type Agent, type Approval, type Config } from "./api";
 import { Icon, Mark, Wordmark } from "./brand";
 import { lovelaceToAda, previewLossLimit } from "../src/shared/loss";
+import { parseSellers } from "../src/shared/sellers";
 import {
   changeLimits,
   closeVault,
@@ -19,7 +20,7 @@ import {
   type Step,
 } from "./chain";
 
-type VaultRow = { name: string; maxSpend: string; interval: number; cosignAbove: string; expiresAt: number; float: string };
+type VaultRow = { name: string; maxSpend: string; interval: number; cosignAbove: string; expiresAt: number; float: string; sellers?: string[] };
 
 type Overview = {
   account: Account;
@@ -432,7 +433,7 @@ function AgentsPage({ config }: { config: Config | null }) {
         <section className="card accent">
           <h2>Connect it over MCP</h2>
           <p className="notice">Agent token, shown once: <span className="mono">{token}</span> <Copy text={token} /></p>
-          <p className="mu">Paste this into the agent's MCP client settings, with the mnemonic keygen printed in place of the placeholder. The agent can then check its budget, refill its float and pay sellers{config?.chainWrites ? " on the local devnet" : ""}.</p>
+          <p className="mu">Paste this into the agent's MCP client settings, with the mnemonic keygen printed in place of the placeholder. The agent can then check its budget, refill its float and pay the sellers you approved on the Budget page{config?.chainWrites ? " on the local devnet" : ""}.</p>
           <div className="code"><pre className="box">{mcp}</pre><Copy text={mcp} /></div>
         </section>
       )}
@@ -460,6 +461,7 @@ function BudgetPage({ config, walletName, setWalletName }: { config: Config | nu
   const [expiryDays, setExpiry] = useState(7);
   const [depositAda, setDeposit] = useState(20);
   const [floatAda, setFloat] = useState(10);
+  const [sellerText, setSellerText] = useState("");
   const [shown, setShown] = useState("");
   const [steps, setSteps] = useState<Step[]>([]);
   const [busy, setBusy] = useState("");
@@ -499,7 +501,9 @@ function BudgetPage({ config, walletName, setWalletName }: { config: Config | nu
   const fund = () => run("fund", async () => {
     const agent = overview?.agents.find((a) => a.id === agentId);
     if (!agent) throw new Error("Register an agent first.");
-    await fundVault(await owner(), agent, { maxSpendAda, periodHours, cosignAda, expiryDays, depositAda, floatAda }, overview!.protocol as never, overview!.fleet as never, onStep);
+    const { sellers, problem } = parseSellers(sellerText);
+    if (problem) throw new Error(`${problem}.`);
+    await fundVault(await owner(), agent, { maxSpendAda, periodHours, cosignAda, expiryDays, depositAda, floatAda, sellers }, overview!.protocol as never, overview!.fleet as never, onStep);
     return `${agent.name} is live with its budget.`;
   });
   const limits = () => run("limits", async () => {
@@ -542,6 +546,18 @@ function BudgetPage({ config, walletName, setWalletName }: { config: Config | nu
           <fieldset><legend><Icon name="wallet" size={16} /> Funding</legend>
             <label className="f">Deposit into the vault, ADA<input type="number" min={1} value={depositAda} onChange={(e) => setDeposit(Number(e.target.value))} /></label>
             <label className="f">Float, ADA<input type="number" min={0} value={floatAda} onChange={(e) => setFloat(Number(e.target.value))} /></label>
+          </fieldset>
+          <fieldset><legend><Icon name="agents" size={16} /> Approved sellers</legend>
+            {vault ? (
+              <div className="f wide">Sellers it may pay
+                {vault.sellers?.length ? vault.sellers.map((s) => <span key={s} className="mono seller">{s}</span>) : <span className="mu">None. This vault was funded before sellers could be set, so its agent pays no one.</span>}
+              </div>
+            ) : (
+              <label className="f wide">Sellers it may pay, one address per line
+                <textarea rows={3} value={sellerText} placeholder="addr_test1…" onChange={(e) => setSellerText(e.target.value)} />
+                <span className="mu">The vault pays no one else, and the agent refuses any other payee, even when a seller's message asks.</span>
+              </label>
+            )}
           </fieldset>
         </section>
         <aside className="side-col">

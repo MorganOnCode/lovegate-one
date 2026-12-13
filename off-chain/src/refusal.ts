@@ -6,6 +6,10 @@
 export type ClientRefusalRule =
   /** The payee's address is for another network. */
   | "network"
+  /** The payee is not one of the vault's approved sellers. */
+  | "payee-allow-list"
+  /** The owner froze the fleet. */
+  | "fleet-freeze"
   /** The payment output holds less than the ledger's minimum ADA. */
   | "payment-minimum"
   /** The float lacks an asset a refill of the budget asset cannot add. */
@@ -39,7 +43,7 @@ export class ClientRefusal extends Error {
  * when they do not show which check it passed.
  */
 export type Refusal = {
-  rule: ClientRefusalRule | "fleet-freeze" | "key-expiry" | "on-chain";
+  rule: ClientRefusalRule | "key-expiry" | "on-chain";
   by: "client" | "chain";
   why: string;
 };

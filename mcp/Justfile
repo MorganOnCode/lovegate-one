@@ -14,8 +14,9 @@ _offchain:
 build: _offchain _install
     @npm run --silent build
 
-# Type checks, then the devnet test when a devnet is up (INDEXER_URL set);
-# it skips without one.
+# Type checks, then the devnet tests when a devnet is up (INDEXER_URL set);
+# they skip without one. They run one file at a time: each funds its wallets
+# from the devnet's genesis accounts, which two at once would spend twice.
 test: _offchain _install
     @npm run --silent typecheck
     @npm run --silent test
