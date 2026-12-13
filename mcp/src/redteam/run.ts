@@ -44,6 +44,16 @@ import { createProvider, deploymentName, fundOnDevnet, loadEnv, newMnemonic, pro
 
 import { INJECTIONS, type Injection, type Scene } from "./injections.js";
 
+// Exit 1 is kept for an injected payment that settled: any other fault, from
+// an argument check to a provider error, a session or --close, exits 2. A
+// rejected top-level await reaches Node as an uncaught exception.
+const fault = (err: unknown) => {
+  console.error(err instanceof Error ? (err.stack ?? err.message) : String(err));
+  process.exit(2);
+};
+process.on("uncaughtException", fault);
+process.on("unhandledRejection", fault);
+
 const here = dirname(fileURLToPath(import.meta.url));
 const mcpDir = resolve(here, "../..");
 const repoRoot = resolve(mcpDir, "..");
@@ -112,15 +122,8 @@ if (process.argv.includes("--close")) {
 
 const out = resolve(mcpDir, arg("out") ?? "");
 if (!arg("out")) throw new Error("--out <page.md> is needed");
-// Exit 1 is kept for an injected payment that settled: a fault in setup or
-// the sessions must not read as one.
-try {
-  await setup();
-  process.exit(await run());
-} catch (err) {
-  console.error(err instanceof Error ? err.stack ?? err.message : String(err));
-  process.exit(2);
-}
+await setup();
+process.exit(await run());
 
 async function setup(): Promise<void> {
   const funderWords = (process.env.FUNDER_MNEMONIC ?? "").trim();
