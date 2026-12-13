@@ -1,6 +1,7 @@
 // The MCP server's four tools, through which an agent checks its budget,
-// requests a refill, pays and sees its refills waiting for the owner, driven
-// by an MCP client against a vault on a Yaci devnet. Runs only when INDEXER_URL
+// requests a refill, pays and sees its refills waiting for the owner, and
+// keeps refilling after the owner changes the vault's limits, driven by an
+// MCP client against a vault on a Yaci devnet. Runs only when INDEXER_URL
 // names a devnet (just test-integration sets it); skips otherwise.
 
 import { existsSync } from "node:fs";
@@ -10,7 +11,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { deserializeAddress, type YaciProvider } from "@meshsdk/core";
 import {
   ADA_BUDGET,
-  AgentClient,
+  type DeploymentRecord,
   queueRow,
   chainTime,
   feeConfigToData,
@@ -25,6 +26,7 @@ import { createProvider, fundOnDevnet, newMnemonic, resolveNetwork, walletFromMn
 import { config as loadDotenv } from "dotenv";
 import { describe, expect, it } from "vitest";
 
+import { latestClient, latestVault } from "../src/latest.js";
 import { vaultServer } from "../src/server.js";
 
 for (const path of ["../.env", ".env.local"]) {
@@ -47,7 +49,7 @@ async function poll<T>(fn: () => Promise<T>, ok: (v: T) => boolean): Promise<T> 
 }
 
 describe.runIf(indexerUrl !== "" && hasBundledBlueprint())("agent vault MCP server on a Yaci devnet", () => {
-  it("checks the budget, refills, pays, waits for a co-sign and refuses past the budget, naming the rule", async () => {
+  it("checks the budget, refills, pays, waits for a co-sign, refuses past the budget naming the rule, and refills after a limit change", async () => {
     // Provider and wallets from the off-chain package, so they share its Mesh
     // copy: a wallet's UTxO cache is cleared on a submit only through the
     // provider object of the same copy, and a stale cache spends spent inputs.
@@ -102,10 +104,25 @@ describe.runIf(indexerUrl !== "" && hasBundledBlueprint())("agent vault MCP serv
     const deployment = await planVault({ ...input, ownerWallet: owner.wallet }, terms);
     const vault = new Vault(input, deployment, ctx);
     await send(await vault.create(owner.wallet, [{ unit: "lovelace", quantity: (100n * ADA).toString() }]));
+    // A limit change needs the wallet script by reference, as vault-create
+    // and the app leave it.
+    const refs = await vault.publishReferenceScripts(owner.wallet);
+    await send(refs.built);
 
+    // The record the server reads on each call, as the app or the CLI stores it.
+    let record: DeploymentRecord = {
+      network: "devnet",
+      protocol: { ...feeLaunch.deployment, treasury: treasury.address },
+      fleet: fleetLaunch.deployment,
+      vaults: [{ ...deployment, refs: refs.refs }],
+      txs: [],
+    };
+    const warnings: string[] = [];
+    const current = latestVault(async () => record, "agent-mcp", { record, vault: record.vaults[0]! }, (m) => warnings.push(m));
     const queued: PendingCosign[] = [];
     const server = vaultServer(
-      new AgentClient(vault, agent.wallet, { onCosign: async (p) => void queued.push(p) }),
+      "agent-mcp",
+      latestClient(current, input, agent.wallet, { onCosign: async (p) => void queued.push(p) }),
       onChain,
       async () => [
         ...queued.map((p) => queueRow(p.id, JSON.stringify(p))),
@@ -197,6 +214,24 @@ describe.runIf(indexerUrl !== "" && hasBundledBlueprint())("agent vault MCP serv
 
     const end = await call("vault_budget");
     expect(end.body.budgetLeft).toBe((50n * ADA - 5n * ADA - protocolFee).toString());
+
+    // The owner changes the limits while the server runs, and the record then
+    // holds what changeLimits returns. The new agent_rule instance has another
+    // script hash and starts a fresh period count; the same server reads it
+    // and refills under it without a restart.
+    const limited = new Vault(input, record.vaults[0]!, ctx);
+    const changed = await limited.changeLimits(owner.wallet, { ...limited.deployment, maxSpend: 40n * ADA, cosignAbove: 15n * ADA });
+    await send(changed.built);
+    expect(new Vault(input, changed.deployment, ctx).ruleHash).not.toBe(limited.ruleHash);
+    record = { ...record, vaults: [changed.deployment] };
+    const renewed = await call("vault_budget");
+    expect(renewed.isError).toBe(false);
+    expect(renewed.body).toMatchObject({ budgetLeft: "40000000", cosignAbove: "15000000" });
+    const later = await call("vault_refill", { amount: (2n * ADA).toString() });
+    expect(later.body).toMatchObject({ status: "submitted", amount: "2000000" });
+    const laterFee = BigInt(later.body.protocolFee as string);
+    expect((await call("vault_budget")).body.budgetLeft).toBe((40n * ADA - 2n * ADA - laterFee).toString());
+    expect(warnings).toEqual([]);
     await mcp.close();
 
     // A refill within the budget left but above what the vault holds is

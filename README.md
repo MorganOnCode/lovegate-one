@@ -608,7 +608,10 @@ refuses validity past its time horizon; an approval in the app must land
 inside that window.
 
 It shares the operator commands' deployment record and co-sign queue, so
-`just cosign <id>` in `off-chain/` approves a refill it queued. The server
+`just cosign <id>` in `off-chain/` approves a refill it queued. It reads the
+vault's record again on every tool call, from the app or from `deployments/`,
+so a running server follows a limit change without a restart. If that read
+fails, it keeps the record it read last. The server
 process gets only this agent's key; it never reads the owner's or the
 protocol's.
 
@@ -636,8 +639,9 @@ protocol's.
   on the devnet a third party cranks, and the node refuses the diversions.
 - `mcp/test/mcp.integration.test.ts`: an MCP client calls the four tools
   against a vault on the devnet: budget, a refill, a payment, a refill that
-  waits for the co-sign and shows in the pending list, and a payment and a
-  refill refused past the budget, each naming the rule that refused it.
+  waits for the co-sign and shows in the pending list, a payment and a
+  refill refused past the budget, each naming the rule that refused it, and a
+  refill through the same server after the owner changes the vault's limits.
 - `off-chain/src/refusal.test.ts` and `mcp/test/refusal.test.ts`: how a
   refusal is named when the devnet run does not reach it: a frozen fleet, an
   expired key, a payee on another network, and errors that are no refusal (a

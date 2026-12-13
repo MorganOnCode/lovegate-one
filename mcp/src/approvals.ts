@@ -1,4 +1,4 @@
-import type { PendingCosign } from "agentic-defi-off-chain";
+import { type DeploymentRecord, parseDeployment, type PendingCosign } from "agentic-defi-off-chain";
 
 // The app's co-sign queue lives on its server. The MCP process posts there
 // only when the owner pasted this agent's token into the client config.
@@ -22,6 +22,11 @@ export async function loadConnectedDeployment(approvalsUrl: string, token: strin
   if (!res.ok) throw new Error(`The app did not return the vault (${res.status})`);
   const body = (await res.json()) as { record: unknown };
   return body.record;
+}
+
+/** The same record, with its amounts read back as bigints. */
+export async function loadConnectedRecord(approvalsUrl: string, token: string, fetchImpl: typeof fetch = fetch): Promise<DeploymentRecord> {
+  return parseDeployment(JSON.stringify(await loadConnectedDeployment(approvalsUrl, token, fetchImpl)));
 }
 
 export function approvalPosterFromEnv(env: NodeJS.ProcessEnv = process.env): ((p: PendingCosign) => Promise<void>) | undefined {

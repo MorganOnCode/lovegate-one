@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { AgentClient, contextOf, parseDeployment, type DeploymentRecord, Vault } from "agentic-defi-off-chain";
+import type { DeploymentRecord, PendingCosign } from "agentic-defi-off-chain";
 import {
   createProvider,
   deploymentName,
@@ -14,7 +14,8 @@ import {
 } from "agentic-defi-off-chain/node";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 
-import { approvalPosterFromEnv, loadConnectedDeployment } from "./approvals.js";
+import { approvalPosterFromEnv, loadConnectedRecord } from "./approvals.js";
+import { latestClient, latestVault } from "./latest.js";
 import { vaultServer } from "./server.js";
 import { spendWindow } from "./window.js";
 
@@ -35,23 +36,18 @@ const provider = createProvider(env.provider);
 const network = await resolveNetwork(env, provider);
 const approvalsUrl = process.env.APP_APPROVALS_URL?.trim();
 const agentToken = process.env.APP_AGENT_TOKEN?.trim();
-let d: DeploymentRecord | null;
-let missing: string;
-if (approvalsUrl && agentToken) {
-  try {
-    d = parseDeployment(JSON.stringify(await loadConnectedDeployment(approvalsUrl, agentToken)));
-    missing = `The app has no funded vault named ${name}`;
-  } catch (err) {
-    console.error(err instanceof Error ? err.message : String(err));
-    process.exit(1);
-  }
-} else {
-  d = loadDeployment(deploymentName(env));
-  missing = `No vault named ${name} in the ${deploymentName(env)} deployment record`;
-}
+const connected = approvalsUrl && agentToken ? { approvalsUrl, agentToken } : null;
+const load = async (): Promise<DeploymentRecord | null> =>
+  connected
+    ? await loadConnectedRecord(connected.approvalsUrl, connected.agentToken)
+    : loadDeployment(deploymentName(env));
+const d = await load().catch((err: unknown) => {
+  console.error(err instanceof Error ? err.message : String(err));
+  process.exit(1);
+});
 const v = d?.vaults.find((x) => x.name === name);
 if (!d || !v) {
-  console.error(missing);
+  console.error(connected ? `The app has no funded vault named ${name}` : `No vault named ${name} in the ${deploymentName(env)} deployment record`);
   process.exit(1);
 }
 const mnemonic = (process.env.AGENT_MNEMONIC ?? "").trim();
@@ -60,13 +56,14 @@ if (!mnemonic) {
   console.error(`AGENT_MNEMONIC is not set: start the server with just -f mcp/Justfile serve ${name}`);
   process.exit(1);
 }
-const vault = new Vault({ provider, network, ...spendWindow(env.provider.kind) }, v, contextOf(d));
+const input = { provider, network, ...spendWindow(env.provider.kind) };
+const wallet = await walletFromMnemonic(provider, env.networkId, mnemonic);
 const fileQueue = queueWriter(d);
 const remote = approvalPosterFromEnv();
-const client = new AgentClient(vault, await walletFromMnemonic(provider, env.networkId, mnemonic), {
-  onCosign: async (p) => {
-    await fileQueue(p);
-    if (remote) await remote(p);
-  },
-});
-await vaultServer(client, (h) => waitForRefill(provider, h, vault), async () => readPendingQueue(d)).connect(new StdioServerTransport());
+const onCosign = async (p: PendingCosign) => {
+  await fileQueue(p);
+  if (remote) await remote(p);
+};
+const current = latestVault(load, name, { record: d, vault: v }, (message) => console.error(message));
+const client = latestClient(current, input, wallet, { onCosign });
+await vaultServer(name, client, (h, vault) => waitForRefill(provider, h, vault), async () => readPendingQueue(d)).connect(new StdioServerTransport());

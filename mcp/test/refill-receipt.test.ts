@@ -21,7 +21,8 @@ describe("vault_refill when the refill is not seen in time", () => {
       requestRefill: async (amount: bigint) => ({ status: "submitted", txHash: REFILL, amount, fee: 1_137_840n, networkFee: 735_513n }),
     } as unknown as AgentClient;
     const server = vaultServer(
-      client,
+      "agent-1",
+      async () => client,
       async (hash) => {
         throw new Error(`tx ${hash} was not confirmed in time`);
       },

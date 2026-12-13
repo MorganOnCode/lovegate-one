@@ -1,4 +1,4 @@
-import { type AgentClient, chainTime, failureText, type PayResult, type QueueRow, type RefillResult } from "agentic-defi-off-chain";
+import { type AgentClient, chainTime, failureText, type PayResult, type QueueRow, type RefillResult, type Vault } from "agentic-defi-off-chain";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
@@ -56,36 +56,39 @@ function payView(r: PayResult) {
 }
 
 /**
- * An MCP server over one agent client. `wait` resolves once a refill can be
- * read at the float's and the vault's addresses; vault_refill and vault_pay
- * wait for a refill before answering or paying from the float.
+ * An MCP server over vault `name`. `client` gives the agent client each tool
+ * call uses, built from the vault's newest record (see latestVault), so a
+ * limit change by the owner reaches a running server. `wait` resolves once a
+ * refill can be read at that vault's float and vault addresses; vault_refill
+ * and vault_pay wait for a refill before answering or paying from the float.
  * `pending` reads the owner's co-sign queue, the one `onCosign` writes to,
  * each file checked on its own (readPendingQueue in the off-chain package).
  */
 export function vaultServer(
-  client: AgentClient,
-  wait: (txHash: string) => Promise<void>,
+  name: string,
+  client: () => Promise<AgentClient>,
+  wait: (txHash: string, vault: Vault) => Promise<void>,
   pending: () => Promise<QueueRow[]>,
 ): McpServer {
   const server = new McpServer({ name: "agent-vault", version: "0.0.0" });
-  const d = client.vault.deployment;
 
   server.registerTool(
     "vault_budget",
     {
       title: "Check the vault budget",
       description:
-        `The budget of vault ${d.name}: what is left to spend this period and when the period ends, what the float ` +
+        `The budget of vault ${name}: what is left to spend this period and when the period ends, what the float ` +
         "holds, the co-sign amount, when the key expires, and whether the owner has frozen the fleet. Amounts are in " +
         "the budget asset's smallest unit (lovelace for ADA).",
       inputSchema: {},
     },
     async () =>
       guarded(async () => {
-        const s = await client.status();
+        const c = await client();
+        const s = await c.status();
         return {
           ...s,
-          cosignAbove: d.cosignAbove,
+          cosignAbove: c.vault.deployment.cosignAbove,
           periodEndsAt: new Date(s.periodEndsAt).toISOString(),
           expiresAt: new Date(s.expiresAt).toISOString(),
         };
@@ -104,13 +107,14 @@ export function vaultServer(
     },
     async ({ amount }) =>
       guarded(async () => {
-        const r = await client.requestRefill(BigInt(amount));
+        const c = await client();
+        const r = await c.requestRefill(BigInt(amount));
         // The refill pays its network fee from the float: until it is in a
         // block, a vault_pay built from the float can pick the same input and
         // the ledger refuses one of them, and vault_budget reads the old state.
         if (r.status === "submitted") {
           try {
-            await wait(r.txHash);
+            await wait(r.txHash, c.vault);
           } catch (err) {
             return { ...refillView(r), ready: "unknown", note: UNCONFIRMED, reason: err instanceof Error ? err.message : String(err) };
           }
@@ -128,7 +132,11 @@ export function vaultServer(
         "it holds too little. A payment the budget left cannot cover is refused before any refill.",
       inputSchema: args({ to: z.string().min(1).describe("The seller's address on this network"), amount: units }),
     },
-    async ({ to, amount }) => guarded(async () => payView(await client.pay(to, BigInt(amount), wait))),
+    async ({ to, amount }) =>
+      guarded(async () => {
+        const c = await client();
+        return payView(await c.pay(to, BigInt(amount), (h) => wait(h, c.vault)));
+      }),
   );
 
   server.registerTool(
@@ -136,15 +144,15 @@ export function vaultServer(
     {
       title: "List refills waiting for the owner",
       description:
-        `The refills of vault ${d.name} waiting for the owner's co-sign: each one's id, amount, protocol fee and ` +
+        `The refills of vault ${name} waiting for the owner's co-sign: each one's id, amount, protocol fee and ` +
         "the time it stays valid until. An expired one is never sent; ask again with vault_refill. Queue files " +
         "that cannot be read or name another transaction are listed apart, by file name, and are never co-signed.",
       inputSchema: {},
     },
     async () =>
       guarded(async () => {
-        const now = await chainTime(client.vault.input.provider);
-        const rows = (await pending()).filter((r) => r.vault === undefined || r.vault === d.name);
+        const now = await chainTime((await client()).vault.input.provider);
+        const rows = (await pending()).filter((r) => r.vault === undefined || r.vault === name);
         return {
           pending: rows.flatMap(({ id, request: p }) =>
             p
