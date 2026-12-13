@@ -669,3 +669,48 @@ describe("chain records per network", () => {
     assert.deepEqual(readChain(db, "acct-2", "preprod"), { fleet: null, vaults: [], txs: [] });
   });
 });
+
+// Intent: a bug found landing preprod. lovegate.one refused to record a fee-settings
+// launch the page had already seen land, because the provider's backend the
+// server asked had not caught up yet. The server must look again before refusing.
+describe("recording a preprod transaction the provider has not caught up on", () => {
+  it("records it once a later look finds it", async () => {
+    const TX = "52a91b0ba54aa5959e345771d147ad582a29daec64a712a5196f9f42af1931cc";
+    let looks = 0;
+    const lagging = {
+      async fetchTxInfo(hash) {
+        looks++;
+        if (looks < 3) throw new Error("404 Not Found");
+        return { hash, block: "ce4f433fcd25597811e98c5862ed63e93a41a5ab41c3202ca14b2fd2f53fa023", height: 5524454 };
+      },
+    };
+    const started = await start({
+      port: 0,
+      dbPath: join(mkdtempSync(join(tmpdir(), "app-lag-")), "app.sqlite"),
+      serveClient: false,
+      config: {
+        env: { network: "preprod", networkId: 0, provider: { kind: "koios", network: "preprod" } },
+        provider: lagging,
+        chainWrites: true,
+        reason: "Live on preprod.",
+        indexerUrl: null,
+        relay: null,
+      },
+    });
+    const saved = url;
+    url = started.url;
+    try {
+      const { cookie } = await signedSession();
+      const res = await fetch(`${started.url}/api/chain/note`, {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({ txHash: TX, label: "Fleet launched" }),
+      });
+      assert.equal(res.status, 200);
+      assert.equal(looks, 3);
+    } finally {
+      url = saved;
+      await started.close();
+    }
+  });
+});

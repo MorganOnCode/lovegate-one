@@ -506,7 +506,23 @@ async function requireTx(ctx: Ctx, res: ServerResponse, body: Record<string, unk
   return txHash;
 }
 
+// A public provider's backends can lag one another by seconds: the page sees its
+// transaction through the relay before the server's own lookup does. So on a
+// public network the server looks again for about 30 seconds before refusing;
+// a devnet's indexer is the one the page waited on, so one look is enough.
+const TX_LOOKS_PUBLIC = 10;
+const TX_LOOK_GAP_MS = 3000;
+
 async function txExists(ctx: Ctx, txHash: string): Promise<boolean> {
+  const looks = ctx.config.indexerUrl ? 1 : TX_LOOKS_PUBLIC;
+  for (let i = 0; i < looks; i++) {
+    if (i > 0) await new Promise((r) => setTimeout(r, TX_LOOK_GAP_MS));
+    if (await txSeenOnce(ctx, txHash)) return true;
+  }
+  return false;
+}
+
+async function txSeenOnce(ctx: Ctx, txHash: string): Promise<boolean> {
   const provider = ctx.config.provider as { fetchTxInfo?: (h: string) => Promise<unknown>; get?: (p: string) => Promise<unknown> } | null;
   if (!provider) return false;
   try {
