@@ -222,6 +222,95 @@ export function failureText(err: unknown): string {
   return o && typeof o === "object" && typeof o.message === "string" ? o.message : String(err);
 }
 
+/** The chain provider a page or process reads through, as a person knows it. */
+export interface ReadSource {
+  /** Such as "Koios public API" or "Demeter (your key)". */
+  name: string;
+  /** Whether the reads carry the operator's own provider key. */
+  keyed: boolean;
+}
+
+/** Why a chain read failed and what the operator can do about it. */
+export interface ReadFailure {
+  cause: string;
+  /** Null when the error is not a provider's failure, so there is no advice to give. */
+  recovery: string | null;
+}
+
+// Axios codes for a request that got no answer at all.
+const NO_ANSWER_CODES = new Set(["ERR_NETWORK", "ECONNREFUSED", "ECONNRESET", "ENOTFOUND", "ETIMEDOUT", "ECONNABORTED", "EAI_AGAIN"]);
+
+const RESTART = "in .env.local at the project root, as .env.example shows, and restart just frontend";
+
+/**
+ * A failed chain read as the operator reads it: the provider's refusal by
+ * kind, with the way out. Mesh's providers throw an HTTP failure as JSON text
+ * ({ status, data, headers } with an answer, { code, message } without one in
+ * a browser), which has no `message` of its own, so printing `err.message`
+ * shows "undefined". The error, the errors it wraps as `cause`, and an Error
+ * whose message is that text are read. Any other error, and a submit whose
+ * outcome is unknown, keeps failureText's words with no advice. The advice is
+ * worded for the operator console (`just frontend`), which reads the keys
+ * when its server starts.
+ */
+export function readFailure(err: unknown, source: ReadSource): ReadFailure {
+  if (unknownSubmitHash(err)) return { cause: failureText(err), recovery: null };
+  let status: number | undefined;
+  let code: string | undefined;
+  for (let e: unknown = err, depth = 0; e != null && depth < 5 && status === undefined && code === undefined; e = (e as { cause?: unknown }).cause, depth++) {
+    for (const candidate of e instanceof Error ? [e, e.message] : [e]) {
+      const o = parsedError(candidate) as { status?: unknown; code?: unknown } | null;
+      if (!o || typeof o !== "object") continue;
+      if (typeof o.status === "number") status = o.status;
+      else if (typeof o.code === "string" && NO_ANSWER_CODES.has(o.code)) code = o.code;
+      if (status !== undefined || code !== undefined) break;
+    }
+  }
+  const name = source.name;
+  if (status === 429) {
+    return {
+      cause: source.keyed
+        ? `${name} answered 429 Too Many Requests: the key's request limit is used up for now.`
+        : `${name} answered 429 Too Many Requests: its free request limit for this computer's internet address is used up for now.`,
+      recovery: source.keyed
+        ? "Wait a minute and reload. Keep one console page open per key: pages and commands on one key share its limit."
+        : `Wait a few minutes and reload, or read through your own provider key: set DEMETER_API_KEY or BLOCKFROST_PROJECT_ID (or KOIOS_API_KEY for a higher Koios limit) ${RESTART}.`,
+    };
+  }
+  if (status === 401 || status === 403) {
+    return {
+      cause: `${name} refused the read with ${status}${source.keyed ? ": it did not accept the key" : ""}.`,
+      recovery: source.keyed
+        ? "Check the key in .env.local (or the provider file outside the project) against the provider's dashboard and network, then restart just frontend."
+        : `Reload in a few minutes, or read through your own provider key: set DEMETER_API_KEY or BLOCKFROST_PROJECT_ID ${RESTART}.`,
+    };
+  }
+  if (status !== undefined && status >= 500) {
+    // The console's server relays Koios and answers 500 itself when Koios
+    // cannot be reached, so a 5xx may come from either; a Koios key would read
+    // through the same upstream, so only another provider is a way around it.
+    return {
+      cause: `The read through ${name} failed with ${status}: the provider, or the way to it from this computer, is down.`,
+      recovery: source.keyed
+        ? "Reload once the provider answers again."
+        : `Reload once it answers again, or read through another provider: set DEMETER_API_KEY or BLOCKFROST_PROJECT_ID ${RESTART}.`,
+    };
+  }
+  if (status !== undefined) {
+    return {
+      cause: `${name} answered ${status} to a chain read.`,
+      recovery: `Check that CARDANO_NETWORK in .env names the network the provider serves, and the provider settings in .env.local, then restart just frontend.`,
+    };
+  }
+  if (code !== undefined) {
+    return {
+      cause: `${name} did not answer (${code}).`,
+      recovery: "Check this computer's network connection and that the console's server is still running, then reload.",
+    };
+  }
+  return { cause: failureText(err), recovery: null };
+}
+
 /**
  * Whether a Blockfrost URL configured for `configured` (blank: unstated) may
  * serve `network`: a key for one network must not read another.
@@ -264,7 +353,7 @@ export async function readAddressUTxOs(provider: IFetcher, address: string): Pro
   } catch (e) {
     // Blockfrost answers 404 for an address that has never held anything.
     if (!koios && httpStatusOf(e) === 404) return [];
-    throw new Error(`Could not read ${address} from the chain provider, so nothing is decided from it: ${String(e).slice(0, 200)}`);
+    throw new Error(`Could not read ${address} from the chain provider, so nothing is decided from it: ${String(e).slice(0, 200)}`, { cause: e });
   }
   if (Number.isNaN(held)) throw new Error(`Could not read ${address} from the chain provider: its answer was not an address listing`);
   if (held !== 0) throw new Error(`The chain provider gave two different answers for ${address}; try again`);

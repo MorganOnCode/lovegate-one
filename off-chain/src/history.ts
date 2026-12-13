@@ -72,6 +72,11 @@ export type VaultHistory = {
   complete: boolean;
   /** What could not be checked or was missing, for people to read. */
   gaps: string[];
+  /**
+   * The provider's error that ended the reading early, when one did, so a
+   * page can name the refusal (see readFailure); its gap is the last one.
+   */
+  failure?: unknown;
 };
 
 const quantity = (amount: Asset[], unit: string) =>
@@ -196,6 +201,7 @@ export async function vaultHistory(vault: Vault, treasury: string): Promise<Vaul
   const holdsNft = (u: UTxO) => u.output.address === vault.address && quantity(u.output.amount, nft) === 1n;
   const spends: VaultSpend[] = [];
   let prev: { ref: string; held: bigint } | undefined;
+  let failure: unknown;
   try {
     const txs = (await addressTxs(provider, vault.address)).sort(
       (a, b) => Number(a.slot) - Number(b.slot) || Number(a.index) - Number(b.index),
@@ -269,8 +275,9 @@ export async function vaultHistory(vault: Vault, treasury: string): Promise<Vaul
     if (!current) gaps.push("the vault is closed: the end of its history is not checked");
   } catch (e) {
     gaps.push(`the history could not be read to the end: ${e instanceof Error ? e.message : String(e)}`);
+    failure = e;
   }
-  return { spends, complete: gaps.length === 0, gaps };
+  return failure === undefined ? { spends, complete: gaps.length === 0, gaps } : { spends, complete: false, gaps, failure };
 }
 
 /** The roles of the keys that signed a transaction. */
