@@ -631,7 +631,7 @@ catalog; each tool costs 1 ADA a call:
 |------|-------|-----------------|
 | Spending trail | `GET /tools/trail?address=…&limit=20` | Every payment out of an address in its latest transactions, as CSV and JSON; a transaction that also spends other addresses counts net, and one whose scripts failed counts only its collateral |
 | Chain read | `GET /tools/read?address=…` | An address's UTxOs, its ADA and other assets, with no API key of the caller's own |
-| Transaction check | `POST /tools/tx-check` with `{"tx": "<CBOR hex>"}` | Whether an unsigned transaction's scripts accept it, and for each that refuses it, the script's hash, the redeemer and its message; evaluated on a node through the chain provider's Blockfrost-compatible `utils/txs/evaluate/utxos`, against the outputs it spends as their own transactions made them, so it can be judged after those outputs are spent; signed transactions are refused |
+| Transaction check | `POST /tools/tx-check` with `{"tx": "<CBOR hex>"}` | Whether an unsigned transaction's scripts accept it, and for each that refuses it, the script's hash, the redeemer and its message; evaluated on a node through the chain provider's Blockfrost-compatible `utils/txs/evaluate/utxos`, against the outputs it spends as their own transactions made them, so it can be judged after those outputs are spent; signed transactions are refused. Not supported: a transaction that spends, reads or puts up as collateral an output carrying a native (non-Plutus) reference script; the gateway takes the payment for one but cannot answer it on this version |
 
 A paid route answers 402 with an invoice made for that tool and that request
 (a Blake2b digest of the tool name and its input). The agent pays the price to
@@ -756,7 +756,7 @@ Known limits of the demo tooling, none of which the chain relies on:
   the request), but it too listens on 127.0.0.1 only and runs on test
   networks only: a public gateway would resell its chain provider's access.
 - The tool gateway's invoices are its own record (`.gateway-state-<port>.json`,
-  held by one gateway at a time): an invoice lapses 24 hours after the gateway made it, and a payment for it
+  written only by the gateway bound to that port): an invoice lapses 24 hours after the gateway made it, and a payment for it
   claimed after that is not served. Anyone who sees a payment on chain before it is claimed
   can claim it with the same request, which is a request the payer asked for
   and paid for anyway.

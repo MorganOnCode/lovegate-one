@@ -210,7 +210,8 @@ export function vaultServer(
           "Rent one call of a gateway tool, paid from the float like vault_pay (refilling first when short; every " +
           "vault limit applies). trail: payments out of an address, as CSV and JSON (address, optional limit). " +
           "read: an address's UTxOs, ADA and assets (address). tx-check: whether an unsigned transaction's scripts " +
-          "accept it, and which script refuses it (tx, CBOR hex). The payment carries a memo naming this request's " +
+          "accept it, and which script refuses it (tx, CBOR hex; not for one spending or reading an output with a native " +
+          "reference script, which it cannot answer). The payment carries a memo naming this request's " +
           "invoice, so it buys this one answer only. If the answer is paid-not-served, call again with paymentTx " +
           "to claim it without paying twice.",
         inputSchema: {

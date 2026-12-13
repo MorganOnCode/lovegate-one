@@ -248,9 +248,9 @@ describe("checkTransaction", () => {
     expect(asked).toEqual([]);
   });
 
-  // HACK-53's review of the transaction check: the node judges a transaction
-  // against the outputs that entered the ledger, with their exact amounts and
-  // reference scripts; otherwise the check sells a verdict on other inputs.
+  // The approved transaction check judges a transaction against the outputs
+  // that entered the ledger, with their exact amounts and reference scripts;
+  // otherwise it sells a verdict on other inputs.
 
   /** A chain that serves `made` by hash and records what is sent to the node. */
   function chain(made: core.Transaction[]) {

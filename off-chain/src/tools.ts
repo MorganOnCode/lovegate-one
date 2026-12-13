@@ -56,7 +56,8 @@ export const TOOL_INFO: Record<ToolName, { title: string; purpose: string; metho
     title: "Transaction check",
     purpose: "Whether an unsigned transaction's scripts accept it, and for each that refuses it, which script and why",
     method: "POST",
-    input: 'JSON body {"tx": "<transaction CBOR in hex>"}',
+    input:
+      'JSON body {"tx": "<transaction CBOR in hex>"}. Not supported: an input, reference input or collateral whose output carries a native (non-Plutus) reference script; such a check is paid but cannot be answered on this version',
   },
 };
 
