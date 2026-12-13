@@ -52,7 +52,7 @@ function header(): string {
   return `<header class="top">
 <div class="wrap" style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding-top: 10px; padding-bottom: 10px">
 <div style="display: flex; align-items: center; gap: 10px">
-<span style="font-size: 16px; font-weight: 700; letter-spacing: -0.01em">devex-hackathon</span>
+<span style="font-size: 16px; font-weight: 700; letter-spacing: -0.01em">LG1</span>
 <span class="chip held">Preprod test network</span>
 </div>
 <nav class="nav" aria-label="Sections">
@@ -397,7 +397,7 @@ function how(): string {
   return `<section id="how" class="sec">
 <div class="wrap">
 <h2 class="h2">Under the hood: rules on chain, tools off chain</h2>
-<p style="margin-top: 4px; font-size: 14px; color: var(--muted); max-width: 760px">The vault is the unmodified ContractsLibrary smart wallet. Every agent spend must pass four checks; the console, the CLI and the MCP server only build and sign transactions.</p>
+<p style="margin-top: 4px; font-size: 14px; color: var(--muted); max-width: 760px">The vault is the unmodified ContractsLibrary smart wallet. Every agent spend from the vault must pass four checks; the console, the CLI and the MCP server only build and sign transactions.</p>
 <div class="arch" style="margin-top: 16px">
 <div class="col" style="flex: 0 0 auto; min-width: 160px">
 <p class="eyebrow">Who holds a key</p>
@@ -414,7 +414,7 @@ function how(): string {
 </div>
 <span class="chev" aria-hidden="true"></span>
 <div class="col" style="flex: 1 1 300px; min-width: 0; border-color: var(--accent)">
-<p class="eyebrow">Vault on Cardano preprod: four checks on every agent spend</p>
+<p class="eyebrow">Vault on Cardano preprod: four checks on every agent spend from the vault</p>
 <span class="pl" style="background: var(--accent-soft); border-color: transparent"><code>agent_rule</code> <b style="font-size: 12px; color: var(--accent-ink)">this project</b><small style="color: var(--fg)">key and expiry · budget per period · co-sign above an amount · protocol fee</small></span>
 <span class="pl" style="overflow-wrap: anywhere"><code>full_recipient_allow_list</code><small>float, treasury, approved sellers only</small></span>
 <span class="pl"><code>fee_cap</code><small>network fee at most 3 ADA</small></span>
@@ -425,7 +425,7 @@ function how(): string {
 <p class="eyebrow">Money can go to</p>
 <span class="pl">Agent float<small>then sellers, ${PAYMENT.price} ADA a call</small></span>
 <span class="pl">Protocol treasury<small>${f2(REFILL.fee)} ADA fee per refill</small></span>
-<span class="pl">Back to the owner<small>close, no fee</small></span>
+<span class="pl">Back to the owner<small>close, no protocol fee</small></span>
 </div>
 </div>
 <p style="margin-top: 12px; font-size: 12px; color: var(--muted); max-width: 900px">Fleet Settings hold the agent keys and the freeze switch. Protocol fee Settings hold 0.5%, a 1 ADA floor and a 24-hour delay. An optional <code>drip_forwarder</code> with the library's linear vesting feeds a vault on a schedule. The agent float is a small hot balance outside the vault's checks.</p>
@@ -478,7 +478,7 @@ function earns(): string {
 <div class="card" style="padding: 16px 20px; display: flex; flex-direction: column; gap: 6px">
 <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px"><h3 style="font-size: 16px; font-weight: 650">Protocol fee</h3><span class="chip held">Built</span></div>
 <p style="font-size: 28px; line-height: 1.2; font-weight: 650; letter-spacing: -0.015em">0.5% <span style="font-size: 14px; font-weight: 500; letter-spacing: 0; color: var(--muted)">of each refill, at least 1 ADA</span></p>
-<p style="font-size: 14px; color: var(--muted)">Ceilings in code: 1% and 1 ADA. Any change waits a 24-hour public delay. Owner actions pay no fee. On preprod: 4.55 test ADA from four refills in the original run.</p>
+<p style="font-size: 14px; color: var(--muted)">Ceilings in code: 1% and 1 ADA. Any change waits a 24-hour public delay. Owner actions pay no protocol fee, only the network fee. On preprod: 4.55 test ADA from four refills in the original run.</p>
 </div>
 <div class="card" style="padding: 16px 20px; display: flex; flex-direction: column; gap: 6px">
 <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px"><h3 style="font-size: 16px; font-weight: 650">Hosted console</h3><span class="chip wait">Proposed</span></div>
@@ -507,7 +507,7 @@ ${BUILT_WITH.map((b) => `<a class="tag" href="${b.href}" ${ext}>${esc(b.label)}<
 <p style="display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 16px; font-size: 14px">
 ${DOCS.map((d) => `<a href="${d.href}" ${ext}>${esc(d.label)}</a>`).join("\n")}${live ? `\n<a href="/live">Live console</a>` : ""}
 </p>
-<p style="font-size: 12px; color: var(--muted); max-width: 720px">devex-hackathon is a working name. Preprod test network only; test ADA has no value. Not audited. Team: Morgan.</p>
+<p style="font-size: 12px; color: var(--muted); max-width: 720px"><b style="color: var(--fg)">Love your agents. Gate their spending.</b> LG1 by Lovegate. Preprod test network only; test ADA has no value. Not audited. Team: Morgan.</p>
 </div>
 </div>
 </footer>`;
