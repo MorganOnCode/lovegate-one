@@ -100,7 +100,11 @@ const explorer = (hash: string) => `[${hash.slice(0, 10)}…](https://${env.netw
 async function send(label: string, built: { sign: () => Promise<unknown>; submit: () => Promise<unknown>; txHash: string }): Promise<string> {
   await built.sign();
   await built.submit();
-  await waitForTx(provider, built.txHash);
+  // Every transaction here pays or leaves change at the run owner. Waiting
+  // until the owner's address lists its output means the provider has also
+  // dropped the inputs it spent; seeing the transaction alone does not, and
+  // the next owner transaction then picked a spent input and was refused.
+  await waitForTx(provider, built.txHash, owner);
   state.txs.push({ label, txHash: built.txHash });
   save();
   console.error(`${label}: ${built.txHash}`);
