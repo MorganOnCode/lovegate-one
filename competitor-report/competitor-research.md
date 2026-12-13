@@ -6,7 +6,7 @@ date: "12 December 2026, 15:30 UTC (22:30 Bangkok)"
 
 # Latest takeaway (13 Dec 2026)
 
-Builder-watch lists 279 repositories; 140 of them pushed on 11 Dec and again in the last 24 hours (read 13 Dec 04:38 UTC). Sixteen entries besides LG1 offer agent spending limits or agent treasuries, and four of those compete directly and seriously: SAFI, Tope, MANDATE and Citax Vault. LG1 trails them on test depth, mutation testing, a real-model injection run and GitHub freshness. Only Hyperfluid, which is not an agent-limits entry, reports a mainnet stream (10 USDM, 12 Dec); no agent-limits entry claims mainnet. Details are in the update section below. Everything under "12 Dec baseline" is yesterday's report and is not rewritten.
+Builder-watch lists 279 repositories; 140 of them pushed on 11 Dec and again in the last 24 hours (read 13 Dec 04:38 UTC). Sixteen entries besides LG1 offer agent spending limits or agent treasuries, and, of the nine entries on the captain's pasted list that SCR-279 assessed, four compete directly and seriously: SAFI, Tope, MANDATE and Citax Vault. Ulysses is also a leading rival in the wider comparison. LG1 trails them on test depth, mutation testing, a real-model injection run and GitHub freshness. Only Hyperfluid, which is not an agent-limits entry, reports a mainnet stream (10 USDM, 12 Dec); no agent-limits entry claims mainnet. Details are in the update section below. Everything under "12 Dec baseline" is yesterday's report and is not rewritten.
 
 # Overall executive summary (12 Dec baseline)
 
@@ -48,7 +48,7 @@ This section adds the builder-watch sweep to the 12 Dec report below. Every figu
 - **Source.** The list is [Newman5/builder-watch](https://github.com/Newman5/builder-watch), file `src/_data/hackathon.json`: 279 repositories, snapshot taken about 11 Dec 23:00 UTC. Its author says it is not an official participant list. It has duplicates (two Herd Breaker repositories, three Tanda repositories by one owner).
 - **Fresh push times** came from GitHub's public search API, read 13 Dec 04:38 to 04:53 UTC. A push time is not a commit count, and any branch counts.
 - **Read, never run.** Only repository metadata for all 279, and the READMEs of 17 repositories (LG1, Tope, Ulysses, Citax Vault, MANDATE, Mandate, AgentSpend, DalloPay, Agent-Leash, Huar, AgentVault, Leash, SAFI, Tripwire, Hyperfluid, Kolatra, TrancheVault), plus Tope's commit feed, lovegate.one and the Hyperfluid dashboard. Every cell in the comparison restates a README claim; no code was run and no screenshot was opened.
-- **Different base from the 12 Dec sweep.** The 12 Dec sweep counted 136 repositories from GitHub searches; builder-watch lists 279. SAFI, rated the top threat in the baseline, is not on the builder-watch list but was found from the captain's pasted list and added below as a direct rival, so the two lists overlap only in part. Treat the two as complementary, not as one list that grew.
+- **Different base from the 12 Dec sweep.** The 12 Dec sweep counted 136 repositories from GitHub searches; builder-watch lists 279. SAFI, rated the top threat in the baseline, was classified by SCR-279 only after reading its README, from the captain's pasted list, and added below as a direct rival. The source does not say whether SAFI is among builder-watch's 279 repositories, so how far the two lists overlap is not established. Treat the two as complementary, not as one list that grew.
 
 ## Who is still building (read 13 Dec 04:38 UTC)
 
@@ -129,7 +129,7 @@ LG1 is level on completion, hosted demo and fee model. It trails on test depth, 
 
 No agent-limits entry in the table claims mainnet. Hyperfluid, a stream payment entry outside the table, reports a mainnet beta stream of 10 USDM on 12 Dec. LG1's column reflects its public GitHub repository and lovegate.one; local main from b718aed onward was not on GitHub when read.
 
-Last GitHub push across the agent-spending group (read 13 Dec 04:38 UTC; nine rivals pushed after LG1's public repository; SAFI, pushed 12 Dec 19:46, is listed here but was not on the original chart):
+Last GitHub push across the agent-spending group (read 13 Dec 04:38 UTC; nine rivals pushed after LG1's public repository on the original chart; with SAFI, pushed 12 Dec 19:46, ten displayed entries pushed after it):
 
 | Entry | Last push (UTC) |
 |---|---|

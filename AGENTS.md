@@ -36,6 +36,7 @@ agentic-defi/
 ├── guardian/                   # LG1 Guardian — spend rules, Claude judge, verdict log (just -f guardian/Justfile watch)
 ├── config/                     # Reference lists nothing loads (LG1 mainnet budgets: not deployed or tested)
 ├── blueprint/                  # CIP-57 Plutus blueprint (plutus.json lands here after on-chain build)
+├── competitor-report/          # Rival research, refreshed during the hackathon (docs only; see its README)
 ├── spec/                       # Protocol specification (plain Markdown, not executed)
 └── README.md
 ```
