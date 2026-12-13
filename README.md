@@ -12,6 +12,8 @@
 
 <p>
   <a href="https://lovegate.one/"><b>Open the site and demo: lovegate.one</b></a> ·
+  <a href="https://lovegate.one/app/"><b>Judges: open the app (press I'm a judge, let me in)</b></a> ·
+  <a href="media/lovegate-one-lg1-agent-spend-tools.mp4"><b>Watch the agent spend tools demo</b></a> ·
   <a href="docs/video/lg1-submission-3min.mp4"><b>Watch the 3-minute video</b></a> ·
   <a href="https://morganoncode.github.io/lovegate-one/replay/"><b>Play the preprod replay</b></a> ·
   <a href="pitch/pitch.pdf"><b>Read the pitch (PDF)</b></a> ·
