@@ -184,6 +184,9 @@
   .beat figcaption b { color: var(--ink); font-weight: 600; }
 
   /* How it earns: three revenue lines side by side */
+  /* The rentals panel holds the most text; the console panel the least. Even
+     columns let the rentals panel push the note below into the footer. */
+  .earn { grid-template-columns: 1fr 1.05fr 0.95fr; }
   .earn .panel h3 { font-size: 20px; margin: 6px 0 6px; }
   .earn .panel p, .earn .panel li { font-size: 15.5px; line-height: 1.42; }
   .earn .panel li { margin-bottom: 4px; }
@@ -556,8 +559,8 @@
     </div>
     <div class="panel">
       <p class="label">3 · Proposed, not built</p>
-      <h3>A hosted console plan per fleet</h3>
-      <p><strong>$49 a month</strong> per treasury fleet: alerts on spend speed, co-sign approvals from anywhere, policy templates, and the disbursement trail shared with an auditor.</p>
+      <h3>A hosted console plan per agent</h3>
+      <p><strong>$12 a month</strong> per agent: alerts on spend speed, co-sign approvals from anywhere, policy templates, and the disbursement trail shared with an auditor.</p>
       <p class="small">Today the console runs locally (<span class="mono" style="white-space: nowrap;">just frontend</span>) and is free; the price is our proposal.</p>
     </div>
   </div>
@@ -623,8 +626,8 @@
       <table style="margin-top: 8px;">
         <tr><td>Refills a month (assumed)</td><td class="num">5 × 30 = 150</td></tr>
         <tr><td>Refill fees, 0.5% of $50 = $0.25 each</td><td class="num">$37.50</td></tr>
-        <tr><td>Console plan (proposed)</td><td class="num">$49.00</td></tr>
-        <tr class="hl"><td>Revenue per treasury, a month</td><td class="num">$86.50</td></tr>
+        <tr><td>Console plan (proposed), 5 agents × $12</td><td class="num">$60.00</td></tr>
+        <tr class="hl"><td>Revenue per treasury, a month</td><td class="num">$97.50</td></tr>
         <tr><td>Treasury's own network fees, about $0.09 a refill</td><td class="num">$13.50</td></tr>
         <tr><td>Treasury's ADA beside each token fee, about 1.2 ADA from the float (estimate; it reaches the protocol treasury, not counted as revenue above)</td><td class="num">$23.40</td></tr>
         <tr><td>Treasury's refundable lock, 5 vaults</td><td class="num">$49.06</td></tr>
@@ -635,7 +638,7 @@
       <p class="big ink">$200<span style="font-size: 22px; color: var(--ink-3);"> / month</span></p>
       <p class="small">Hosting the console and a paid chain API plan. Nothing of ours sits in the money path, so there is no transaction server to run.</p>
       <p class="label" style="margin-top: 14px;">Break-even</p>
-      <p class="small"><strong>3 treasuries</strong> with the console plan ($200 ÷ $86.50 = 2.3), or <strong>6</strong> on refill fees alone ($200 ÷ $37.50 = 5.3).</p>
+      <p class="small"><strong>3 treasuries</strong> with the console plan ($200 ÷ $97.50 = 2.1), or <strong>6</strong> on refill fees alone ($200 ÷ $37.50 = 5.3).</p>
       <p class="small muted">Tool rentals (slide 12) are left out of these figures: we have no usage figure for them yet.</p>
       <p class="small muted">The preprod run made 4 refills in about 36 minutes, a scripted demo; it does not measure monthly demand. The 30 refills per agent per month are our assumption.</p>
       <p class="small muted">The one-off cost of an independent review before mainnet is not covered by fees; it is part of the ask (slide 15).</p>

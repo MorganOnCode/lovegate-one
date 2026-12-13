@@ -105,9 +105,9 @@ our own tools from its float, and the float is filled by refills that pay line
 one. Today the gateway runs locally on preprod; serving it publicly needs the
 chain provider's agreement. It is a price
 for an answer we serve, not a cut of anyone's payments, and we leave it out of
-the break-even because we have no usage figure. Line three is proposed: a $49
-a month hosted console per fleet. Explain why not a cut of payments: all x402
-payments ever are about $42 million.
+the break-even because we have no usage figure. Line three is proposed: a $12
+a month hosted console per agent, the price lovegate.one shows. Explain why
+not a cut of payments: all x402 payments ever are about $42 million.
 
 ## 12. Why now: the tool shelf (1:00)
 
@@ -129,7 +129,7 @@ tools are a list, not built.
 ## 13. Unit economics (1:00)
 
 Five agents refilling $50 of stablecoin a day is $37.50 a month in fees, plus
-the console plan, $86.50; tool rentals are left out. That refill rate is our assumption: the preprod demo
+the console plan for five agents, $60, so $97.50; tool rentals are left out. That refill rate is our assumption: the preprod demo
 made 4 refills in about 36 minutes, which says nothing about monthly demand.
 Against an estimated $200 a month to run, three such treasuries break even, or
 six on fees alone.
