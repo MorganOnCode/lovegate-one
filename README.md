@@ -755,8 +755,8 @@ Known limits of the demo tooling, none of which the chain relies on:
   was made for. The tool gateway does (its payment memo names the invoice and
   the request), but it too listens on 127.0.0.1 only and runs on test
   networks only: a public gateway would resell its chain provider's access.
-- The tool gateway's invoices are its own record (`.gateway-state.json`):
-  an invoice lapses 24 hours after the gateway made it, and a payment for it
+- The tool gateway's invoices are its own record (`.gateway-state-<port>.json`,
+  held by one gateway at a time): an invoice lapses 24 hours after the gateway made it, and a payment for it
   claimed after that is not served. Anyone who sees a payment on chain before it is claimed
   can claim it with the same request, which is a request the payer asked for
   and paid for anyway.

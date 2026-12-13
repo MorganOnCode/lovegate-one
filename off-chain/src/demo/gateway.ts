@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
 
 import { core } from "@meshsdk/core";
@@ -53,10 +53,46 @@ const port = Number(process.env.GATEWAY_PORT ?? "4403");
 const blockfrostShaped = env.provider.kind !== "koios";
 
 // Open invoices and served payments, kept across restarts, so a payment made
-// before a restart can still be claimed and cannot be claimed twice.
-const STATE_FILE = ".gateway-state.json";
+// before a restart can still be claimed and cannot be claimed twice. Each port
+// has its own file, and one gateway at a time holds it (the lock below): two
+// gateways writing one file would each drop the other's invoices and claims.
+const STATE_FILE = `.gateway-state-${port}.json`;
+// Before files were per port, the default port's gateway kept ".gateway-state.json".
+const LEGACY_STATE_FILE = port === 4403 ? ".gateway-state.json" : undefined;
+const LOCK_FILE = `${STATE_FILE}.lock`;
+function holdLock(): void {
+  try {
+    const fd = openSync(LOCK_FILE, "wx", 0o600);
+    writeSync(fd, String(process.pid));
+    closeSync(fd);
+    return releaseOnExit();
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+    const holder = Number(readFileSync(LOCK_FILE, "utf-8").trim());
+    if (!Number.isInteger(holder) || holder <= 0) throw new Error(`${LOCK_FILE} names no gateway process; if no gateway is running, delete it`);
+    let alive = false;
+    try {
+      process.kill(holder, 0);
+      alive = true;
+    } catch {}
+    if (alive && holder !== process.pid) throw new Error(`Another gateway (process ${holder}) holds ${STATE_FILE}; stop it or set GATEWAY_PORT`);
+    // A lock left by a gateway that is gone: take it over.
+  }
+  writeFileSync(LOCK_FILE, String(process.pid), { mode: 0o600 });
+  releaseOnExit();
+}
+function releaseOnExit(): void {
+  process.on("exit", () => {
+    try {
+      if (readFileSync(LOCK_FILE, "utf-8").trim() === String(process.pid)) unlinkSync(LOCK_FILE);
+    } catch {}
+  });
+  for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => process.exit(130));
+}
+holdLock();
 type State = { invoices: Record<string, Invoice>; used: Record<string, string> };
-let state: State = existsSync(STATE_FILE) ? (JSON.parse(readFileSync(STATE_FILE, "utf-8")) as State) : { invoices: {}, used: {} };
+const stored = existsSync(STATE_FILE) ? STATE_FILE : LEGACY_STATE_FILE && existsSync(LEGACY_STATE_FILE) ? LEGACY_STATE_FILE : undefined;
+let state: State = stored ? (JSON.parse(readFileSync(stored, "utf-8")) as State) : { invoices: {}, used: {} };
 /** Write `next` (expired invoices dropped) and only then make it the gateway's state; a failed write changes nothing. */
 function commit(next: State): void {
   const now = Date.now();
