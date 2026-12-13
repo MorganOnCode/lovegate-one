@@ -40,7 +40,9 @@ body {
 #stage {
   position: absolute; left: 50%; top: 50%; width: 1600px; height: 900px;
   transform-origin: 0 0; display: flex;
+  opacity: 0; transition: opacity .4s ease-out;
 }
+#stage.ready { opacity: 1; }
 .num { font-family: var(--display); font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
 
 /* Sidebar */
@@ -304,8 +306,13 @@ function play() {
 (function frame(now) { Object.values(counters).forEach((c) => c.tick(now)); requestAnimationFrame(frame); })(performance.now());
 // R or Space replays from the start figures, for another take without a reload.
 addEventListener("keydown", (e) => { if (e.key === "r" || e.key === "R" || e.key === " ") { e.preventDefault(); play(); } });
-// Wait for the fonts, so the first frame a capture sees is already in Space Grotesk.
-(document.fonts ? document.fonts.ready : Promise.resolve()).then(play);
+// The stage stays hidden until the fonts load, so no frame of a capture shows the
+// fallback type; after 3 s without them it shows anyway rather than stay blank.
+// fonts.ready alone can resolve before layout has asked for a face, so each face
+// the page draws is requested by name.
+const FACES = ['600 24px "Space Grotesk"', '700 86px "Space Grotesk"', "400 17px Inter", "600 17px Inter", "700 17px Inter"];
+const fonts = document.fonts ? Promise.all(FACES.map((f) => document.fonts.load(f))) : Promise.resolve();
+Promise.race([fonts, new Promise((r) => setTimeout(r, 3000))]).then(() => { stage.classList.add("ready"); play(); });
 </script>
 </body>
 </html>
