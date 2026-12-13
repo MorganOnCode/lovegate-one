@@ -65,9 +65,10 @@ export function App() {
   }, [closing, location.pathname]);
   useEffect(() => {
     if (!ready || wizard !== null) return;
+    // Opening at /setup also spends the one automatic opening, so leaving the wizard for / does not reopen it.
+    setDecided(true);
     if (location.pathname === "/setup") return setWizard(account ? 1 : 0);
     if (decided) return;
-    setDecided(true);
     if (entry === "wizard" && location.pathname === "/") setWizard(account ? 1 : 0);
   }, [ready, wizard, entry, decided, location.pathname, account]);
 
