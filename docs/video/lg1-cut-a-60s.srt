@@ -24,7 +24,7 @@ An earlier preprod freeze took 88 seconds.
 
 7
 00:00:20,000 --> 00:00:25,500
-Now I'll ask agent-3's vault for a hundred ADA, using the agent's test key.
+Now agent-3's test key asks its vault for 100 ADA.
 
 8
 00:00:25,500 --> 00:00:30,000
@@ -32,11 +32,11 @@ Watch.
 
 9
 00:00:30,000 --> 00:00:36,000
-Refused. The on-chain rule fails, so there's no valid transaction to send.
+Not this one. 100 ADA is over agent-3's 30 test ADA an hour, so the rule fails.
 
 10
 00:00:36,000 --> 00:00:40,000
-Five ADA passes.
+5 ADA fits. Accepted.
 
 11
 00:00:40,000 --> 00:00:45,000
@@ -48,8 +48,8 @@ purchases from a stand-in paid API, a co-signed refill, and the protocol fee.
 
 13
 00:00:51,000 --> 00:00:57,000
-Test network. Not audited. LG1.
+Test network. Not audited. LG1 by Lovegate.
 
 14
 00:00:57,000 --> 00:00:59,900
-A budget, not the treasury. Repo below.
+Love your agents. Gate their spending.
