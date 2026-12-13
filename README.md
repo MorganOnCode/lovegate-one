@@ -317,7 +317,9 @@ Every push to main publishes a backup of lovegate.one on GitHub Pages
 <https://morganoncode.github.io/lovegate-one/>, with its app links pointing at
 lovegate.one, and this replay at
 <https://morganoncode.github.io/lovegate-one/replay/>. The site's `404.html` and
-`offline.html`, which `just app` also serves, link the backup.
+`offline.html`, which `just app` also serves, link the backup, and so do
+`cf-500.html` and `cf-1000.html`, the pages Cloudflare can serve for
+lovegate.one when its server does not answer.
 `npm run build:pages` in `frontend/` builds the same files into
 `frontend/dist-pages/`; it reads no `.env` or provider key file and passes no
 environment variable to the page.

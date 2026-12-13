@@ -55,7 +55,16 @@ describe("GitHub Pages backup of lovegate.one", () => {
     for (const file of css) expect(read(out, "assets", file)).not.toMatch(/url\(\/(?!\/)/);
   });
 
+  it("publishes Cloudflare's server-down pages with the marker Cloudflare requires and the backup link", () => {
+    for (const [page, marker] of [["cf-500.html", "::CLOUDFLARE_ERROR_500S_BOX::"], ["cf-1000.html", "::CLOUDFLARE_ERROR_1000S_BOX::"]]) {
+      const html = read(out, page!);
+      expect(html).toBe(read(home, page!));
+      expect(html).toContain(marker);
+      expect(refs(html)).toContain("https://morganoncode.github.io/lovegate-one/");
+    }
+  });
+
   it("holds no other page at its root", () => {
-    expect(readdirSync(out).filter((f) => f.endsWith(".html")).sort()).toEqual(["404.html", "index.html", "offline.html"]);
+    expect(readdirSync(out).filter((f) => f.endsWith(".html")).sort()).toEqual(["404.html", "cf-1000.html", "cf-500.html", "index.html", "offline.html"]);
   });
 });
