@@ -4,31 +4,63 @@
 <meta charset="utf-8">
 <title>LG1 pitch</title>
 <style>
-  /* The homepage's look: its night indigo and #8f8bff accent, Inter, and the
-     mascots from its artwork. The cover is dark like the homepage; the other
-     pages stay light so the PDF reads and prints well. #8f8bff is too pale for
-     text on white, so text and lines use --accent, a deeper shade of the same
-     hue, and --accent-bright fills shapes. Inter is embedded as static
+  /* The Lovegate look from docs/brand.md: its night sky, the --lg-sel violet
+     blue, the heart, Space Grotesk for headings and numbers, Inter for body,
+     and the named cast. The cover is dark like lovegate.one; the other pages
+     stay light so the PDF reads and prints well. --lg-sel is too pale for text
+     on white, so text and lines use --accent, a deeper shade of the same hue,
+     and --accent-bright fills shapes. Both fonts are embedded as static
      weights: Chromium prints a variable font as Type 3 glyphs. */
   @font-face { font-family: "Inter Pitch"; src: url("assets/inter-400.woff2") format("woff2"); font-weight: 400; font-style: normal; }
   @font-face { font-family: "Inter Pitch"; src: url("assets/inter-600.woff2") format("woff2"); font-weight: 600; font-style: normal; }
   @font-face { font-family: "Inter Pitch"; src: url("assets/inter-700.woff2") format("woff2"); font-weight: 700; font-style: normal; }
+  @font-face { font-family: "Grotesk Pitch"; src: url("assets/space-grotesk-600.woff2") format("woff2"); font-weight: 600; font-style: normal; }
+  @font-face { font-family: "Grotesk Pitch"; src: url("assets/space-grotesk-700.woff2") format("woff2"); font-weight: 700; font-style: normal; }
   @page { size: 13.333in 7.5in; margin: 0; }
   :root {
-    --night: #0e0c1d;
-    --night-2: #161330;
-    --night-line: #2a2650;
-    --night-fg: #f0eeff;
-    --night-muted: #a9a4cc;
-    --ink: #15132b;
+    /* pitch/ builds alone, so it keeps its own copy of the brand tokens.
+       Keep these equal to docs/brand.md and app/brand/lovegate.css. */
+    --lg-sky: #120F26;
+    --lg-panel: #1C1838;
+    --lg-raised: #272248;
+    --lg-edge: #3A3466;
+    --lg-deep: #0B0918;
+    --lg-text: #F3F1FF;
+    --lg-text-2: #BDB8DE;
+    --lg-text-3: #A29DC8;
+    --lg-ink: #151226;
+    --lg-blue: #2447F9;
+    --lg-sel: #8FA8FF;
+    --lg-link: #9DB2FF;
+    --lg-ok: #5FD6BD;
+    --lg-heart: #E8507F;
+    --lg-warm: #FFB37A;
+    --lg-ice: #BFE3FF;
+    --lg-tint-blue: #DCE6FF;
+    --lg-tint-sun: #FFE9B8;
+    --lg-tint-mint: #CFEFE8;
+    --lg-tint-rose: #FFDDE6;
+    --lg-tint-peach: #FFE0CC;
+    --lg-tint-lilac: #E9E0FF;
+    --lg-font-head: "Grotesk Pitch", "Space Grotesk", "Inter Pitch", Inter, system-ui, sans-serif;
+    --lg-font-body: "Inter Pitch", "Inter Variable", Inter, system-ui, sans-serif;
+    --lg-radius-pill: 999px;
+    --lg-radius-card: 24px;
+
+    /* The light pages, derived from the tokens above */
+    --night: var(--lg-sky);
+    --night-line: var(--lg-edge);
+    --night-fg: var(--lg-text);
+    --night-muted: var(--lg-text-2);
+    --ink: var(--lg-ink);
     --ink-2: #3c3a57;
     --ink-3: #6a6787;
     --line: #e3e1f0;
     --panel: #f6f5fc;
-    --accent: #534cd1;
-    --accent-bright: #8f8bff;
-    --accent-soft: #b9b6ff;
-    --accent-dim: #eeedff;
+    --accent: #3d4fc4;
+    --accent-bright: var(--lg-sel);
+    --accent-soft: var(--lg-link);
+    --accent-dim: #eef1ff;
     --ok: #17734a;
     --ok-dim: #e3f4ea;
     --warn: #8f5500;
@@ -38,12 +70,13 @@
   }
   * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   html, body { margin: 0; padding: 0; background: #fff; color: var(--ink);
-    font-family: "Inter Pitch", "Inter Variable", Inter, system-ui, sans-serif; font-feature-settings: "tnum" 0; }
+    font-family: var(--lg-font-body); font-feature-settings: "tnum" 0; }
   .slide { width: 13.333in; height: 7.5in; padding: 0.55in 0.7in 0.5in; position: relative;
     page-break-after: always; break-after: page; overflow: hidden; display: flex; flex-direction: column; }
   .slide::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 0.14in; background: var(--accent-bright); }
   .slide:last-child { page-break-after: auto; break-after: auto; }
-  .kicker { font-size: 13px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--accent); font-weight: 600; margin: 0 0 10px; }
+  .kicker { letter-spacing: 0.1em; text-transform: uppercase; color: var(--accent); font-weight: 600; margin: 0 0 10px; }
+  h1, h2, h3, .big, .tagline, .signoff { font-family: var(--lg-font-head); }
   h1 { font-size: 44px; line-height: 1.1; margin: 0 0 14px; letter-spacing: -0.02em; font-weight: 700; }
   h2 { font-size: 34px; line-height: 1.15; margin: 0 0 18px; letter-spacing: -0.02em; font-weight: 700; }
   h3 { font-size: 20px; margin: 0 0 8px; font-weight: 600; letter-spacing: -0.01em; }
@@ -60,13 +93,13 @@
   .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 26px; }
   .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 20px; }
   .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; }
-  .panel.accent { background: var(--accent-dim); border-color: #dcdaff; }
+  .panel.accent { background: var(--accent-dim); border-color: #d6defc; }
   .panel.ok { background: var(--ok-dim); border-color: transparent; }
   .panel.warn { background: var(--warn-dim); border-color: transparent; }
   .panel.bad { background: var(--bad-dim); border-color: transparent; }
   blockquote { margin: 0 0 8px; padding: 14px 18px; border-left: 4px solid var(--accent-bright); background: var(--accent-dim);
     font-size: 20px; line-height: 1.42; color: var(--ink); border-radius: 0 10px 10px 0; }
-  .cite { font-size: 13px; color: var(--ink-3); margin: 0 0 14px; }
+  .cite { color: var(--ink-3); margin: 0 0 14px; }
   .big { font-size: 54px; font-weight: 700; color: var(--accent); line-height: 1; margin: 0 0 4px; letter-spacing: -0.02em; }
   .big.ink { color: var(--ink); }
   .label { font-size: 12.5px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--ink-3); font-weight: 600; }
@@ -84,20 +117,75 @@
   .tag.accent { background: var(--accent-dim); border-color: transparent; color: var(--accent); }
   svg text { font-family: "Inter Pitch", Inter, sans-serif; }
 
-  /* Cover: the homepage's dark hero, with its round robot mascot. */
-  .cover { justify-content: center; background: radial-gradient(circle at 80% 44%, #2c2766 0, #17143a 30%, var(--night) 62%); color: var(--night-fg); }
+  /* Cover: lovegate.one's night sky, with Orbit, the agent. */
+  .cover { justify-content: center; color: var(--night-fg); background: radial-gradient(circle at 80% 44%, #3a2f8a 0, #221b5a 26%, var(--lg-sky) 60%); }
   .cover::before { display: none; }
-  .cover .kicker { color: var(--accent-soft); }
-  .cover h1 { font-size: 52px; max-width: 8.2in; color: var(--night-fg); }
-  .cover .tagline { font-size: 28px; color: var(--accent-soft); font-weight: 600; letter-spacing: -0.01em; margin: 0 0 30px; max-width: 8in; }
-  .cover .panel { background: rgba(22, 19, 48, 0.88); border-color: var(--night-line); }
+  .cover .kicker { color: var(--lg-link); }
+  .cover h1 { font-size: 50px; max-width: 8.2in; color: var(--night-fg); }
+  .cover .tagline { font-size: 30px; color: var(--lg-text); font-weight: 700; letter-spacing: -0.01em; margin: 0 0 30px; max-width: 8in; }
+  .cover .tagline span { color: var(--lg-sel); }
+  .cover .panel { background: rgba(28, 24, 56, 0.88); border-color: var(--night-line); border-radius: 16px; }
   .cover .panel p { color: var(--night-fg) !important; font-size: 17px; }
   .cover .panel .label { color: var(--night-muted); }
   .cover .byline { color: var(--night-muted); margin-top: 26px; font-size: 17px; }
   .cover .foot { border-top-color: var(--night-line); color: var(--night-muted); }
-  .cover .foot span:last-child { color: var(--accent-soft); }
-  .cover .mascot { position: absolute; right: 0.55in; top: 1.15in; width: 4.2in; }
+  .cover .foot span:last-child { color: var(--lg-link); }
+  .cover .mascot { position: absolute; right: 0.55in; top: 1.05in; width: 4.2in; filter: drop-shadow(0 0 28px rgba(124, 147, 255, .35)); }
   .cover .orb { position: absolute; }
+
+  /* Mascots. Never wider than the file: each cap is its PNG's width in CSS px. */
+  .m { display: block; height: auto; }
+  .m.orbit { max-width: 430px; } .m.keeper { max-width: 180px; } .m.nest { max-width: 150px; }
+  .m.dash { max-width: 122px; } .m.pinch { max-width: 144px; } .m.boo { max-width: 117px; }
+  .m.scout { max-width: 155px; } .m.fluff { max-width: 190px; } .m.astro { max-width: 150px; } .m.snap { max-width: 170px; }
+  /* capsule.png has a stray mark on Keeper's chest; a small heart covers it at
+     any size (same box as .lg-keeper in app/brand/lovegate.css). */
+  .keeper-wrap { position: relative; display: inline-block; line-height: 0; }
+  .keeper-wrap > img { display: block; width: 100%; height: auto; }
+  .keeper-wrap::after { content: ""; position: absolute; left: 43%; top: 52.5%; width: 18%; aspect-ratio: 1;
+    background: no-repeat center / contain url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%23E8EAF6'/%3E%3Cpath d='M16 24c-4.6-3.2-7-5.7-7-8.4 0-2.1 1.6-3.7 3.5-3.7 1.4 0 2.7.8 3.5 2.1.8-1.3 2.1-2.1 3.5-2.1 1.9 0 3.5 1.6 3.5 3.7 0 2.7-2.4 5.2-7 8.4z' fill='%23E8507F'/%3E%3C/svg%3E"); }
+
+  /* One mascot per rule slide, with the rule it stands for. Each slide places
+     it in its own empty space, so its position is set on the slide. */
+  .rule-mascot { position: absolute; display: flex; align-items: center; gap: 12px; }
+  .rule-mascot b { display: block; font: 600 13px/1.35 var(--lg-font-head); color: var(--accent); letter-spacing: 0.02em; }
+
+  /* The cast slide */
+  .cast { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px 18px; }
+  .who { display: grid; grid-template-columns: 112px 1fr; gap: 14px; align-items: center; background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 10px 14px 10px 10px; }
+  .tile { width: 112px; height: 112px; border-radius: 14px; display: grid; place-items: center; background: radial-gradient(circle at 50% 40%, #2c2766 0, var(--lg-sky) 72%); }
+  .tile img, .tile .keeper-wrap { width: 92px; }
+  .tile img.orbit { width: 104px; }
+  .who h3 { font-size: 21px; margin: 0 0 2px; }
+  .who p { font-size: 14.5px; line-height: 1.38; margin: 0 0 4px; color: var(--ink-2); }
+  .who p.rule { font-size: 12.5px; color: var(--ink-3); margin: 0; }
+  .fleet { display: flex; align-items: center; gap: 16px; margin-top: 16px; padding: 10px 16px; border-radius: 16px; background: var(--accent-dim); }
+  .fleet .tile { width: 78px; height: 78px; border-radius: 12px; }
+  .fleet .tile img { width: 64px; }
+  .fleet p { margin: 0; font-size: 16px; }
+  .fleet p.rule { font-size: 12.5px; color: var(--ink-3); }
+
+  /* The gate strip: three stills of the gate scene's beats */
+  .strip { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 6px; }
+  .beat { margin: 0; }
+  .stage { position: relative; height: 118px; border-radius: 16px; overflow: hidden; background: radial-gradient(ellipse at 50% 0, #2c2766 0, var(--lg-sky) 70%); }
+  .stage .floor { position: absolute; left: 6%; right: 6%; bottom: 16px; height: 1px; background: linear-gradient(90deg, transparent, var(--lg-edge), transparent); }
+  .stage .agent { position: absolute; left: 14px; bottom: 12px; width: 104px; }
+  .stage .payee { position: absolute; right: 22px; bottom: 14px; width: 56px; }
+  .stage svg.gate { position: absolute; left: 50%; bottom: 13px; height: 92px; transform: translateX(-50%); overflow: visible; }
+  .stage .gate .arch { fill: none; stroke-width: 1.6; stroke-linecap: round; }
+  .stage .gate .heart { fill: var(--lg-heart); }
+  .stage .coin { position: absolute; top: 44px; height: 24px; padding: 0 10px; border-radius: 999px; display: grid; place-items: center;
+    font: 700 13px/1 var(--lg-font-head); color: var(--lg-ink); background: var(--lg-tint-sun); white-space: nowrap; }
+  .stage .step { position: absolute; left: 12px; top: 10px; font: 600 11px/1 var(--lg-font-body); letter-spacing: 0.08em; text-transform: uppercase; color: var(--lg-text-2); }
+  .stage.cold .agent, .stage.cold .payee { filter: saturate(.35) brightness(.85) hue-rotate(-12deg); }
+  .stage .paused { position: absolute; right: 12px; top: 8px; font: 600 11px/1 var(--lg-font-body); color: var(--lg-ink); background: var(--lg-ice); border-radius: 999px; padding: 4px 9px; }
+  .beat figcaption { font-size: 13.5px; line-height: 1.38; color: var(--ink-2); margin-top: 6px; }
+  .beat figcaption b { color: var(--ink); font-weight: 600; }
+
+  /* The sign-off */
+  .signoff { display: flex; align-items: center; gap: 16px; font-size: 38px; font-weight: 700; letter-spacing: -0.02em; color: var(--ink); margin: 0; }
+  .signoff span { color: var(--accent); }
 </style>
 </head>
 <body>
@@ -107,23 +195,48 @@
   <img class="orb" src="assets/orb-pink.png" alt="" style="right: 4.9in; top: 0.95in; width: 0.34in;">
   <img class="orb" src="assets/star.png" alt="" style="right: 0.9in; top: 0.7in; width: 0.36in;">
   <img class="orb" src="assets/orb-blue.png" alt="" style="right: 0.62in; top: 3.72in; width: 0.32in;">
-  <img class="mascot" src="assets/core.png" alt="The project's round robot mascot">
-  <p class="kicker">Cardano DevX Hackathon · pitch</p>
-  <h1>LG1: budget accounts for treasuries that let AI agents spend</h1>
-  <p class="tagline">Give the agent a budget, not the treasury.</p>
+  <img class="mascot m orbit" src="assets/hero.png" alt="Orbit, the agent with the key">
+  <p class="kicker">LG1 by Lovegate · Cardano DevX Hackathon pitch</p>
+  <h1>LG1 gives each of a treasury's AI agents its own budget account</h1>
+  <p class="tagline">Love your agents. <span>Gate their spending.</span></p>
   <div class="grid3" style="max-width: 11.9in;">
     <div class="panel"><p class="label">Lead buyer</p><p style="margin:4px 0 0;">DAO and team treasuries whose AI agents pay for APIs, data and compute</p></div>
     <div class="panel"><p class="label">Built on</p><p style="margin:4px 0 0;">The ContractsLibrary smart wallet, Settings, allow-list, fee cap and linear vesting</p></div>
     <div class="panel"><p class="label">Status</p><p style="margin:4px 0 0;">Running on the public preprod test network, with every transaction listed in the README</p></div>
   </div>
-  <p class="byline">Morgan · github.com/MorganOnCode · LG1 · Lovegate</p>
-  <div class="foot"><span>All dollar figures use ADA = $0.13 (CoinGecko, 10 Dec 2026).</span><span>1 / 15</span></div>
+  <p class="byline">Morgan · github.com/MorganOnCode · LG1 by Lovegate</p>
+  <div class="foot"><span>All dollar figures use ADA = $0.13 (CoinGecko, 10 Dec 2026).</span><span>1 / 16</span></div>
 </section>
 
-<!-- 2. Problem -->
+<!-- 2. The cast -->
+<section class="slide">
+  <p class="kicker">The cast</p>
+  <h2>Meet the cast. Each one keeps one rule.</h2>
+  <div class="cast">
+    <div class="who"><div class="tile"><img class="m orbit" src="assets/hero.png" alt="Orbit, the agent with the key"></div><div><h3>Orbit</h3><p>The agent. Holds the key and spends inside its budget.</p><p class="rule">Its key pays alone only inside its budget per period, before its expiry.</p></div></div>
+    <div class="who"><div class="tile"><span class="keeper-wrap"><img class="m keeper" src="assets/capsule.png" alt="Keeper, the planned guardian"></span></div><div><h3>Keeper</h3><p>The guardian, still being built. Will only pause, never spend.</p><p class="rule">Planned: a key that can freeze the fleet and nothing else. Today, you, the owner, freeze.</p></div></div>
+    <div class="who"><div class="tile"><img class="m nest" src="assets/planet.png" alt="Nest, the cold treasury"></div><div><h3>Nest</h3><p>The cold treasury. Stays offline.</p><p class="rule">The treasury key never sits with the agent.</p></div></div>
+    <div class="who"><div class="tile"><img class="m dash" src="assets/rocket.png" alt="Dash, the drip"></div><div><h3>Dash</h3><p>The drip. Carries vested funds from Nest to the vault.</p><p class="rule">A vesting lock releases funds on a schedule, and only into the vault.</p></div></div>
+    <div class="who"><div class="tile"><img class="m pinch" src="assets/crab.png" alt="Pinch, a payee on the list"></div><div><h3>Pinch</h3><p>A payee on the list. Gets paid.</p><p class="rule">The vault pays only addresses on the allow-list.</p></div></div>
+    <div class="who"><div class="tile"><img class="m boo" src="assets/ghost.png" alt="Boo, a stolen key"></div><div><h3>Boo</h3><p>A stolen key. Its vault payments bounce off the gate.</p><p class="rule">A stolen key cannot make the vault pay off the list or past the budget. It can spend the float.</p></div></div>
+  </div>
+  <div class="fleet">
+    <div class="tile"><img class="m scout" src="assets/scout.png" alt="Scout"></div>
+    <div class="tile"><img class="m fluff" src="assets/fluff.png" alt="Fluff"></div>
+    <div class="tile"><img class="m astro" src="assets/astro.png" alt="Astro"></div>
+    <div class="tile"><img class="m snap" src="assets/camera.png" alt="Snap"></div>
+    <div>
+      <p><strong>Scout, Fluff, Astro and Snap are the fleet.</strong> Each has its own key and budget, and one freeze stops all four vaults paying.</p>
+      <p class="rule">One fleet freeze stops every agent's vault payments at once. Floats are not frozen.</p>
+    </div>
+  </div>
+  <div class="foot"><span>LG1 by Lovegate · Cardano DevX Hackathon</span><span>2 / 16</span></div>
+</section>
+
+<!-- 3. Problem -->
 <section class="slide">
   <p class="kicker">The problem</p>
-  <h2>To let an agent pay, a treasury hands it a key. A key has no limit.</h2>
+  <h2>To pay, an agent needs a key. Today, that key has no limit.</h2>
   <div class="grid3" style="margin-top: 6px;">
     <div class="panel">
       <h3>Native multisig</h3>
@@ -139,10 +252,10 @@
     </div>
   </div>
   <p style="margin-top: 22px; font-size: 19px; color: var(--ink);">What a treasury needs is the layer in between: a separate account per agent, with limits the chain enforces on what leaves it, a disbursement trail by default, and one switch that stops every agent drawing on its vault.</p>
-  <div class="foot"><span>LG1 · Cardano DevX Hackathon</span><span>2 / 15</span></div>
+  <div class="foot"><span>LG1 by Lovegate · Cardano DevX Hackathon</span><span>3 / 16</span></div>
 </section>
 
-<!-- 3. The gap in the audit's words -->
+<!-- 4. The gap in the audit's words -->
 <section class="slide">
   <p class="kicker">The gap, in the audit's words</p>
   <h2>Cardano's own audit names both missing pieces</h2>
@@ -166,13 +279,13 @@
       <p class="small muted" style="margin-top: 8px;">The audit adds that this area “is itself early on every chain in the comparison set”. We quote the audit rather than claim to be first.</p>
     </div>
   </div>
-  <div class="foot"><span>Source: AlphaGrowth, Cardano DeFi Ecosystem Audit, published 18 September 2026. Page numbers are PDF pages.</span><span>3 / 15</span></div>
+  <div class="foot"><span>Source: AlphaGrowth, Cardano DeFi Ecosystem Audit, published 18 September 2026. Page numbers are PDF pages.</span><span>4 / 16</span></div>
 </section>
 
-<!-- 4. Category -->
+<!-- 5. Category -->
 <section class="slide">
   <p class="kicker">Where it sits</p>
-  <h2>Category C2: multisig, smart accounts and treasury tooling</h2>
+  <h2>We sit in C2: multisig, smart accounts and treasury tooling</h2>
   <div class="grid2" style="grid-template-columns: 1.15fr 1fr;">
     <div>
       <svg viewBox="0 0 600 250" width="100%" role="img" aria-label="Scores out of 100: Ethereum reference for C2 93.8, Cardano C1 Wallets 50.0, Cardano C2 43.8">
@@ -186,8 +299,8 @@
         <text x="545" y="64" font-size="15" fill="#15132b" font-weight="700">93.8</text>
         <rect x="200" y="114" width="180" height="28" rx="4" fill="#cfcde3"/>
         <text x="388" y="134" font-size="15" fill="#15132b" font-weight="700">50.0</text>
-        <rect x="200" y="184" width="157.7" height="28" rx="4" fill="#8f8bff"/>
-        <text x="365" y="204" font-size="15" fill="#534cd1" font-weight="700">43.8</text>
+        <rect x="200" y="184" width="157.7" height="28" rx="4" fill="#8FA8FF"/>
+        <text x="365" y="204" font-size="15" fill="#3d4fc4" font-weight="700">43.8</text>
         <line x1="200" y1="34" x2="200" y2="226" stroke="#a19fbb"/>
       </svg>
     </div>
@@ -197,13 +310,14 @@
       <p class="small muted">C2 is Tier 2 at 43.8. C1 Wallets is Tier 3 at 50.0 (page 28).</p>
     </div>
   </div>
-  <div class="foot"><span>Source: AlphaGrowth audit, section 4.1 scorecard (page 28) and the C2 category sheet (page 49).</span><span>4 / 15</span></div>
+  <div class="foot"><span>Source: AlphaGrowth audit, section 4.1 scorecard (page 28) and the C2 category sheet (page 49).</span><span>5 / 16</span></div>
 </section>
 
-<!-- 5. Buyer and product -->
+<!-- 6. Buyer and product -->
 <section class="slide">
   <p class="kicker">Lead buyer: DAO and team treasuries</p>
-  <h2>The treasury keeps the owner key. Each agent gets a vault.</h2>
+  <div class="rule-mascot" style="top: 4.35in; left: 0.7in; gap: 14px;"><img class="m orbit" src="assets/hero.png" alt="Orbit, the agent, spending inside its budget" style="width: 150px;"><b style="max-width: 3.2in;">Orbit, the agent: its key pays alone only inside its budget per period, before its expiry.</b></div>
+  <h2>You keep the owner key. Each agent gets its own vault.</h2>
   <div class="grid2">
     <div>
       <h3>What the treasury sets, per agent</h3>
@@ -225,26 +339,27 @@
       </ul>
     </div>
   </div>
-  <p class="small muted" style="margin-top: 12px;">Why treasuries first: they already hold the money, already use multisig, and must account for every payment. Agent operators running their own agents are a later market for the same vault (slide 14).</p>
-  <div class="foot"><span>LG1 · Cardano DevX Hackathon</span><span>5 / 15</span></div>
+  <p class="small muted" style="margin-top: 12px;">Why treasuries first: they already hold the money, already use multisig, and must account for every payment. Agent operators running their own agents are a later market for the same vault (slide 15).</p>
+  <div class="foot"><span>LG1 by Lovegate · Cardano DevX Hackathon</span><span>6 / 16</span></div>
 </section>
 
-<!-- 6. How it works -->
+<!-- 7. How it works -->
 <section class="slide">
   <p class="kicker">How it works</p>
-  <h2>A library smart wallet with one extra rule, run on every agent spend</h2>
-  <svg viewBox="0 0 1180 360" width="100%" role="img" aria-label="The treasury owner funds and controls a vault; every agent spend runs agent_rule and three library rules; refills go to the agent float and a fee goes to the protocol treasury; the float pays sellers">
+  <h2>Inside its budget, Orbit pays alone. Past it, the gate says no.</h2>
+  <p class="small" style="margin: -8px 0 4px;">A library smart wallet with one extra rule, run on every agent spend.</p>
+  <svg viewBox="0 0 1180 360" width="100%" style="height: 272px;" role="img" aria-label="The treasury owner funds and controls a vault; every agent spend runs agent_rule and three library rules; refills go to the agent float and a fee goes to the protocol treasury; the float pays sellers">
     <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#6a6787"/></marker></defs>
     <rect x="10" y="130" width="210" height="96" rx="10" fill="#f6f5fc" stroke="#e3e1f0"/>
     <text x="115" y="166" font-size="17" font-weight="700" text-anchor="middle" fill="#15132b">Treasury owner</text>
     <text x="115" y="190" font-size="13" text-anchor="middle" fill="#3c3a57">funds, sets limits, co-signs,</text>
     <text x="115" y="208" font-size="13" text-anchor="middle" fill="#3c3a57">freezes, closes: no protocol fee</text>
     <line x1="220" y1="178" x2="300" y2="178" stroke="#6a6787" stroke-width="2" marker-end="url(#ar)"/>
-    <rect x="304" y="30" width="460" height="300" rx="12" fill="#eeedff" stroke="#534cd1"/>
+    <rect x="304" y="30" width="460" height="300" rx="12" fill="#eef1ff" stroke="#3d4fc4"/>
     <text x="534" y="62" font-size="17" font-weight="700" text-anchor="middle" fill="#15132b">Vault: ContractsLibrary smart wallet</text>
     <text x="534" y="86" font-size="13" text-anchor="middle" fill="#3c3a57">every agent spend must pass all four</text>
-    <rect x="326" y="102" width="416" height="62" rx="8" fill="#fff" stroke="#534cd1"/>
-    <text x="342" y="127" font-size="14" font-weight="700" fill="#534cd1">agent_rule (this project)</text>
+    <rect x="326" y="102" width="416" height="62" rx="8" fill="#fff" stroke="#3d4fc4"/>
+    <text x="342" y="127" font-size="14" font-weight="700" fill="#3d4fc4">agent_rule (this project)</text>
     <text x="342" y="150" font-size="12" fill="#3c3a57">agent key and expiry · budget per period · co-sign · protocol fee</text>
     <rect x="326" y="174" width="416" height="40" rx="8" fill="#fff" stroke="#e3e1f0"/>
     <text x="342" y="199" font-size="13" fill="#3c3a57">Recipient allow-list (library): float, treasury, approved sellers</text>
@@ -267,14 +382,37 @@
     <text x="1012" y="266" font-size="15" font-weight="700" text-anchor="middle" fill="#15132b">Protocol treasury</text>
     <text x="1012" y="288" font-size="12" text-anchor="middle" fill="#3c3a57">0.5% of each refill, at least a floor</text>
   </svg>
-  <p class="small" style="margin-top: 6px;">The fee lives in the same script as the limits. The owner can remove any rule from their own vault, so removing the fee also removes the limits. No server sits between the agents and the chain. The MCP server holds only the agent's own key, never the owner key.</p>
-  <div class="foot"><span>Full specification and threat model: spec/agent-vault.md in the repository.</span><span>6 / 15</span></div>
+  <p class="small" style="margin: 2px 0 8px; font-size: 14.5px;">The fee lives in the same script as the limits. The owner can remove any rule from their own vault, so removing the fee also removes the limits. No server sits between the agents and the chain. The MCP server holds only the agent's own key, never the owner key.</p>
+  <div class="strip" role="img" aria-label="Three stills of the gate scene: Orbit pays Pinch 12 tADA through the gate; a 400 tADA payment bounces back; a freeze pauses every agent">
+    <figure class="beat">
+      <div class="stage"><span class="step">1 · Pass</span><div class="floor"></div>
+        <img class="m orbit agent" src="assets/hero.png" alt=""><svg class="gate" viewBox="4 3 24 24" aria-hidden="true"><path class="arch" stroke="#5FD6BD" d="M8 25V14a8 8 0 0 1 16 0v11M6.5 25h19"/><g transform="translate(16 18.2) scale(1.35) translate(-16 -17.4)"><path class="heart" d="M16 21.2c-2.9-2-4.4-3.6-4.4-5.3 0-1.3 1-2.3 2.2-2.3.9 0 1.7.5 2.2 1.3.5-.8 1.3-1.3 2.2-1.3 1.2 0 2.2 1 2.2 2.3 0 1.7-1.5 3.3-4.4 5.3z"/></g></svg>
+        <span class="coin" style="left: 236px;">12 tADA</span>
+        <img class="m pinch payee" src="assets/crab.png" alt=""></div>
+      <figcaption><b>Paid.</b> Orbit sent Pinch 12 tADA. 88 tADA left today.</figcaption>
+    </figure>
+    <figure class="beat">
+      <div class="stage"><span class="step">2 · Bounce</span><div class="floor"></div>
+        <img class="m orbit agent" src="assets/hero.png" alt="" style="left: 4px; width: 86px;"><svg class="gate" viewBox="4 3 24 24" aria-hidden="true"><path class="arch" stroke="#FFB37A" d="M8 25V14a8 8 0 0 1 16 0v11M6.5 25h19"/><g transform="translate(16 18.2) scale(1.35) translate(-16 -17.4)"><path class="heart" d="M16 21.2c-2.9-2-4.4-3.6-4.4-5.3 0-1.3 1-2.3 2.2-2.3.9 0 1.7.5 2.2 1.3.5-.8 1.3-1.3 2.2-1.3 1.2 0 2.2 1 2.2 2.3 0 1.7-1.5 3.3-4.4 5.3z"/></g></svg>
+        <span class="coin" style="left: 70px; top: 30px;">400 tADA</span>
+        <img class="m pinch payee" src="assets/crab.png" alt=""></div>
+      <figcaption><b>Not this one.</b> 400 tADA is over Orbit's 100 a day, so the chain said no.</figcaption>
+    </figure>
+    <figure class="beat">
+      <div class="stage cold"><span class="step">3 · Freeze</span><span class="paused">Paused</span><div class="floor"></div>
+        <img class="m orbit agent" src="assets/hero.png" alt=""><svg class="gate" viewBox="4 3 24 24" aria-hidden="true"><path class="arch" stroke="#BFE3FF" d="M8 25V14a8 8 0 0 1 16 0v11M6.5 25h19"/><g transform="translate(16 18.2) scale(1.35) translate(-16 -17.4)"><path class="heart" d="M16 21.2c-2.9-2-4.4-3.6-4.4-5.3 0-1.3 1-2.3 2.2-2.3.9 0 1.7.5 2.2 1.3.5-.8 1.3-1.3 2.2-1.3 1.2 0 2.2 1 2.2 2.3 0 1.7-1.5 3.3-4.4 5.3z"/></g></svg>
+        <img class="m pinch payee" src="assets/crab.png" alt=""></div>
+      <figcaption><b>Everyone's paused.</b> No agent spends until you unfreeze.</figcaption>
+    </figure>
+  </div>
+  <div class="foot"><span>Beats from the gate scene, a sample session of vault payments; the float sits outside the gate. Full specification and threat model: spec/agent-vault.md.</span><span>7 / 16</span></div>
 </section>
 
-<!-- 7. Loss limit -->
+<!-- 8. Loss limit -->
 <section class="slide">
   <p class="kicker">The promise, in dollars</p>
-  <h2>A hijacked agent takes at most its float plus its budget each period</h2>
+  <div class="rule-mascot" style="left: 0.7in; bottom: 0.78in;"><img class="m boo" src="assets/ghost.png" alt="Boo, a stolen key that bounces off the gate" style="width: 84px;"><b style="max-width: 3.4in;">Boo, a stolen key: its vault payments bounce off the gate. It can still spend the float.</b></div>
+  <h2>A stolen key gets at most the float plus the budget each period</h2>
   <div class="grid2" style="grid-template-columns: 1fr 1.1fr;">
     <div>
       <p class="label">Example: a research agent with a stablecoin budget</p>
@@ -303,13 +441,14 @@
       </div>
     </div>
   </div>
-  <div class="foot"><span>Token budgets are tested on a local devnet; the preprod run used ADA. The arithmetic is the spec's worked example, in dollars.</span><span>7 / 15</span></div>
+  <div class="foot"><span>Token budgets are tested on a local devnet; the preprod run used ADA. The arithmetic is the spec's worked example, in dollars.</span><span>8 / 16</span></div>
 </section>
 
-<!-- 8. Live on preprod -->
+<!-- 9. Live on preprod -->
 <section class="slide">
   <p class="kicker">Live on preprod</p>
-  <h2>The whole treasury story ran on a public test network</h2>
+  <div class="rule-mascot" style="right: 0.7in; bottom: 0.78in;"><b style="max-width: 2.8in; text-align: right;">Snap, a fleet agent: one freeze stops every agent's vault payments at once.</b><img class="m snap" src="assets/camera.png" alt="Snap, a fleet agent: one freeze stops the fleet" style="width: 110px;"></div>
+  <h2>Every step of the treasury story already ran on preprod</h2>
   <div class="grid2" style="grid-template-columns: 1.25fr 1fr;">
     <table>
       <tr><th>Step</th><th>Preprod transaction</th></tr>
@@ -332,13 +471,13 @@
       <p class="small muted" style="margin-top: 12px;">Full hashes, addresses and the deployment record: the repository README and <span class="mono">deployments/preprod.json</span>.</p>
     </div>
   </div>
-  <div class="foot"><span>Each hash links to preprod.cardanoscan.io from the README.</span><span>8 / 15</span></div>
+  <div class="foot"><span>Each hash links to preprod.cardanoscan.io from the README.</span><span>9 / 16</span></div>
 </section>
 
-<!-- 9. Measured costs -->
+<!-- 10. Measured costs -->
 <section class="slide">
   <p class="kicker">What it costs a treasury</p>
-  <h2>No protocol fee to open a vault; about $9.81 locked, all recoverable</h2>
+  <h2>Opening a vault costs no protocol fee. About $9.81 is locked, and you can recover all of it.</h2>
   <table style="max-width: 11.6in;">
     <tr><th>Measured</th><th class="num">ADA</th><th class="num">Dollars</th><th>Notes</th></tr>
     <tr><td>Locked per vault</td><td class="num">75.48</td><td class="num">$9.81</td><td>7.51 ADA ($0.98) comes back when the vault is closed: 6 ADA of stake deposits and 1.51 ADA in the vault. The other 67.97 ADA ($8.84) sits in reference-script outputs the owner holds and spends back in a separate transaction</td></tr>
@@ -348,13 +487,13 @@
     <tr><td>Owner actions: fund, change limits, freeze, close</td><td class="num">0</td><td class="num">$0</td><td>No protocol fee; network fee only</td></tr>
   </table>
   <p class="small muted" style="margin-top: 14px;">The audit's benchmark account “costs nothing to create an account” (page 20). This one charges nothing to open, but the ledger makes it lock about 75 ADA, which the owner can recover. Each vault's scripts are bound to that vault, so their reference copies cannot simply be shared; lowering the lock is a research goal, not a promise.</p>
-  <div class="foot"><span>Measured on preprod and on a local Yaci DevKit devnet; see “Measured costs” in the README. ADA = $0.13.</span><span>9 / 15</span></div>
+  <div class="foot"><span>Measured on preprod and on a local Yaci DevKit devnet; see “Measured costs” in the README. ADA = $0.13.</span><span>10 / 16</span></div>
 </section>
 
-<!-- 10. How it earns -->
+<!-- 11. How it earns -->
 <section class="slide">
   <p class="kicker">How it earns</p>
-  <h2>Two lines of revenue, neither a cut of payment volume</h2>
+  <h2>LG1 earns two ways. Neither is a cut of payment volume.</h2>
   <div class="grid2">
     <div class="panel accent">
       <p class="label">1 · Built and running on preprod</p>
@@ -374,13 +513,13 @@
     </div>
   </div>
   <p class="small muted" style="margin-top: 14px;">Why not a percentage of agent payments: every x402 payment ever settled, on 12 chains, is about $42 million (Fireblocks, to November 2026). Half a percent of all of it would be $210,000. Payments from the float also stay outside the vault.</p>
-  <div class="foot"><span>LG1 · Cardano DevX Hackathon</span><span>10 / 15</span></div>
+  <div class="foot"><span>LG1 by Lovegate · Cardano DevX Hackathon</span><span>11 / 16</span></div>
 </section>
 
-<!-- 11. Unit economics -->
+<!-- 12. Unit economics -->
 <section class="slide">
   <p class="kicker">Unit economics</p>
-  <h2>Three mid-sized treasury fleets cover the running cost</h2>
+  <h2>Three mid-sized treasury fleets cover what LG1 costs to run</h2>
   <div class="grid2" style="grid-template-columns: 1.2fr 1fr;">
     <div>
       <p class="label">One treasury: five agents, each refilling $50 of stablecoin a day</p>
@@ -401,16 +540,17 @@
       <p class="label" style="margin-top: 14px;">Break-even</p>
       <p class="small"><strong>3 treasuries</strong> with the console plan ($200 ÷ $86.50 = 2.3), or <strong>6</strong> on refill fees alone ($200 ÷ $37.50 = 5.3).</p>
       <p class="small muted">The preprod run made 4 refills in about 36 minutes, a scripted demo; it does not measure monthly demand. The 30 refills per agent per month are our assumption.</p>
-      <p class="small muted">The one-off cost of an independent review before mainnet is not covered by fees; it is part of the ask (slide 13).</p>
+      <p class="small muted">The one-off cost of an independent review before mainnet is not covered by fees; it is part of the ask (slide 14).</p>
     </div>
   </div>
-  <div class="foot"><span>Customer profile, refill rate and running cost are our assumptions; the stablecoin case is modeled. The 0.5% rate is the value deployed on preprod.</span><span>11 / 15</span></div>
+  <div class="foot"><span>Customer profile, refill rate and running cost are our assumptions; the stablecoin case is modeled. The 0.5% rate is the value deployed on preprod.</span><span>12 / 16</span></div>
 </section>
 
-<!-- 12. Alternatives and claims -->
+<!-- 13. Alternatives and claims -->
 <section class="slide">
   <p class="kicker">Against the alternatives, and what we do not claim</p>
-  <h2>Limits the chain enforces, with nobody else holding a key</h2>
+  <div class="rule-mascot" style="right: 0.7in; bottom: 0.78in;"><b style="max-width: 2.6in; text-align: right;">Nest, the cold treasury: its key never sits with the agent.</b><img class="m nest" src="assets/planet.png" alt="Nest, the cold treasury that stays offline" style="width: 96px;"></div>
+  <h2>The chain keeps the rules. Nobody else holds a key.</h2>
   <div class="grid2" style="grid-template-columns: 1.6fr 1fr;">
     <table>
       <tr><th></th><th>Agent pays on its own</th><th>Limit on loss</th><th>Who holds keys</th></tr>
@@ -431,13 +571,13 @@
       </ul>
     </div>
   </div>
-  <div class="foot"><span>LG1 · Cardano DevX Hackathon</span><span>12 / 15</span></div>
+  <div class="foot"><span>LG1 by Lovegate · Cardano DevX Hackathon</span><span>13 / 16</span></div>
 </section>
 
-<!-- 13. Mainnet plan and ask -->
+<!-- 14. Mainnet plan and ask -->
 <section class="slide">
   <p class="kicker">Mainnet plan and the ask</p>
-  <h2>From preprod to three paying treasuries on mainnet</h2>
+  <h2>Next: from preprod to three paying treasuries on mainnet</h2>
   <div class="grid2">
     <div>
       <table>
@@ -460,13 +600,14 @@
       </div>
     </div>
   </div>
-  <div class="foot"><span>LG1 · Cardano DevX Hackathon</span><span>13 / 15</span></div>
+  <div class="foot"><span>LG1 by Lovegate · Cardano DevX Hackathon</span><span>14 / 16</span></div>
 </section>
 
-<!-- 14. Later markets -->
+<!-- 15. Later markets -->
 <section class="slide">
   <p class="kicker">Later markets</p>
-  <h2>The same vault, for other buyers</h2>
+  <div class="rule-mascot" style="right: 0.7in; bottom: 0.78in;"><b style="max-width: 2.8in; text-align: right;">Dash, the drip: carries vested funds from Nest into the vault, and nowhere else.</b><img class="m dash" src="assets/rocket.png" alt="Dash, the drip that carries vested funds into the vault" style="width: 92px;"></div>
+  <h2>The same vault, with its gate, fits other buyers</h2>
   <div class="grid2">
     <div>
       <h3>Agent operators <span class="tag">next</span></h3>
@@ -483,13 +624,13 @@
       <p class="small">The wallet accepts a script as its admin, so a post-quantum admin key is possible. There is no post-quantum code in this entry.</p>
     </div>
   </div>
-  <div class="foot"><span>x402 figure: Fireblocks, to November 2026; other trackers report $15 to $50 million.</span><span>14 / 15</span></div>
+  <div class="foot"><span>x402 figure: Fireblocks, to November 2026; other trackers report $15 to $50 million.</span><span>15 / 16</span></div>
 </section>
 
-<!-- 15. Team and sources -->
+<!-- 16. Team and sources -->
 <section class="slide">
-  <p class="kicker">Team and sources</p>
-  <h2>Built in the three hacking days by one developer</h2>
+  <p class="kicker">Team, sources and the sign-off</p>
+  <h2>One developer built LG1 in the three hacking days</h2>
   <div class="grid2">
     <div>
       <h3>Team</h3>
@@ -508,8 +649,11 @@
       </ul>
     </div>
   </div>
-  <img src="assets/core.png" alt="The project's round robot mascot" style="position: absolute; right: 0.75in; bottom: 0.65in; width: 2.3in;">
-  <div class="foot"><span>LG1 · Cardano DevX Hackathon</span><span>15 / 15</span></div>
+  <div style="margin-top: auto; margin-bottom: 0.32in; display: flex; align-items: center; justify-content: space-between; gap: 24px; border-top: 1px solid var(--line); padding-top: 18px;">
+    <p class="signoff"><svg viewBox="4 3 24 24" width="46" height="46" aria-hidden="true"><path fill="none" stroke="#8FA8FF" stroke-width="1.8" stroke-linecap="round" d="M8 25V14a8 8 0 0 1 16 0v11M6.5 25h19"/><g transform="translate(16 18.2) scale(1.35) translate(-16 -17.4)"><path fill="#E8507F" d="M16 21.2c-2.9-2-4.4-3.6-4.4-5.3 0-1.3 1-2.3 2.2-2.3.9 0 1.7.5 2.2 1.3.5-.8 1.3-1.3 2.2-1.3 1.2 0 2.2 1 2.2 2.3 0 1.7-1.5 3.3-4.4 5.3z"/></g></svg><span style="color: inherit;">Love your agents. <span>Gate their spending.</span></span></p>
+    <img class="m orbit" src="assets/hero.png" alt="Orbit, the agent with the key" style="width: 190px;">
+  </div>
+  <div class="foot"><span>LG1 by Lovegate · Cardano DevX Hackathon</span><span>16 / 16</span></div>
 </section>
 
 </body>
