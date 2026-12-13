@@ -522,7 +522,7 @@ async function render(): Promise<void> {
     h(
       "header",
       {},
-      h("h1", {}, "devex-hackathon"),
+      h("h1", {}, "LG1 ", h("span", { class: "muted by" }, "by Lovegate")),
       h("p", { class: "tag" }, "Give the agent a budget, not the treasury."),
       h("p", { class: "muted" }, `${network} via ${providerName}; chain time ${when(now)}`),
       walletBar(),
