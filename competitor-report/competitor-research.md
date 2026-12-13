@@ -167,7 +167,7 @@ SAFI, Tope (created 11 Dec 13:14), Mandate by edycutjong (created 11 Dec 12:51),
 ## How to refresh
 
 1. Re-read `src/_data/hackathon.json` from builder-watch and note its snapshot time. Keep the list of repository names for each reading.
-2. Re-query push times for all repositories with GitHub's search API and record the read time. A latest-push time alone cannot show a push on 11 Dec and another in the last 24 hours, so save each reading's per-repository push times (or query dated push events) and compute "regular" from them.
+2. Re-query push times for all repositories with GitHub's search API and record the read time. A latest-push time alone cannot show a push on 11 Dec and another in the last 24 hours, so save each reading's per-repository push times (or query dated push events) and compute "regular" from them as two distinct pushes: one on 11 Dec and a later one inside the last 24 hours.
 3. Recount the four activity rows with the same cut-offs (48 h and 24 h before the read time) and add a dated column beside this one.
 4. Re-read the rival READMEs (the five compared above, plus SAFI) and update the comparison, keeping the old values in a dated row.
 
