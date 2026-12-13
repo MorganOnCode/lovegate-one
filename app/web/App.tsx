@@ -64,11 +64,11 @@ export function App() {
   }, [closing, location.pathname]);
   useEffect(() => {
     if (!ready || wizard !== null) return;
-    if (location.pathname === "/setup") return setWizard(account ? (o?.fleet ? 3 : 2) : 0);
+    if (location.pathname === "/setup") return setWizard(account ? 1 : 0);
     if (decided) return;
     setDecided(true);
-    if (entry === "wizard" && location.pathname === "/") setWizard(!account ? 0 : o?.fleet ? 3 : 2);
-  }, [ready, wizard, entry, decided, location.pathname, account, o?.fleet]);
+    if (entry === "wizard" && location.pathname === "/") setWizard(account ? 1 : 0);
+  }, [ready, wizard, entry, decided, location.pathname, account]);
 
   const opening = location.pathname === "/setup" || (!decided && entry === "wizard" && location.pathname === "/");
   if (wizard === null && (!ready || opening)) {

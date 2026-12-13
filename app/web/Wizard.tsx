@@ -11,25 +11,21 @@ import type { Live } from "./data";
 import { walletSignIn } from "./SignIn";
 import { Copy, Download, Steps, errorText, installedWallets, savePayeeNames, short, tada, upsert } from "./ui";
 
-const LABELS = ["Welcome", "Connect wallet", "Create account", "Fund it", "Set the limits", "Review and sign", "Done"];
+const LABELS = ["Welcome", "Connect an agent", "Connect wallet", "Fund it", "Set the limits", "Review and sign", "Done"];
 const UP_NEXT = [
+  "connect your agent and choose its key.",
   "connect the wallet that will own the account.",
-  "create your free smart account.",
   "fund the account with test ADA.",
   "set what the agent may spend and who it may pay.",
   "review the policy in plain words before you sign.",
   "your agent gets its key and setup is done.",
   "your dashboard, where the agent's first payment will appear.",
 ];
-const NEXT_LABEL = ["Get started", "Continue", "Create account", "Continue", "Review", "Sign and start"];
+const NEXT_LABEL = ["Get started", "Continue", "Continue", "Continue", "Review", "Sign and start"];
 const DEPOSITS = WIZARD_DEPOSITS;
 const PERIOD_HOURS = { hour: 1, day: 24, week: 168 } as const;
 // The agent's float: the address its key spends from, refilled from the vault.
 const FLOAT_ADA = 10;
-// Launching the fee settings and the fleet needs about this much in the wallet.
-// On the devnet the step that launches them adds enough for the largest deposit
-// too, so one funding covers the whole setup.
-const LAUNCH_NEED = 15_000_000n;
 
 type Period = keyof typeof PERIOD_HOURS;
 type Payee = { name: string; address: string };
@@ -74,7 +70,8 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
   const closed = new Set(live.activity.map((a) => /^Vault (\S+) closed$/.exec(a.label)?.[1]).filter(Boolean));
   const spare = (o?.agents ?? []).filter((a) => !o?.vaults.some((v) => v.name === a.name) && !closed.has(a.name));
   const chosen = spare.find((a) => a.id === useAgent);
-  const agentName = made?.agent.name ?? chosen?.name ?? `agent-${(o?.agents.length ?? 0) + 1}`;
+  const [newName, setNewName] = useState("");
+  const agentName = made?.agent.name ?? chosen?.name ?? (newName.trim() || `agent-${(o?.agents.length ?? 0) + 1}`);
   const payeeText = [...payees.map((p) => p.name), "its own float"].join(", ");
 
   function go(n: number) {
@@ -85,8 +82,9 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
   }
 
   function check(): string {
+    if (step === 1 && !chosen && !/^[a-z0-9][a-z0-9-]{0,40}$/.test(agentName)) return "Name the agent with lowercase letters, numbers and hyphens.";
+    if (step === 1 && !chosen && o?.agents.some((a) => a.name === agentName)) return `An agent named ${agentName} is already registered. Pick another name.`;
     if (step === 2 && !accountName.trim()) return "Give the account a name.";
-    if (step === 2 && account && !o?.fleet && (balance === null || balance < LAUNCH_NEED)) return `Your wallet needs about ${tada(LAUNCH_NEED)} tADA to create the account. Add test ADA first.`;
     if (step === 3 && !deposit) return "Pick an amount to deposit.";
     if (step === 3 && account && need !== null && (balance === null || balance < need)) return `Your wallet needs about ${tada(need)} tADA for this deposit, with what a vault sets aside and the fees. Add test ADA first.`;
     if (step === 4 && !(Number(budget) > 0)) return "Enter a budget above zero.";
@@ -109,7 +107,7 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
   }
 
   async function owner() {
-    if (!account) throw new Error("Connect your wallet at step 2 first.");
+    if (!account) throw new Error("Connect your wallet at step 3 first.");
     if (!config?.chainWrites || !config.indexerUrl || !o?.networkClock) throw new Error("This server has no chain connection for signing.");
     const name = walletName || installedWallets()[0];
     if (!name) throw new Error("Connect a CIP-30 wallet first.");
@@ -131,21 +129,20 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
     });
   }
 
-  async function createAccount() {
-    await run("create", async () => {
-      await api<Account>("/api/me", { method: "PATCH", body: JSON.stringify({ name: accountName.trim() }) });
-      if (!o?.fleet) {
-        await launchFleet(await owner(), Boolean(o?.protocol), (s) => setSteps((prev) => upsert(prev, s)));
-      }
-      await live.reload();
-      go(3);
-    });
-  }
-
   async function signAndStart() {
     await run("sign", async () => {
-      if (!o?.protocol || !o.fleet) throw new Error("Create the account first.");
       const signer = await owner();
+      await api<Account>("/api/me", { method: "PATCH", body: JSON.stringify({ name: accountName.trim() }) });
+      // The fleet the vault joins is launched here the first time, in the same list of signatures.
+      let protocol = o?.protocol;
+      let fleet = o?.fleet;
+      if (!fleet) {
+        await launchFleet(signer, Boolean(protocol), (s) => setSteps((prev) => upsert(prev, s)));
+        const fresh = await api<{ protocol: typeof protocol; fleet: typeof fleet }>("/api/overview");
+        protocol = fresh.protocol;
+        fleet = fresh.fleet;
+      }
+      if (!protocol || !fleet) throw new Error("The fleet launch did not reach the server's record.");
       let agentKey = key;
       let registered = made;
       if (!registered && chosen) {
@@ -173,7 +170,7 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
         depositAda: deposit,
         floatAda: FLOAT_ADA,
         sellers: payees.map((p) => p.address),
-      }, o.protocol as never, o.fleet as never, (s) => setSteps((prev) => upsert(prev, s)));
+      }, protocol as never, fleet as never, (s) => setSteps((prev) => upsert(prev, s)));
       await live.reload();
       go(6);
     });
@@ -183,9 +180,7 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
     const m = check();
     if (m) return setNotice(m);
     // Signed out, the steps that sign on chain wait for a wallet; the rest can be tried first.
-    if (step === 2 && !account) return go(3);
-    if (step === 5 && !account) return go(1);
-    if (step === 2) return void createAccount();
+    if (step === 5 && !account) return go(2);
     if (step === 5) return void signAndStart();
     go(step + 1);
   }
@@ -197,7 +192,7 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
     setSteps([]);
     setNotice("");
     setStep(0);
-    setReached(account ? 2 : 0);
+    setReached(account ? 3 : 0);
   }
 
   const fundHelp = (needed: bigint | null, depositAda?: number) => {
@@ -218,6 +213,7 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
 
   const pill = (on: boolean) => ({ "aria-pressed": on });
   const setup: [string, string, boolean][] = [
+    ["Agent", chosen ? `${agentName}, registered key` : `${agentName}, new key in this browser`, reached >= 2],
     ["Wallet", account ? `${walletName || "Wallet"} · ${short(account.address)}` : "", Boolean(account)],
     ["Account", accountName, reached >= 3],
     ["Balance", `${deposit} tADA`, reached >= 4 && deposit > 0],
@@ -238,10 +234,37 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
           <li style={{ background: "var(--t-gold)" }}>{netShort} test funds</li>
           <li style={{ background: "var(--t-mint)" }}>Revoke any time</li>
         </ul>
-        {!account && <p className="fine">Already set up? <a href="#sign-in" onClick={(e) => { e.preventDefault(); go(1); }}>Sign in</a></p>}
+        {!account && <p className="fine">Already set up? <a href="#sign-in" onClick={(e) => { e.preventDefault(); go(2); }}>Sign in</a></p>}
       </div>
     );
   } else if (step === 1) {
+    body = (
+      <div className="wz-step">
+        <h1>Connect an agent</h1>
+        <p className="mu">Your agent gets a key of its own that can only spend inside the limits you set. It never holds your wallet key.</p>
+        {spare.length > 0 && (
+          <div className="field">
+            <label htmlFor="agentkey" className="label">Agent key</label>
+            <select id="agentkey" value={useAgent} onChange={(e) => setUseAgent(e.target.value)}>
+              <option value="">Make a new key in this browser</option>
+              {spare.map((a) => <option key={a.id} value={a.id}>Use {a.name}, registered with no vault yet</option>)}
+            </select>
+          </div>
+        )}
+        {!chosen && (
+          <div className="field">
+            <label htmlFor="agentname" className="label">Agent name</label>
+            <input id="agentname" type="text" maxLength={41} value={newName} placeholder={`agent-${(o?.agents.length ?? 0) + 1}`} onChange={(e) => setNewName(e.target.value.toLowerCase())} />
+          </div>
+        )}
+        <div className="facts">
+          <div><span>Key</span><b>{chosen ? "The one it was registered with" : "Made in this browser when you sign"}</b></div>
+          <div><span>Connects through</span><b>The LG1 MCP server</b></div>
+          <div><span>Settings</span><b>{chosen ? "Shown when it was registered" : "Shown once at the end"}</b></div>
+        </div>
+      </div>
+    );
+  } else if (step === 2) {
     const wallets = installedWallets();
     body = (
       <div className="wz-step">
@@ -258,27 +281,16 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
           })}
         </div>
         {wallets.length === 0 && <div className="notice">No CIP-30 wallet is installed in this browser. Install Lace or Eternl, then reload this page.</div>}
-        <p className="fine">Any CIP-30 browser wallet set to {config?.chainWrites ? "the local devnet" : "Preprod"} works. Your wallet signs a one-time message; LG1 never sees your keys.</p>
-      </div>
-    );
-  } else if (step === 2) {
-    body = (
-      <div className="wz-step">
-        <h1>Create your account</h1>
-        <p className="mu">A smart account holds the funds. There is no account fee; creating it takes {o?.fleet ? "no" : o?.protocol ? "one signature" : "two signatures"} in your wallet.</p>
         <div className="field">
           <label htmlFor="acct" className="label">Account name</label>
           <input id="acct" type="text" maxLength={60} value={accountName} onChange={(e) => setAccountName(e.target.value)} />
         </div>
         <div className="facts">
-          <div><span>Owner</span><b>{walletName || "Not connected"}</b></div>
+          <div><span>Owner</span><b>{account ? walletName || "Connected" : "Not connected"}</b></div>
           <div><span>Modules</span><b>agent_rule, recipient allow-list, fee_cap</b></div>
           <div><span>Account fee</span><b>None</b></div>
-          {o?.fleet && <div><span>Fleet</span><b>On chain</b></div>}
         </div>
-        {!account && <p className="fine">You can look through every step first. Creating the account on chain needs your wallet from step 2.</p>}
-        {account && !o?.fleet && fundHelp(LAUNCH_NEED, Math.max(...DEPOSITS))}
-        <Steps steps={steps} />
+        <p className="fine">Any CIP-30 browser wallet set to {config?.chainWrites ? "the local devnet" : "Preprod"} works. Your wallet signs a one-time message; LG1 never sees your keys.</p>
       </div>
     );
   } else if (step === 3) {
@@ -326,15 +338,6 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
             </select>
           </div>
         </div>
-        {spare.length > 0 && (
-          <div className="field">
-            <label htmlFor="agentkey" className="label">Agent key</label>
-            <select id="agentkey" value={useAgent} onChange={(e) => setUseAgent(e.target.value)}>
-              <option value="">Make a new key in this browser</option>
-              {spare.map((a) => <option key={a.id} value={a.id}>Use {a.name}, registered with no vault yet</option>)}
-            </select>
-          </div>
-        )}
         <PayeePicker payees={payees} setPayees={setPayees} />
         <div className="check">
           <input id="alert" type="checkbox" disabled />
@@ -354,8 +357,8 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
           <div><span>Protocol fee</span><b>{feeLine}</b></div>
           <div><span>Anything else</span><b>Needs your signature</b></div>
         </div>
-        <p className="fine">Four signatures store this policy on-chain: add the agent to the fleet, apply that change, create and fund the vault, publish its reference scripts. The validator enforces it, not this app.</p>
-        {!account && <p className="fine">Signing needs your wallet: Connect a wallet to sign takes you to step 2, and your choices stay as they are.</p>}
+        <p className="fine">{o?.fleet ? "Four" : o?.protocol ? "Five" : "Six"} signatures store this policy on-chain: {o?.fleet ? "" : "launch your account's fleet the first time, then "}add the agent to the fleet, apply that change, create and fund the vault, publish its reference scripts. The validator enforces it, not this app.</p>
+        {!account && <p className="fine">Signing needs your wallet: Connect a wallet to sign takes you to step 3, and your choices stay as they are.</p>}
         <Steps steps={steps} />
       </div>
     );
@@ -381,7 +384,7 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
         ) : null}
         <div className="acts">
           <button className="btn lg blue" onClick={onDone}>Open the dashboard</button>
-          <button className="btn lg" onClick={() => { setMade(null); setKey(null); setUseAgent(""); setDeposit(0); go(3); }}>Run the wizard again</button>
+          <button className="btn lg" onClick={() => { setMade(null); setKey(null); setUseAgent(""); setNewName(""); setDeposit(0); go(1); }}>Run the wizard again</button>
         </div>
       </div>
     );
@@ -421,7 +424,7 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
             <div className="wz-nav">
               <button className="btn lg" disabled={step === 0 || busy !== ""} onClick={() => go(step - 1)}>Back</button>
               <button className="next" disabled={busy !== ""} onClick={next}>
-                {busy === "create" ? "Creating" : busy === "sign" ? "Signing" : !account && step === 5 ? "Connect a wallet to sign" : !account && step === 2 ? "Continue" : NEXT_LABEL[step]}
+                {busy === "sign" ? "Signing" : !account && step === 5 ? "Connect a wallet to sign" : NEXT_LABEL[step]}
               </button>
             </div>
           )}
