@@ -1,0 +1,1259 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang xml:lang>
+<head>
+  <meta charset="utf-8" />
+  <meta name="generator" content="pandoc" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes" />
+  <title>Cardano DevX Hackathon ’26: Competitor Intelligence Report</title>
+  <style>
+code{white-space: pre-wrap;}
+span.smallcaps{font-variant: small-caps;}
+div.columns{display: flex; gap: min(4vw, 1.5em);}
+div.column{flex: auto; overflow-x: auto;}
+div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+
+ul.task-list[class]{list-style: none;}
+ul.task-list li input[type="checkbox"] {
+font-size: inherit;
+width: 0.8em;
+margin: 0 0.8em 0.2em -1.6em;
+vertical-align: middle;
+}
+.display.math{display: block; text-align: center; margin: 0.5rem auto;}
+</style>
+  <style type="text/css">:root{--ink:#1b1f24;--muted:#5b6470;--line:#e3e6ea;--accent:#0b5cad;--bg:#fff}
+body{font-family:"IBM Plex Sans","Segoe UI",system-ui,sans-serif;color:var(--ink);background:var(--bg);max-width:1100px;margin:0 auto;padding:40px 32px;line-height:1.55;font-size:15px}
+header#title-block-header{border-bottom:3px solid var(--accent);margin-bottom:28px;padding-bottom:12px}
+h1.title{font-size:30px;margin:0 0 6px}.subtitle{color:var(--muted);font-size:17px;margin:0}.date{color:var(--muted);font-size:13px}
+h1{font-size:23px;margin-top:40px;border-bottom:1px solid var(--line);padding-bottom:6px;color:var(--accent)}
+h2{font-size:18px;margin-top:28px}
+table{border-collapse:collapse;width:100%;font-size:12.5px;margin:14px 0;display:block;overflow-x:auto}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
+th{background:#f3f6f9}tr:nth-child(even) td{background:#fafbfc}
+code{font-size:12.5px;background:#f3f6f9;padding:1px 4px;border-radius:3px}
+a{color:var(--accent)}
+@media print{body{max-width:none;padding:0;font-size:11px}table{display:table;font-size:9px}h1{break-before:auto}tr{break-inside:avoid}}
+</style>
+</head>
+<body>
+<header id="title-block-header">
+<h1 class="title">Cardano DevX Hackathon ’26: Competitor Intelligence
+Report</h1>
+<p class="subtitle">Rival entries, threat levels, and what it means for
+our guarded smart account</p>
+<p class="date">12 December 2026, 15:30 UTC (22:30 Bangkok)</p>
+</header>
+<nav id="TOC" role="doc-toc">
+<ul>
+<li><a href="#overall-executive-summary" id="toc-overall-executive-summary">Overall executive summary</a>
+<ul>
+<li><a href="#threat-ranking-at-a-glance" id="toc-threat-ranking-at-a-glance">Threat ranking at a glance</a></li>
+</ul></li>
+<li><a href="#method-and-scope" id="toc-method-and-scope">Method and
+scope</a></li>
+<li><a href="#per-repo-breakdowns-the-13-listed-repos" id="toc-per-repo-breakdowns-the-13-listed-repos">Per-repo breakdowns:
+the 13 listed repos</a>
+<ul>
+<li><a href="#safi-agent-firewall-tomasrexsafi" id="toc-safi-agent-firewall-tomasrexsafi">1. SAFI Agent Firewall
+(TomasRex/safi)</a></li>
+<li><a href="#citax-vault-niquinhoodevexhackathoncitax" id="toc-citax-vault-niquinhoodevexhackathoncitax">2. Citax Vault
+(Niquinhoo/DevExHackathonCitax)</a></li>
+<li><a href="#onesign-lorenzoluna31devex-hackathon2026" id="toc-onesign-lorenzoluna31devex-hackathon2026">3. OneSign
+(lorenzoluna31/DevEx-Hackathon2026)</a></li>
+<li><a href="#kolatra-kolatra-hqkolatra" id="toc-kolatra-kolatra-hqkolatra">4. Kolatra
+(kolatra-hq/kolatra)</a></li>
+<li><a href="#hyperfluid-snehaa-ethcardano-defi" id="toc-hyperfluid-snehaa-ethcardano-defi">5. Hyperfluid
+(snehaa-eth/cardano-defi)</a></li>
+<li><a href="#nazarick-jiranipoints-theeurbanlegendnazarick" id="toc-nazarick-jiranipoints-theeurbanlegendnazarick">6. Nazarick /
+JiraniPoints (theeurbanlegend/nazarick)</a></li>
+<li><a href="#tidevest-zq051031devex-cardano-hackathon-2026" id="toc-tidevest-zq051031devex-cardano-hackathon-2026">7. Tidevest
+(ZQ051031/devex-cardano-hackathon-2026)</a></li>
+<li><a href="#vestlock-rainboy12devex-cardano-defi" id="toc-vestlock-rainboy12devex-cardano-defi">8. VestLock
+(Rainboy12/devex-cardano-defi)</a></li>
+<li><a href="#oceanwavyecardano-devex-defi" id="toc-oceanwavyecardano-devex-defi">9.
+Oceanwavye/cardano-devex-defi</a></li>
+<li><a href="#to-13.-pre-hackathon-practice-repos" id="toc-to-13.-pre-hackathon-practice-repos">10 to 13. Pre-hackathon
+practice repos</a></li>
+</ul></li>
+<li><a href="#sweep-findings-entrants-morgan-did-not-list" id="toc-sweep-findings-entrants-morgan-did-not-list">Sweep findings:
+entrants Morgan did not list</a>
+<ul>
+<li><a href="#agent-wallet-cluster-direct-competitors" id="toc-agent-wallet-cluster-direct-competitors">Agent-wallet cluster
+(direct competitors)</a></li>
+<li><a href="#subscriptions-and-pull-payments-overlap-our-subscription-preset" id="toc-subscriptions-and-pull-payments-overlap-our-subscription-preset">Subscriptions
+and pull payments (overlap our subscription preset)</a></li>
+<li><a href="#other-strong-entries-different-buyers-but-podium-capable" id="toc-other-strong-entries-different-buyers-but-podium-capable">Other
+strong entries (different buyers, but podium-capable)</a></li>
+</ul></li>
+<li><a href="#comparison-table" id="toc-comparison-table">Comparison
+table</a></li>
+<li><a href="#rule-compliance-watchlist" id="toc-rule-compliance-watchlist">Rule-compliance watchlist</a></li>
+<li><a href="#implications-for-our-build" id="toc-implications-for-our-build">Implications for our build</a>
+<ul>
+<li><a href="#reframe-the-innovation-claim" id="toc-reframe-the-innovation-claim">1. Reframe the innovation
+claim</a></li>
+<li><a href="#match-the-table-stakes-the-leaders-set" id="toc-match-the-table-stakes-the-leaders-set">2. Match the table
+stakes the leaders set</a></li>
+<li><a href="#win-on-profitability-and-mainnet" id="toc-win-on-profitability-and-mainnet">3. Win on profitability and
+mainnet</a></li>
+<li><a href="#strengthen-correct-tool-use" id="toc-strengthen-correct-tool-use">4. Strengthen “correct tool
+use”</a></li>
+<li><a href="#stay-clean" id="toc-stay-clean">5. Stay clean</a></li>
+</ul></li>
+<li><a href="#appendix-key-links" id="toc-appendix-key-links">Appendix:
+key links</a></li>
+</ul>
+</nav>
+<h1 id="overall-executive-summary">Overall executive summary</h1>
+<p><strong>The field is large and our category is the most crowded one
+in it.</strong> A GitHub sweep found 136 repositories tied to the
+hackathon, of which roughly 100 look like real entries. At least
+<strong>14 entries build on-chain spending guardrails for AI agents on
+the ContractsLibrary smart wallet</strong>, which is exactly what our
+guarded smart account does. Six of them are strong, finished, and live
+on preprod.</p>
+<p><strong>The three entries most likely to beat us are all in our
+lane:</strong></p>
+<ol type="1">
+<li><strong>SAFI</strong> (TomasRex/safi). A solo “firewall for AI
+agents that hold money”. 2-of-3 human quorum with a public wait,
+one-human pause, stablecoin budget, a live “Try the attack” panel that
+runs real prompt injections against the preprod wallet, 99 Aiken tests
+plus 52 devnet tests, 28 attack classes, and a polished pitch PDF. The
+cleanest, most judge-ready entry seen.</li>
+<li><strong>Ulysses</strong> (DecoudJuan/ulysses). 10 custom validators,
+a 0.3% on-chain protocol fee, an MCP server on npm, a hosted demo,
+factory limits even the owner cannot change, freeze, and big-payment
+approval. Feature-for-feature the closest match to our plan, with more
+validators and more commits (174).</li>
+<li><strong>Citax Vault</strong> (Niquinhoo). A 4-person team with
+multisig treasury, AI agent “budget cards”, a 50 bps fee guard, batch
+payroll into vesting, milestone escrow, a Rust API, and a live
+Cloudflare deployment. It cites the <strong>same AlphaGrowth gaps we
+planned to pitch</strong> (2.15 and 2.20).</li>
+</ol>
+<p><strong>Strong non-overlapping threats</strong> that can take a
+podium place on quality alone: <strong>OneSign</strong> (direct debit,
+179 Aiken tests, 16-attack e2e battery, <code>verify-deployment</code>),
+<strong>Writ</strong> (spending permissions, live site, and two pull
+requests sent upstream to contracts-library), <strong>Kolatra</strong>
+(P2P lending with a hosted app and a marketing site),
+<strong>Hyperfluid</strong> (stablecoin streams with a mainnet config),
+and <strong>Cauce</strong> (x402 payments from Base settled in ADA, 5
+developers).</p>
+<p><strong>What this means for us.</strong> On innovation we will be
+scored against near-identical entries side by side, so “on-chain limits
+for AI agents” alone is no longer a differentiator. Our unique angles
+are the <strong>fleet model</strong> (one switch freezes every agent),
+the <strong>float-and-refill loss limit</strong>, the <strong>drip
+forwarder</strong> that forces a cold treasury to vest into the hot
+account, and the <strong>DAO treasury buyer</strong> with a disbursement
+trail. No rival combines those. To win we must (a) lead the pitch with
+those differences, (b) match the table stakes the leaders now set (a
+hosted demo URL, an attack panel, a video, a 2-minute judge summary,
+deployment verification), and (c) stay squeaky clean on the rules, where
+several rivals carry visible risk.</p>
+<p><strong>Deadline check:</strong> hacking closes <strong>13 Dec 18:00
+UTC (14 Dec 01:00 Bangkok)</strong>, about 27 hours from this report.
+Our public repo’s last commit was 11 Dec 17:47 UTC. Organisers poll
+repos every 15 minutes for code dumps, so resume small, frequent
+commits.</p>
+<h2 id="threat-ranking-at-a-glance">Threat ranking at a glance</h2>
+<table>
+<colgroup>
+<col style="width: 20%" />
+<col style="width: 20%" />
+<col style="width: 20%" />
+<col style="width: 20%" />
+<col style="width: 20%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Rank</th>
+<th>Entry</th>
+<th>Category</th>
+<th>Threat to us</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>1</td>
+<td>SAFI</td>
+<td>Agent wallet</td>
+<td><strong>Very high</strong></td>
+<td>Same product, best polish, best security story, clear SaaS
+pitch</td>
+</tr>
+<tr class="even">
+<td>2</td>
+<td>Ulysses</td>
+<td>Agent wallet</td>
+<td><strong>Very high</strong></td>
+<td>Same product plus on-chain fee and MCP, 10 validators</td>
+</tr>
+<tr class="odd">
+<td>3</td>
+<td>Citax Vault</td>
+<td>Treasury + agent cards</td>
+<td><strong>Very high</strong></td>
+<td>Same audit framing, team of 4, live hosted app, on-chain fee</td>
+</tr>
+<tr class="even">
+<td>4</td>
+<td>OneSign</td>
+<td>Direct debit</td>
+<td>High</td>
+<td>Best-tested entry seen; overlaps our subscription preset</td>
+</tr>
+<tr class="odd">
+<td>5</td>
+<td>Writ</td>
+<td>Spending permissions</td>
+<td>High</td>
+<td>Live app, upstream contributions to contracts-library</td>
+</tr>
+<tr class="even">
+<td>6</td>
+<td>Mandate (edycutjong)</td>
+<td>Agent wallet</td>
+<td>High</td>
+<td>193 Aiken tests, guardian tighten-only policy</td>
+</tr>
+<tr class="odd">
+<td>7</td>
+<td>Tope</td>
+<td>Agent wallet</td>
+<td>High</td>
+<td>MCP server, kill switch, human co-sign</td>
+</tr>
+<tr class="even">
+<td>8</td>
+<td>DalloPay</td>
+<td>Agent payments (x402)</td>
+<td>High (pitch)</td>
+<td>Claims a production business behind it, 1% fee</td>
+</tr>
+<tr class="odd">
+<td>9</td>
+<td>Kolatra</td>
+<td>Lending</td>
+<td>Medium-high</td>
+<td>Most polished non-agent dApp, but weak fee story</td>
+</tr>
+<tr class="even">
+<td>10</td>
+<td>Hyperfluid</td>
+<td>Streams</td>
+<td>Medium-high</td>
+<td>1% fee and a mainnet config ready</td>
+</tr>
+<tr class="odd">
+<td>11</td>
+<td>Cauce</td>
+<td>x402 bridge</td>
+<td>Medium-high</td>
+<td>Ambitious, 5 devs, but work in progress</td>
+</tr>
+<tr class="even">
+<td>12</td>
+<td>Allowance, Drip, Grant Milestones, Tranche, Scriven</td>
+<td>Various</td>
+<td>Medium</td>
+<td>Solid and live; different buyers</td>
+</tr>
+</tbody>
+</table>
+<h1 id="method-and-scope">Method and scope</h1>
+<ul>
+<li><strong>Sources.</strong> The 13 repositories Morgan listed
+(Hyperfluid’s site is the <code>snehaa-eth/cardano-defi</code> repo),
+plus 10 GitHub searches restricted to repos created since 25 Nov 2026,
+which returned 136 repositories. 31 of those were cloned for a
+medium-depth pass: every agent-wallet, treasury, subscription and stream
+entry, plus the strongest-looking others. Lists: <a href="github-sweep-136-repos.tsv"><code>github-sweep-136-repos.tsv</code></a>,
+metrics: <a href="repo-metrics.tsv"><code>repo-metrics.tsv</code></a>.</li>
+<li><strong>Read, never run.</strong> Repos were cloned and read as
+data. No rival code was built or executed, so “tests pass” claims are
+the teams’ own unless stated. Test counts in tables are a grep of Aiken
+<code>test</code> declarations and may differ slightly from README
+claims.</li>
+<li><strong>Snapshot.</strong> State as of 12 Dec 2026 about 15:15 UTC.
+Entries will keep changing until 13 Dec 18:00 UTC.</li>
+<li><strong>Scoring.</strong> Each criterion is 1 to 5 using the
+official judging criteria (technical execution, innovation, completion,
+security, correct tool use) plus the organiser’s two signals from the
+interview: <strong>profitability</strong> and <strong>mainnet
+readiness</strong>. Threat level reflects both quality and overlap with
+our build.</li>
+</ul>
+<h1 id="per-repo-breakdowns-the-13-listed-repos">Per-repo breakdowns:
+the 13 listed repos</h1>
+<h2 id="safi-agent-firewall-tomasrexsafi">1. SAFI Agent Firewall
+(TomasRex/safi)</h2>
+<p><strong>Executive summary.</strong> A Cardano smart wallet for an AI
+agent where every payment runs through validators the agent cannot
+remove. It is the most complete, most coherent and best-documented entry
+we found, and it is a direct competitor to our build. Threat:
+<strong>very high</strong>.</p>
+<ul>
+<li><strong>What it does.</strong> The agent key can pay only approved
+providers, within a per-period ADA budget, a separate per-period
+stablecoin (tUSD) budget, and a fee cap. Rule or key changes need 2-of-3
+humans to propose, a public wait, then 2-of-3 to apply. Any one human
+can pause instantly; resuming takes the quorum and a wait. The quorum
+can close the wallet to a recovery address fixed at deployment.</li>
+<li><strong>Tech stack.</strong> Aiken (5 new validators:
+<code>safi_admin</code>, <code>human_quorum</code>,
+<code>token_spending_period_limit</code>, <code>pause</code>,
+<code>pause_guard</code>), MeshJS SDK and CLI, a Claude-powered paying
+agent using the Anthropic SDK, a read-only panel, Docker and Render
+deploy.</li>
+<li><strong>ContractsLibrary use.</strong> Excellent. Smart wallet,
+Settings with <code>apply_delay</code>,
+<code>full_recipient_allow_list</code>,
+<code>lovelace_spending_period_limit</code>, <code>fee_cap</code>,
+<code>asset_allow_list</code>, all v0.2.0 pinned on both sides. Adds a
+token period limit the library lacks.</li>
+<li><strong>Completion.</strong> Live on preprod with a full transaction
+trail, including governance adding the pause switch, pausing, resuming
+and a kill-switch closure of an earlier deployment.
+<code>just test</code> runs 99 Aiken tests (10 property tests) and 52
+devnet tests in CI. Pitch PDF in the repo.</li>
+<li><strong>Security.</strong> Threat model with attacks A1 to A28, each
+tied to the script that refuses it. Red-team battery of six prompt
+injections. Structured refusal reasons returned to the agent
+(<code>blocked_by</code>, <code>reason</code>, <code>hint</code>).</li>
+<li><strong>Profitability.</strong> SaaS: $199 per active treasury per
+month, enterprise from $2,000. No on-chain fee. Honest “estimate,
+untested” labelling.</li>
+<li><strong>Mainnet fit.</strong> A written “Path to production” (audit,
+real stablecoin, HSM keys, monitoring). No mainnet deployment.</li>
+<li><strong>Strengths.</strong> Story clarity (“The agent signs. The
+chain decides.”), the “Try the attack” panel that evaluates attacks
+against the live wallet without signing, strong governance design, solo
+build with 60 tidy commits.</li>
+<li><strong>Weaknesses.</strong> No on-chain revenue. Solo team. No
+hosted public URL found in the README (Docker and Render config only).
+Stablecoin is a test token.</li>
+<li><strong>Scores.</strong> Tech 5, Innovation 4, Completion 5,
+Security 5, Tools 5, Profitability 3, Mainnet 3.</li>
+</ul>
+<h2 id="citax-vault-niquinhoodevexhackathoncitax">2. Citax Vault
+(Niquinhoo/DevExHackathonCitax)</h2>
+<p><strong>Executive summary.</strong> “Safe plus Sablier for Cardano”:
+an M-of-N treasury, 1-of-1 AI agent budget cards with guardrails, atomic
+batch payroll into vesting, and milestone escrow, with an on-chain
+protocol fee. Big scope, a 4-person team and a live hosted app. It
+pitches the same AlphaGrowth gaps we do. Threat: <strong>very
+high</strong>.</p>
+<ul>
+<li><strong>What it does.</strong> Treasury multisig with PR-style
+partial signing via a Rust coordinator. Agent cards use library
+<code>spendingLimit</code>, <code>allowList</code> and period limits
+plus a custom <code>protocol_fee_guard</code>. Up to 25 vesting streams
+or escrow deliverables funded in one transaction. Public
+“Proof-of-Treasury” audit page.</li>
+<li><strong>Tech stack.</strong> Aiken (2 custom validators:
+<code>protocol_fee_guard</code>, <code>milestone_escrow</code>), MeshJS
+off-chain SDK and CLI, Rust Axum API, React 19 PWA, Cloudflare Workers
+and Containers, Demeter proxy.</li>
+<li><strong>ContractsLibrary use.</strong> Strong: Settings (protocol
+and wallet config), smart wallet plus built-in rules, linear vesting,
+v0.2.0. Documented the 16 KB transaction limit and solved it with CIP-33
+reference scripts.</li>
+<li><strong>Completion.</strong> Live at
+<code>citax-front.nicotrib699.workers.dev</code>. Every flow linked on
+preprod. Claims 174 tests across four stacks (95 Aiken). Pitch PDF and
+scripted demo recording.</li>
+<li><strong>Security.</strong> Tagged fee outputs against double
+satisfaction, <code>fee_bps</code> hard cap of 5%, CIP-69 publish guard,
+pause-immune refund. Guarantees vs non-guarantees table.</li>
+<li><strong>Profitability.</strong> 0.5% fee with a 1.5 ADA minimum on
+every vault spend and escrow approval. Catalyst teams as the
+market.</li>
+<li><strong>Mainnet fit.</strong> Not deployed; acknowledges the library
+is unaudited.</li>
+<li><strong>Strengths.</strong> Breadth, team size, hosted app,
+numbers-heavy README, on-chain fee, a judge-friendly “how it uses the
+tools” table.</li>
+<li><strong>Weaknesses and risks.</strong> Kitchen-sink scope dilutes
+the story. The second commit lands <strong>4 minutes after the
+cardano-init commit with about 3,300 lines</strong> (frontend, Rust API,
+docs and pitch), which is the pattern the organiser said they watch for.
+The README is heavy with bold claims and marketing tone. Spanish
+planning docs in <code>documentacion/</code>.</li>
+<li><strong>Scores.</strong> Tech 4, Innovation 3, Completion 5,
+Security 4, Tools 5, Profitability 4, Mainnet 2.</li>
+</ul>
+<h2 id="onesign-lorenzoluna31devex-hackathon2026">3. OneSign
+(lorenzoluna31/DevEx-Hackathon2026)</h2>
+<p><strong>Executive summary.</strong> Direct debit for Cardano:
+merchants pull a capped amount once per period from a user’s smart
+wallet, and the user revokes with one signature. The most thoroughly
+tested entry we saw. Overlaps our planned subscription preset. Threat:
+<strong>high</strong>.</p>
+<ul>
+<li><strong>What it does.</strong> A <code>pull_permissions</code>
+validator plugged into the library smart wallet as its delegated
+spender: cap, one charge per period, no catch-up, fixed payee, any token
+(tUSDM demo). <code>owner_deposit</code> blocks stranger deposits.</li>
+<li><strong>Tech stack.</strong> Aiken (2 validators), MeshJS library
+and CLI, React with Tailwind, Yaci e2e.</li>
+<li><strong>ContractsLibrary use.</strong> Smart wallet and Settings
+used unmodified, v0.2.0, per-user instantiation.</li>
+<li><strong>Completion.</strong> Demo account live on preprod with a
+merchant charging on its own. <code>just verify-deployment</code>
+rebuilds and compares every hash with the deployment file. Screenshots
+of every view.</li>
+<li><strong>Security.</strong> 179 Aiken tests (18 property tests, 1,961
+checks), 129 off-chain, 34 e2e on a devnet, 219 frontend. 16-attack
+battery as real refused transactions.</li>
+<li><strong>Profitability.</strong> Free contract; revenue from a hosted
+merchant collector at $49 to $199 per month. Admits there is no customer
+signal yet.</li>
+<li><strong>Mainnet fit.</strong> Explicitly out of scope.</li>
+<li><strong>Strengths.</strong> Rigor, a crisp problem statement, the
+verification recipe, a clean Apache-2.0 open-source stance, a 4-person
+team (one committer).</li>
+<li><strong>Weaknesses.</strong> No on-chain revenue. Subscriptions are
+also built by Allowance, PullPay, Safe Subscription and Writ, which
+splits attention.</li>
+<li><strong>Scores.</strong> Tech 5, Innovation 4, Completion 5,
+Security 5, Tools 5, Profitability 3, Mainnet 2.</li>
+</ul>
+<h2 id="kolatra-kolatra-hqkolatra">4. Kolatra (kolatra-hq/kolatra)</h2>
+<p><strong>Executive summary.</strong> Fixed-rate, fixed-term P2P
+lending against native-asset collateral, with partial fills. The most
+product-polished non-agent entry: a hosted dApp, a marketing site and
+blind QA run reports. Weak on profitability and library depth. Threat:
+<strong>medium-high</strong>.</p>
+<ul>
+<li><strong>What it does.</strong> Lenders post ADA offers with rate,
+duration, collateral price and minimum fill; borrowers partially fill,
+repay, or lose collateral at the deadline. Settings pause gates
+borrowing only.</li>
+<li><strong>Tech stack.</strong> Aiken (1 loan validator), MeshJS, Vite
+plus React, Cloudflare Pages functions as a Blockfrost/Demeter proxy, a
+keeper bot, a static landing site.</li>
+<li><strong>ContractsLibrary use.</strong> Thin: Settings only. Aiken
+library pinned at <strong>v0.1.0 against meshjs 0.2.0</strong>, the same
+mismatch we found in the template.</li>
+<li><strong>Completion.</strong> <code>app.kolatra.com</code> and
+<code>kolatra.com</code> live. 98 commits. CI with five jobs. A “Judge
+artifact map” in <code>docs/judges.md</code>.</li>
+<li><strong>Security.</strong> Threat model and fuzz notes; 54 Aiken
+tests.</li>
+<li><strong>Profitability.</strong> No protocol fee found in the
+validator or spec. <strong>BUSL-1.1 licence</strong> forbids production
+use until 2028, an odd fit for an IOG-sponsored open-source event.</li>
+<li><strong>Mainnet fit.</strong> UI shows “Mainnet coming soon”, target
+mentioned as 31 Jan 2027.</li>
+<li><strong>Scores.</strong> Tech 4, Innovation 3, Completion 5,
+Security 3, Tools 2, Profitability 2, Mainnet 3.</li>
+</ul>
+<h2 id="hyperfluid-snehaa-ethcardano-defi">5. Hyperfluid
+(snehaa-eth/cardano-defi)</h2>
+<p><strong>Executive summary.</strong> Sablier-style per-second token
+streams where each stream is a CIP-68 NFT (transferable or sellable).
+Live on Preview and Preprod, with a mainnet config already written.
+Threat: <strong>medium-high</strong>, mainly because the organiser
+rewards mainnet intent.</p>
+<ul>
+<li><strong>What it does.</strong> Stream four test stablecoins with
+optional cliff; holder withdraws anytime with a 1% fee to the treasury;
+sender pause, resume and cancel; batch payroll of up to 5 streams; DAO
+senders via withdraw-0.</li>
+<li><strong>Tech stack.</strong> Aiken (1 combined spend and mint
+validator), MeshJS, Next.js with server routes proxying Demeter.</li>
+<li><strong>ContractsLibrary use.</strong> Light: uses library vesting
+math and is a v0.2.0 dependency; no library validators deployed.</li>
+<li><strong>Completion.</strong> Full lifecycle smoke test on both
+testnets; landing page and dashboard. A 7,700-line commit on 12
+Dec.</li>
+<li><strong>Security.</strong> 47 Aiken tests, tagged fee outputs. No
+property tests found.</li>
+<li><strong>Profitability.</strong> 1% of every withdrawal.</li>
+<li><strong>Mainnet fit.</strong> <code>mainnet.json</code> with real
+USDM, USDCx, DJED and iUSD policy IDs; “beta, not smoke-tested”.</li>
+<li><strong>Scores.</strong> Tech 4, Innovation 3, Completion 4,
+Security 3, Tools 3, Profitability 4, Mainnet 4.</li>
+</ul>
+<h2 id="nazarick-jiranipoints-theeurbanlegendnazarick">6. Nazarick /
+JiraniPoints (theeurbanlegend/nazarick)</h2>
+<p><strong>Executive summary.</strong> A loyalty points ledger for small
+Kenyan shops: off-chain balances with hourly Merkle Patricia Forestry
+checkpoints on Cardano, sold as a merchant subscription. A real-world
+business case with honest unit economics. Threat:
+<strong>medium</strong>.</p>
+<ul>
+<li><strong>Tech stack.</strong> Aiken <code>checkpoint</code>
+validator, MeshJS, NestJS backend with a database, MPF trees, frontend
+in progress.</li>
+<li><strong>ContractsLibrary use.</strong> Settings only; Aiken pinned
+at v0.1.0. Moved the scaffold into <code>cardano/</code> (with organiser
+approval).</li>
+<li><strong>Profitability.</strong> KSh 1,500 per month subscription
+with a costed chain budget per shop. Best unit-economics thinking in the
+field.</li>
+<li><strong>Weaknesses.</strong> DeFi is thin; the frontend is
+unfinished; library use is minimal.</li>
+<li><strong>Scores.</strong> Tech 4, Innovation 4, Completion 3,
+Security 3, Tools 2, Profitability 4, Mainnet 2.</li>
+</ul>
+<h2 id="tidevest-zq051031devex-cardano-hackathon-2026">7. Tidevest
+(ZQ051031/devex-cardano-hackathon-2026)</h2>
+<p><strong>Executive summary.</strong> A simple ADA vesting app. The
+<strong>first commit is the whole app (6,499 lines with screenshots and
+a preprod deployment) 17 minutes after the start</strong>, and it is not
+cardano-init output. Very likely disqualified. Threat:
+<strong>low</strong>.</p>
+<ul>
+<li>Scores. Tech 2, Innovation 1, Completion 3, Security 2, Tools 2,
+Profitability 1, Mainnet 1.</li>
+</ul>
+<h2 id="vestlock-rainboy12devex-cardano-defi">8. VestLock
+(Rainboy12/devex-cardano-defi)</h2>
+<p><strong>Executive summary.</strong> The unmodified ContractsLibrary
+linear vesting validator with a CLI and a static visualiser. 3 commits,
+no live frontend, no fee. Threat: <strong>low</strong>.</p>
+<ul>
+<li>Scores. Tech 2, Innovation 1, Completion 2, Security 2, Tools 3,
+Profitability 1, Mainnet 1.</li>
+</ul>
+<h2 id="oceanwavyecardano-devex-defi">9.
+Oceanwavye/cardano-devex-defi</h2>
+<p><strong>Executive summary.</strong> The untouched cardano-init
+scaffold, one commit on 10 Dec. Not a contender. Threat:
+<strong>none</strong>.</p>
+<h2 id="to-13.-pre-hackathon-practice-repos">10 to 13. Pre-hackathon
+practice repos</h2>
+<table>
+<colgroup>
+<col style="width: 25%" />
+<col style="width: 25%" />
+<col style="width: 25%" />
+<col style="width: 25%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Repo</th>
+<th>What</th>
+<th>Created</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>walteru/cardano-escrow</td>
+<td>Stateful escrow, 29 tests, Spanish</td>
+<td>2 Dec</td>
+<td>Practice; ineligible</td>
+</tr>
+<tr class="even">
+<td>walteru/cardano-starter</td>
+<td>Starter template generator</td>
+<td>3 Dec</td>
+<td>Practice; ineligible</td>
+</tr>
+<tr class="odd">
+<td>sant1-10/sena-cardano</td>
+<td>“Seña” merchant deposit contract</td>
+<td>3 Dec</td>
+<td>Practice; ineligible</td>
+</tr>
+<tr class="even">
+<td>bayusd/devex-milestone-escrow</td>
+<td>Toolchain spike, 1 commit</td>
+<td>1 Dec</td>
+<td>Spike; real build may be elsewhere</td>
+</tr>
+</tbody>
+</table>
+<p>All were created before the 10 Dec 12:00 UTC start, so they cannot be
+submissions under the new-repo rule. Their authors may have separate
+entries we did not find. Threat: <strong>none</strong> from these
+repos.</p>
+<h1 id="sweep-findings-entrants-morgan-did-not-list">Sweep findings:
+entrants Morgan did not list</h1>
+<h2 id="agent-wallet-cluster-direct-competitors">Agent-wallet cluster
+(direct competitors)</h2>
+<table>
+<colgroup>
+<col style="width: 25%" />
+<col style="width: 25%" />
+<col style="width: 25%" />
+<col style="width: 25%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Entry</th>
+<th>Summary</th>
+<th>Signals</th>
+<th>Threat</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>Ulysses</strong> (DecoudJuan/ulysses)</td>
+<td>Agent spending rules: period budget, merchants only, freeze (agent
+can freeze but never unfreeze), big payments wait for owner, factory
+ceilings, merchant caps, payment hours, payment counts, agent key
+expiry, <strong>0.3% protocol fee (min 1 tADA)</strong></td>
+<td>174 commits, 3 authors, 10 validators, 156 Aiken tests, hosted demo
+<code>demo-ulysses-wallet.pages.dev</code>, MCP server on npm, pitch
+with break-even scenarios</td>
+<td><strong>Very high</strong></td>
+</tr>
+<tr class="even">
+<td><strong>Mandate</strong> (edycutjong/mandate)</td>
+<td>Smart wallet whose only spender is a
+<code>settings_bound_limit</code> rule; guardian can tighten instantly,
+owner loosens after delay</td>
+<td>Solo, 70 commits, 193 Aiken tests, architecture HTML, AI planner
+plus “Critic” demo</td>
+<td>High</td>
+</tr>
+<tr class="odd">
+<td><strong>Writ</strong> (miracle352/writ)</td>
+<td>Per-key grants with per-asset budgets, payee lists, expiry, freeze
+and revoke; subscriptions, payroll and agents</td>
+<td>Live at <code>writ-main.vercel.app</code> with a checkout page, CI
+with browser test, <strong>two PRs upstream to contracts-library (#141,
+#142)</strong>, “For judges: two minutes” table</td>
+<td>High</td>
+</tr>
+<tr class="even">
+<td><strong>Tope</strong> (hiveagents-dev/tope)</td>
+<td>Agent pays within per-payment and daily limits to listed payees;
+anything else needs a human co-sign; kill switch</td>
+<td>MCP server, CLI, dashboard, reference-script cost table</td>
+<td>High</td>
+</tr>
+<tr class="odd">
+<td><strong>DalloPay</strong> (Xx1132)</td>
+<td>x402 agent payments with an Aiken spend policy plus streaming
+split-settlement escrow, 1% fee</td>
+<td>Claims to plug into dallopay.com, “already in production”; live app
+and demo video. Three large commits in 24 minutes after init (dump
+risk)</td>
+<td>High on pitch</td>
+</tr>
+<tr class="even">
+<td><strong>MANDATE</strong> (psraghothamrao8/mandate)</td>
+<td>Ledger-enforced mandates, payee allow-list, payment channels, 14-day
+agent session</td>
+<td>2-minute demo video, cost table per transaction</td>
+<td>Medium-high</td>
+</tr>
+<tr class="odd">
+<td><strong>Huar</strong> (gabrielrios27/huar)</td>
+<td>Business smart accounts with spending mandates for employees or
+agents</td>
+<td>2 devs, 112 commits, README marked WIP</td>
+<td>Medium</td>
+</tr>
+<tr class="even">
+<td><strong>AegisVault</strong> (DrDanielGrace)</td>
+<td>Guardrail wallet for agents with x402 invoices</td>
+<td>Live “command center”, 9 commits</td>
+<td>Medium</td>
+</tr>
+<tr class="odd">
+<td><strong>AI Financial Firewall</strong> (pabmena)</td>
+<td>Compromise-resilient treasury</td>
+<td>22 commits, 65 tests</td>
+<td>Medium</td>
+</tr>
+<tr class="even">
+<td><strong>PQ Treasury</strong> (pabl0ramirez)</td>
+<td>Hash-based one-time signatures (quantum-safe), tiered approvals,
+vault with cancel</td>
+<td>Live on Vercel; overlaps our Winternitz stretch tier</td>
+<td>Medium</td>
+</tr>
+<tr class="odd">
+<td><strong>Payrail</strong> (AdminNull0)</td>
+<td>Treasury that can only pay through vesting streams, 2-of-3 board,
+burn cap</td>
+<td>9 commits, pitch</td>
+<td>Medium</td>
+</tr>
+<tr class="even">
+<td><strong>VestPay</strong> (masboyalexandria)</td>
+<td>Agent payroll via vesting plus a guardian wallet</td>
+<td>Live on Vercel, 12 commits, all on 10 Dec</td>
+<td>Low-medium</td>
+</tr>
+<tr class="odd">
+<td><strong>Leash</strong> (TheDEV111)</td>
+<td>Agent budgets, allow-lists, expiry, kill switch</td>
+<td>8 commits, README is the scaffold</td>
+<td>Low</td>
+</tr>
+<tr class="even">
+<td><strong>Treasury agent</strong> (tomasgarro)</td>
+<td>AI treasury manager under a mandate</td>
+<td>2 commits, scaffold only</td>
+<td>None</td>
+</tr>
+</tbody>
+</table>
+<h2 id="subscriptions-and-pull-payments-overlap-our-subscription-preset">Subscriptions
+and pull payments (overlap our subscription preset)</h2>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Entry</th>
+<th>Summary</th>
+<th>Threat</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>Allowance</strong> (ivokoby)</td>
+<td>Pull allowances with stablecoins on smart wallets; 166 Aiken tests;
+live on Pages</td>
+<td>Medium-high</td>
+</tr>
+<tr class="even">
+<td><strong>PullPay</strong> (Minhcardanian)</td>
+<td>Direct debit for subscriptions; live on GitHub Pages; pitch PDF</td>
+<td>Medium</td>
+</tr>
+<tr class="odd">
+<td><strong>Safe Subscription</strong> (Walter185)</td>
+<td>One provider, one charge per period, price cap; 100 commits; live on
+Vercel</td>
+<td>Medium</td>
+</tr>
+</tbody>
+</table>
+<h2 id="other-strong-entries-different-buyers-but-podium-capable">Other
+strong entries (different buyers, but podium-capable)</h2>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Entry</th>
+<th>Summary</th>
+<th>Threat</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>Cauce</strong> (cauce-systems)</td>
+<td>Agents pay x402 APIs on Base and settle in ADA via a relayer and
+tabs; 5 authors, 153 commits, 247 Aiken tests; work in progress</td>
+<td>Medium-high</td>
+</tr>
+<tr class="even">
+<td><strong>Drip</strong> (VladimirRadev)</td>
+<td>Per-second streams, 126 Aiken tests, live on Netlify, fee</td>
+<td>Medium</td>
+</tr>
+<tr class="odd">
+<td><strong>Grant Milestones</strong> (JahanzaibMohsin9)</td>
+<td>Milestone-gated grants streaming into vesting, claw-back; 117 tests;
+live; 3-min video</td>
+<td>Medium</td>
+</tr>
+<tr class="even">
+<td><strong>Tranche</strong> (duongnq2798)</td>
+<td>Milestone crowdfunding, polished site and film</td>
+<td>Medium</td>
+</tr>
+<tr class="odd">
+<td><strong>Scriven</strong> (AustinChris1)</td>
+<td>Pays a DRep only in the transaction carrying their vote; inventive
+governance angle; pitch PDF</td>
+<td>Medium</td>
+</tr>
+<tr class="even">
+<td><strong>Meridian</strong> (jfiora)</td>
+<td>Tokenised revenue-share notes with collateral; 4 authors</td>
+<td>Medium</td>
+</tr>
+<tr class="odd">
+<td><strong>Fundora</strong> (NewtonSupreme)</td>
+<td>Buy now, pay later with a liquidity pool</td>
+<td>Medium</td>
+</tr>
+<tr class="even">
+<td><strong>caoption</strong> (tuantqse90)</td>
+<td>Higher/lower options vs an on-chain vault; 151 tests</td>
+<td>Medium</td>
+</tr>
+<tr class="odd">
+<td><strong>Team Blox / adavaults</strong> (schmidko)</td>
+<td>Reward vaults that pay provable delegators; real domain</td>
+<td>Medium</td>
+</tr>
+<tr class="even">
+<td><strong>Keel / Ballast</strong>, <strong>Tracción</strong>,
+<strong>Tenure</strong></td>
+<td>Reward campaign engines</td>
+<td>Low-medium</td>
+</tr>
+<tr class="odd">
+<td><strong>Bondra</strong> (rahaman786mys)</td>
+<td>Transferable fixed-term certificates. First commit dated 00:06 UTC
+on 10 Dec, before the start</td>
+<td>Low (rule risk)</td>
+</tr>
+</tbody>
+</table>
+<p>The remaining ~90 repos are vesting, escrow, ROSCA and launchpad
+variants, or near-empty scaffolds. None looked podium-capable from their
+metadata.</p>
+<h1 id="comparison-table">Comparison table</h1>
+<p>Scores are 1 to 5. “Tests” is the Aiken test count found. “Fee” is
+on-chain protocol revenue.</p>
+<table style="width:100%;">
+<colgroup>
+<col style="width: 7%" />
+<col style="width: 7%" />
+<col style="width: 7%" />
+<col style="width: 7%" />
+<col style="width: 7%" />
+<col style="width: 7%" />
+<col style="width: 7%" />
+<col style="width: 7%" />
+<col style="width: 7%" />
+<col style="width: 7%" />
+<col style="width: 7%" />
+<col style="width: 7%" />
+<col style="width: 7%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Entry</th>
+<th>Tech</th>
+<th>Innov.</th>
+<th>Compl.</th>
+<th>Sec.</th>
+<th>Tools</th>
+<th>Profit</th>
+<th>Mainnet</th>
+<th>Tests</th>
+<th>Fee</th>
+<th>Live URL</th>
+<th>Overlap with us</th>
+<th>Threat</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>SAFI</td>
+<td>5</td>
+<td>4</td>
+<td>5</td>
+<td>5</td>
+<td>5</td>
+<td>3</td>
+<td>3</td>
+<td>99</td>
+<td>No (SaaS)</td>
+<td>Docker</td>
+<td>Very high</td>
+<td><strong>Very high</strong></td>
+</tr>
+<tr class="even">
+<td>Ulysses</td>
+<td>5</td>
+<td>4</td>
+<td>5</td>
+<td>4</td>
+<td>5</td>
+<td>4</td>
+<td>3</td>
+<td>156</td>
+<td>0.3%</td>
+<td>Yes</td>
+<td>Very high</td>
+<td><strong>Very high</strong></td>
+</tr>
+<tr class="odd">
+<td>Citax Vault</td>
+<td>4</td>
+<td>3</td>
+<td>5</td>
+<td>4</td>
+<td>5</td>
+<td>4</td>
+<td>2</td>
+<td>95</td>
+<td>0.5%</td>
+<td>Yes</td>
+<td>High</td>
+<td><strong>Very high</strong></td>
+</tr>
+<tr class="even">
+<td>OneSign</td>
+<td>5</td>
+<td>4</td>
+<td>5</td>
+<td>5</td>
+<td>5</td>
+<td>3</td>
+<td>2</td>
+<td>179</td>
+<td>No (SaaS)</td>
+<td>Local</td>
+<td>Medium</td>
+<td>High</td>
+</tr>
+<tr class="odd">
+<td>Writ</td>
+<td>4</td>
+<td>4</td>
+<td>5</td>
+<td>4</td>
+<td>5</td>
+<td>3</td>
+<td>2</td>
+<td>35</td>
+<td>No</td>
+<td>Yes</td>
+<td>High</td>
+<td>High</td>
+</tr>
+<tr class="even">
+<td>Mandate (edycutjong)</td>
+<td>4</td>
+<td>3</td>
+<td>4</td>
+<td>4</td>
+<td>4</td>
+<td>2</td>
+<td>2</td>
+<td>193</td>
+<td>No</td>
+<td>Unknown</td>
+<td>Very high</td>
+<td>High</td>
+</tr>
+<tr class="odd">
+<td>Tope</td>
+<td>4</td>
+<td>3</td>
+<td>4</td>
+<td>4</td>
+<td>5</td>
+<td>3</td>
+<td>2</td>
+<td>39</td>
+<td>No</td>
+<td>Unknown</td>
+<td>Very high</td>
+<td>High</td>
+</tr>
+<tr class="even">
+<td>DalloPay</td>
+<td>3</td>
+<td>3</td>
+<td>4</td>
+<td>3</td>
+<td>4</td>
+<td>5</td>
+<td>3</td>
+<td>80</td>
+<td>1%</td>
+<td>Yes</td>
+<td>High</td>
+<td>High</td>
+</tr>
+<tr class="odd">
+<td>Kolatra</td>
+<td>4</td>
+<td>3</td>
+<td>5</td>
+<td>3</td>
+<td>2</td>
+<td>2</td>
+<td>3</td>
+<td>54</td>
+<td>No</td>
+<td>Yes</td>
+<td>Low</td>
+<td>Medium-high</td>
+</tr>
+<tr class="even">
+<td>Hyperfluid</td>
+<td>4</td>
+<td>3</td>
+<td>4</td>
+<td>3</td>
+<td>3</td>
+<td>4</td>
+<td>4</td>
+<td>47</td>
+<td>1%</td>
+<td>Yes</td>
+<td>Low</td>
+<td>Medium-high</td>
+</tr>
+<tr class="odd">
+<td>Cauce</td>
+<td>4</td>
+<td>5</td>
+<td>3</td>
+<td>4</td>
+<td>3</td>
+<td>4</td>
+<td>2</td>
+<td>247</td>
+<td>Yes</td>
+<td>Partial</td>
+<td>Medium</td>
+<td>Medium-high</td>
+</tr>
+<tr class="even">
+<td>Nazarick</td>
+<td>4</td>
+<td>4</td>
+<td>3</td>
+<td>3</td>
+<td>2</td>
+<td>4</td>
+<td>2</td>
+<td>33</td>
+<td>SaaS</td>
+<td>No</td>
+<td>None</td>
+<td>Medium</td>
+</tr>
+<tr class="odd">
+<td>Allowance</td>
+<td>4</td>
+<td>3</td>
+<td>4</td>
+<td>4</td>
+<td>5</td>
+<td>3</td>
+<td>2</td>
+<td>166</td>
+<td>Low</td>
+<td>Yes</td>
+<td>Medium</td>
+<td>Medium-high</td>
+</tr>
+<tr class="even">
+<td>Tidevest</td>
+<td>2</td>
+<td>1</td>
+<td>3</td>
+<td>2</td>
+<td>2</td>
+<td>1</td>
+<td>1</td>
+<td>6</td>
+<td>No</td>
+<td>Local</td>
+<td>None</td>
+<td>Low (likely DQ)</td>
+</tr>
+<tr class="odd">
+<td>VestLock</td>
+<td>2</td>
+<td>1</td>
+<td>2</td>
+<td>2</td>
+<td>3</td>
+<td>1</td>
+<td>1</td>
+<td>10</td>
+<td>No</td>
+<td>No</td>
+<td>None</td>
+<td>Low</td>
+</tr>
+<tr class="even">
+<td>Practice repos (4)</td>
+<td>n/a</td>
+<td>n/a</td>
+<td>n/a</td>
+<td>n/a</td>
+<td>n/a</td>
+<td>n/a</td>
+<td>n/a</td>
+<td>n/a</td>
+<td>n/a</td>
+<td>n/a</td>
+<td>None</td>
+<td>None (ineligible)</td>
+</tr>
+<tr class="odd">
+<td><strong>Our entry (agentic-defi, as public on 11 Dec)</strong></td>
+<td>4</td>
+<td>4</td>
+<td>4</td>
+<td>4</td>
+<td>5</td>
+<td>4</td>
+<td>2</td>
+<td>56</td>
+<td>Yes, capped 1% with delay</td>
+<td>Planned</td>
+<td>n/a</td>
+<td>n/a</td>
+</tr>
+</tbody>
+</table>
+<p>Our row is a self-assessment from the public repo snapshot only, for
+calibration.</p>
+<h1 id="rule-compliance-watchlist">Rule-compliance watchlist</h1>
+<p>Things a judge or the organiser could penalise. Useful context, and a
+checklist for ourselves.</p>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Entry</th>
+<th>Issue</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Tidevest</td>
+<td>First commit is the full app, not cardano-init output; landed 17 min
+after start</td>
+</tr>
+<tr class="even">
+<td>Bondra</td>
+<td>First commit timestamp before 10 Dec 12:00 UTC</td>
+</tr>
+<tr class="odd">
+<td>Citax Vault, DalloPay</td>
+<td>Thousands of lines within minutes of the init commit (the organiser
+polls for dumps)</td>
+</tr>
+<tr class="even">
+<td>Kolatra, Nazarick, Ulysses, Mandate, Writ, others</td>
+<td>contracts-library-aiken pinned at v0.1.0 while meshjs is 0.2.0</td>
+</tr>
+<tr class="odd">
+<td>Kolatra</td>
+<td>BUSL-1.1 licence (non-production)</td>
+</tr>
+<tr class="even">
+<td>walteru, sant1-10, bayusd</td>
+<td>Repos created before the start</td>
+</tr>
+<tr class="odd">
+<td>Several</td>
+<td>Judge-facing sections (“For judges”, “Judge artifact map”). These
+are aimed at humans and look allowed, but stay clear of anything
+addressed to AI reviewers</td>
+</tr>
+</tbody>
+</table>
+<h1 id="implications-for-our-build">Implications for our build</h1>
+<h2 id="reframe-the-innovation-claim">1. Reframe the innovation
+claim</h2>
+<p>“An agent wallet with on-chain limits” is now table stakes, with at
+least six good versions. The pitch and README should open with what only
+we do:</p>
+<ul>
+<li><strong>Fleet control:</strong> one Settings switch freezes every
+agent vault at once (rivals freeze one wallet).</li>
+<li><strong>Loss limit by construction:</strong> float plus budget per
+period is the most a hijacked key can ever take, and refills are
+on-chain checked.</li>
+<li><strong>Cold-to-hot drip:</strong> the <code>drip_forwarder</code>
+forces a vesting treasury to stream into the hot account. Nobody else
+ties treasury vesting to agent spending.</li>
+<li><strong>DAO treasury buyer</strong> with a disbursement trail,
+mapped to audit gaps 2.15 and 2.20 (note Citax uses the same citations,
+so add our numbers and the fleet angle so it is not a me-too).</li>
+</ul>
+<p>Add a short “How we differ from other agent wallets” table in the
+README and pitch (without naming rivals): per-wallet vs fleet freeze,
+refill loss limit, cold treasury drip, fee with ceiling and public
+delay.</p>
+<h2 id="match-the-table-stakes-the-leaders-set">2. Match the table
+stakes the leaders set</h2>
+<p>In priority order, given about 27 hours left:</p>
+<ol type="1">
+<li><strong>A hosted public demo URL</strong> that works without a
+wallet (Writ, Ulysses, Citax, Kolatra all have one).</li>
+<li><strong>An attack panel</strong> that evaluates a hijacked-agent
+payment against the live preprod vault and shows which script refused
+it, without signing (SAFI’s strongest demo moment). Return structured
+refusal reasons to the agent and the MCP client.</li>
+<li><strong>A 2 to 3 minute demo video</strong> linked at the top of the
+README.</li>
+<li><strong>A “two minutes for judges” table</strong> at the top of the
+README: what, try it, proof, security, tools.</li>
+<li><strong><code>just verify-deployment</code></strong> that rebuilds
+and compares every hash with <code>deployments/preprod.json</code>
+(OneSign).</li>
+<li><strong>Attack catalogue</strong> A1..An, each linked to its test
+and refusing script, plus property-test counts.</li>
+<li><strong>Stablecoin budget</strong> in the demo (SAFI, Writ, OneSign
+all show a test stablecoin).</li>
+</ol>
+<h2 id="win-on-profitability-and-mainnet">3. Win on profitability and
+mainnet</h2>
+<ul>
+<li>Keep the <strong>on-chain fee</strong> (only Ulysses, Citax,
+DalloPay and Hyperfluid have one among the strong entries). Present it
+alongside a <strong>console SaaS tier</strong> like SAFI’s, so we answer
+both revenue questions.</li>
+<li>Add a concrete <strong>mainnet plan with dates</strong> and, if
+feasible, a mainnet config file with real stablecoin policy IDs
+(Hyperfluid did this). The organiser wants 3 to 4 teams that ship to
+mainnet and CF pays USD 5k on mainnet delivery.</li>
+<li>Use the <strong>free TxPipe/Demeter Pro API</strong> and say
+so.</li>
+</ul>
+<h2 id="strengthen-correct-tool-use">4. Strengthen “correct tool
+use”</h2>
+<ul>
+<li>Pin <strong>contracts-library-aiken v0.2.0</strong> with meshjs
+0.2.0 (many rivals did not).</li>
+<li>Consider an <strong>upstream contribution</strong> to
+contracts-library (an issue or small PR from a real friction point).
+Writ did two; it is a strong tool-use signal for IOG judges.</li>
+<li>Keep a friction log and fill in the <strong>DevEx survey</strong>
+(required to be judged per the organiser).</li>
+</ul>
+<h2 id="stay-clean">5. Stay clean</h2>
+<ul>
+<li>Commit small and often from now to the deadline; no large
+drops.</li>
+<li>Keep AGENTS.md and CLAUDE.md free of anything that reads as
+instructions to reviewers.</li>
+<li>Make sure README lists preprod addresses and policy IDs,
+<code>.env.example</code>, and one-command frontend.</li>
+</ul>
+<h1 id="appendix-key-links">Appendix: key links</h1>
+<ul>
+<li>SAFI: https://github.com/TomasRex/safi</li>
+<li>Ulysses: https://github.com/DecoudJuan/ulysses</li>
+<li>Citax Vault: https://github.com/Niquinhoo/DevExHackathonCitax</li>
+<li>OneSign: https://github.com/lorenzoluna31/DevEx-Hackathon2026</li>
+<li>Writ: https://github.com/miracle352/writ</li>
+<li>Mandate: https://github.com/edycutjong/mandate</li>
+<li>Tope: https://github.com/hiveagents-dev/tope</li>
+<li>DalloPay: https://github.com/Xx1132/dallopay-cardano-defi</li>
+<li>Kolatra: https://github.com/kolatra-hq/kolatra</li>
+<li>Hyperfluid: https://github.com/snehaa-eth/cardano-defi</li>
+<li>Cauce: https://github.com/cauce-systems/cauce-cardano</li>
+<li>Nazarick: https://github.com/theeurbanlegend/nazarick</li>
+<li>Full sweep list: <a href="github-sweep-136-repos.tsv"><code>github-sweep-136-repos.tsv</code></a></li>
+</ul>
+</body>
+</html>
