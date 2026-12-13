@@ -287,7 +287,7 @@ async function patchMe(ctx: Ctx, req: IncomingMessage, res: ServerResponse, acco
 }
 
 async function overview(ctx: Ctx, res: ServerResponse, account: Account): Promise<void> {
-  const record = readChain(ctx.db, account.id);
+  const record = readChain(ctx.db, account.id, networkKey(ctx));
   const protocol = readProtocol(ctx.db, networkKey(ctx));
   const open = listApprovals(ctx.db, account.id, "open");
   send(res, 200, {
@@ -425,9 +425,9 @@ async function recordFleet(ctx: Ctx, req: IncomingMessage, res: ServerResponse, 
   const txHash = await requireTx(ctx, res, body);
   if (!txHash) return;
   if (!body.deployment || typeof body.deployment !== "object") return send(res, 400, { error: "deployment is required" });
-  const record = readChain(ctx.db, account.id);
+  const record = readChain(ctx.db, account.id, networkKey(ctx));
   record.fleet = body.deployment;
-  writeChain(ctx.db, account.id, record);
+  writeChain(ctx.db, account.id, networkKey(ctx), record);
   note(ctx, account.id, "Fleet launched", txHash);
   send(res, 200, { txHash });
 }
@@ -439,10 +439,10 @@ async function recordVault(ctx: Ctx, req: IncomingMessage, res: ServerResponse, 
   const deployment = body.deployment as { name?: string } | undefined;
   if (!deployment || typeof deployment.name !== "string") return send(res, 400, { error: "deployment.name is required" });
   const label = stringField(body, "label") ?? `Vault ${deployment.name} updated`;
-  const record = readChain(ctx.db, account.id);
+  const record = readChain(ctx.db, account.id, networkKey(ctx));
   const rest = record.vaults.filter((v) => (v as { name?: string }).name !== deployment.name);
   record.vaults = [...rest, deployment];
-  writeChain(ctx.db, account.id, record);
+  writeChain(ctx.db, account.id, networkKey(ctx), record);
   note(ctx, account.id, label, txHash);
   send(res, 200, { txHash });
 }
@@ -453,9 +453,9 @@ async function recordClosed(ctx: Ctx, req: IncomingMessage, res: ServerResponse,
   if (!txHash) return;
   const name = stringField(body, "name");
   if (!name) return send(res, 400, { error: "name is required" });
-  const record = readChain(ctx.db, account.id);
+  const record = readChain(ctx.db, account.id, networkKey(ctx));
   record.vaults = record.vaults.filter((v) => (v as { name?: string }).name !== name);
-  writeChain(ctx.db, account.id, record);
+  writeChain(ctx.db, account.id, networkKey(ctx), record);
   note(ctx, account.id, `Vault ${name} closed`, txHash);
   send(res, 200, { txHash });
 }
@@ -515,9 +515,9 @@ async function txExists(ctx: Ctx, txHash: string): Promise<boolean> {
 }
 
 function note(ctx: Ctx, accountId: string, label: string, txHash: string): void {
-  const record = readChain(ctx.db, accountId);
+  const record = readChain(ctx.db, accountId, networkKey(ctx));
   record.txs.push({ label, txHash, at: new Date().toISOString() });
-  writeChain(ctx.db, accountId, record);
+  writeChain(ctx.db, accountId, networkKey(ctx), record);
   insertActivity(ctx.db, { id: randomBytes(16).toString("hex"), accountId, label, txHash, at: new Date().toISOString() });
 }
 
@@ -535,7 +535,7 @@ function agentDeployment(ctx: Ctx, req: IncomingMessage, res: ServerResponse): v
   const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
   const agent = token ? agentByTokenHash(ctx.db, tokenHash(token)) : null;
   if (!agent) return send(res, 401, { error: "That token does not match an agent" });
-  const record = readChain(ctx.db, agent.accountId);
+  const record = readChain(ctx.db, agent.accountId, networkKey(ctx));
   const protocol = readProtocol(ctx.db, networkKey(ctx));
   const vault = record.vaults.find((v) => (v as { name?: string }).name === agent.name);
   if (!protocol || !record.fleet || !vault) return send(res, 404, { error: "Fund the vault before connecting the agent" });

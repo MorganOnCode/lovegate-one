@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { MeshWallet } from "@meshsdk/core";
 
 import { start } from "../dist/server.js";
+import { openDb, readChain, writeChain } from "../dist/db.js";
 
 // Intent: the approved app-core journey (captain's sign-in answer and the plan).
 // The spec's loss-limit example is the fixture: a 7-day key, 10 ADA float and
@@ -594,5 +595,32 @@ describe("preprod chain writes", () => {
       assert.deepEqual(await res.json(), BLOCK);
       assert.deepEqual(seen.at(-1), { url: "/api/v0/blocks/latest", key: KEY });
     });
+  });
+});
+
+// Intent: a review finding on opening preprod. An account's fleet and vaults
+// from a local devnet are not on preprod, so on preprod that account starts
+// with an empty record instead of a launched fleet it cannot use.
+describe("chain records per network", () => {
+  const LAUNCH = { label: "Fleet launched", txHash: "9f2c4e1b7a6d5c3e8f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6a", at: "2026-12-12T10:04:00.000Z" };
+  const record = { fleet: { applyDelay: 0 }, vaults: [], txs: [LAUNCH] };
+
+  it("reads an account's devnet record on the devnet only", () => {
+    const db = openDb(join(mkdtempSync(join(tmpdir(), "app-chain-")), "app.sqlite"));
+    db.prepare("INSERT INTO accounts (id, address, payment_key_hash) VALUES (?, ?, ?)").run("acct-1", "addr_test1qnew", "cd".repeat(28));
+    writeChain(db, "acct-1", "devnet", record);
+    assert.deepEqual(readChain(db, "acct-1", "devnet"), record);
+    assert.deepEqual(readChain(db, "acct-1", "preprod"), { fleet: null, vaults: [], txs: [] });
+    writeChain(db, "acct-1", "preprod", record);
+    assert.deepEqual(readChain(db, "acct-1", "preprod"), record);
+    assert.deepEqual(readChain(db, "acct-1", "devnet"), { fleet: null, vaults: [], txs: [] });
+  });
+
+  it("treats a record saved before the network stamp as a devnet record", () => {
+    const db = openDb(join(mkdtempSync(join(tmpdir(), "app-chain-")), "app.sqlite"));
+    db.prepare("INSERT INTO accounts (id, address, payment_key_hash) VALUES (?, ?, ?)").run("acct-2", "addr_test1qold", "ab".repeat(28));
+    db.prepare("INSERT INTO chain_records (account_id, body) VALUES (?, ?)").run("acct-2", JSON.stringify(record));
+    assert.deepEqual(readChain(db, "acct-2", "devnet"), record);
+    assert.deepEqual(readChain(db, "acct-2", "preprod"), { fleet: null, vaults: [], txs: [] });
   });
 });
