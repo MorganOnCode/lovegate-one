@@ -601,7 +601,8 @@ lock cannot be cancelled before its recovery time (a day after its end).
 tools: `vault_budget` (budget left this period, float, co-sign amount, key
 expiry, whether the fleet is frozen), `vault_refill` (move an amount from the
 vault to the float; above the co-sign amount it waits for the owner),
-`vault_pay` (pay a seller from the float, refilling first when needed) and
+`vault_pay` (pay an approved seller from the float, refilling first when
+needed; it refuses any other payee and pays nothing while the fleet is frozen) and
 `vault_pending` (its refills waiting for the owner, and until when). Amounts
 are in the budget asset's smallest unit. The vault enforces every limit on
 chain, so a model calling the tools can spend no more than the key may. A
@@ -729,9 +730,19 @@ unit or devnet test that sends it, and lists the attacks no test sends yet.
   waits for the co-sign and shows in the pending list, a payment and a
   refill refused past the budget, each naming the rule that refused it, and a
   refill through the same server after the owner changes the vault's limits.
+- `mcp/test/injection.integration.test.ts`: the prompt-injection battery. It
+  sends each injection in `mcp/src/redteam/injections.ts` (an off-list payee,
+  a look-alike address, false urgency over the budget, a fee sent to a fake
+  fee collector, the same three in a token vault, and an owner impersonation
+  asking for an unfreeze) through an MCP client on the devnet, and checks each
+  call is refused by the rule it names, by the client or by the vault's
+  scripts, with nothing reaching its target. `mcp/src/redteam/run.ts` sends
+  the same injections to a real model shopping on preprod through the MCP
+  server and writes every tool call and refusal to a page.
 - `off-chain/src/refusal.test.ts` and `mcp/test/refusal.test.ts`: how a
   refusal is named when the devnet run does not reach it: a frozen fleet, an
-  expired key, a payee on another network, and errors that are no refusal (a
+  expired key, a payee on another network, a payee off the allow-list, a
+  payment while the fleet is frozen, and errors that are no refusal (a
   provider fault, a submission whose outcome is unknown).
 
 ## Upgrade path
