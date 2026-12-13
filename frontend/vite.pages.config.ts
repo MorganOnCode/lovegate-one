@@ -15,7 +15,7 @@ import { defineConfig } from "vite";
 // /<repository>/, so every asset path is relative (base "./").
 
 /** The homepage's links into the user app, which only lovegate.one's server runs. */
-export const APP_LINK = { home: 'href="/app/"', pages: 'href="https://lovegate.one/app/"' };
+const APP_LINK = { home: 'href="/app/"', pages: 'href="https://lovegate.one/app/"' };
 
 const homeDir = resolve(__dirname, "..", "app", "home");
 

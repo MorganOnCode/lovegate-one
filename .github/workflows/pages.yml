@@ -1,7 +1,9 @@
-# Publishes the homepage replay (frontend/landing.html) to GitHub Pages from
-# main. The replay plays back recorded preprod transactions: it signs nothing,
-# holds no key and reaches no relay, so it can be a public static page. The
-# operator console is not published; it needs the local dev server's relays.
+# Publishes lovegate.one's backup to GitHub Pages from main: the homepage
+# lovegate.one serves (app/home) at the site's root, its 404 and offline pages,
+# and the homepage replay (frontend/landing.html) at /replay/. The replay plays
+# back recorded preprod transactions: it signs nothing, holds no key and
+# reaches no relay. The operator console and the user app are not published;
+# they need a server.
 #
 # No secrets: the Pages build reads no environment or provider file
 # (frontend/vite.pages.config.ts), and the job's token can only deploy Pages.
@@ -22,7 +24,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build the replay page
+    name: Build the Pages site
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -38,7 +40,7 @@ jobs:
         working-directory: frontend
         run: npm ci --no-fund --no-audit
 
-      - name: Build the replay page
+      - name: Build the backup site and the replay
         working-directory: frontend
         run: npm run build:pages
 

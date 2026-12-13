@@ -5,8 +5,6 @@ import { join, resolve } from "node:path";
 import { build } from "vite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { APP_LINK } from "../vite.pages.config";
-
 // The GitHub Pages site (.github/workflows/pages.yml) is lovegate.one's backup:
 // the captain asked for the Pages copy to match the website ("one cannot
 // outstrip the other") and to be named on the 404 and error pages. Pages
@@ -29,8 +27,8 @@ const refs = (html: string) => [...html.matchAll(/(?:src|href)="([^"]+)"/g)].map
 describe("GitHub Pages backup of lovegate.one", () => {
   it("serves lovegate.one's homepage at its root, with only the app links pointing back at lovegate.one", () => {
     const site = read(home, "index.html");
-    expect(site).toContain(APP_LINK.home);
-    expect(read(out, "index.html")).toBe(site.replaceAll(APP_LINK.home, APP_LINK.pages));
+    expect(site).toContain('href="/app/"');
+    expect(read(out, "index.html")).toBe(site.replaceAll('href="/app/"', 'href="https://lovegate.one/app/"'));
     for (const file of ["css/site.css", "assets/characters/hero.png"]) {
       expect(readFileSync(join(out, file))).toEqual(readFileSync(join(home, file)));
     }
