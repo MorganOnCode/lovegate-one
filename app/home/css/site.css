@@ -1,6 +1,6 @@
 /* LG1 homepage styles.
    Layout, colour and spacing are inline in index.html.
-   This file holds page basics, the starfield and the three animations. */
+   This file holds page basics, the starfields and the animations. */
 
 /* 1. Page basics and scroll behaviour */
 html{scroll-behavior:smooth;scroll-snap-type:y proximity}
@@ -40,3 +40,15 @@ a:focus-visible{outline:2px solid #9DB2FF;outline-offset:3px}
 .tab:hover{color:#F3F1FF;border-color:#9DB2FF}
 .tab[aria-current]{color:#151226;background:var(--tint);border-color:#F3F1FF}
 @media (max-width:820px){.tabs{flex-wrap:nowrap;justify-content:flex-start;overflow-x:auto;scrollbar-width:none}.tabs::-webkit-scrollbar{display:none}}
+
+/* 7. Private payments (#private): its own night sky with a lilac glow near the top, and a
+   gentler float for Hush and Orbit beside the veil gate. The glow is centred 220px down so
+   it fades out before the top edge and draws no line under the feature screens. The lilac (#B7A6FF) is the
+   private rail's colour and marks nothing else on the page (docs/brand.md, "The private rail"). */
+.veil-sky{background-color:#120F26;background-image:radial-gradient(1.5px 1.5px at 40px 60px,#FFFFFF 50%,transparent 51%),radial-gradient(1px 1px at 220px 180px,#C9D8FF 50%,transparent 51%),radial-gradient(2px 2px at 380px 90px,#FFC9D6 50%,transparent 51%),radial-gradient(1px 1px at 520px 300px,#FFFFFF 50%,transparent 51%),radial-gradient(700px 300px at 50% 220px,rgba(140,110,230,.45),transparent 70%);background-size:600px 460px,600px 460px,600px 460px,600px 460px,100% 900px;background-repeat:repeat,repeat,repeat,repeat,no-repeat}
+@keyframes veil-float{0%,100%{transform:translateY(0) rotate(-3deg)}50%{transform:translateY(-12px) rotate(3deg)}}
+.veil-float{animation:veil-float 9s ease-in-out infinite}
+@media (prefers-reduced-motion:reduce){.veil-float{animation:none}}
+/* Snapping or the footer link lands the section below the sticky header; on a phone the
+   header (136px) is taller than the section's top padding and would cover the badge. */
+#private{scroll-margin-top:var(--header-h)}
