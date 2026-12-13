@@ -455,3 +455,24 @@ describe("sign-in challenges", () => {
     assert.deepEqual(sweepNonces(db, 2_000, "203.0.113.7"), { open: 2, fromSource: 1 });
   });
 });
+
+// Intent: the captain's answer on the review of the injection battery, "Add an
+// approved-sellers field to the app's vault setup": the agent's client pays
+// only listed sellers, so the Budget page takes them and refuses an address
+// for another network. Fixtures are CIP-19's address test vectors.
+import { parseSellers } from "../dist/shared/sellers.js";
+
+describe("approved sellers typed on the Budget page", () => {
+  const TESTNET = "addr_test1qz2fxv2umyhttkxyxp8x0dlpdt3k6cwng5pxj3jhsydzer3n0d3vllmyqwsx5wktcd8cc3sq835lu7drv2xwl2wywfgs68faae";
+  const TESTNET_ENTERPRISE = "addr_test1vz2fxv2umyhttkxyxp8x0dlpdt3k6cwng5pxj3jhsydzerspjrlsz";
+  const MAINNET = "addr1qx2fxv2umyhttkxyxp8x0dlpdt3k6cwng5pxj3jhsydzer3n0d3vllmyqwsx5wktcd8cc3sq835lu7drv2xwl2wywfgse35a3x";
+
+  it("keeps each address once, in the order typed, across lines and commas", () => {
+    assert.deepEqual(parseSellers(`${TESTNET}\n${TESTNET_ENTERPRISE}, ${TESTNET}\n`), { sellers: [TESTNET, TESTNET_ENTERPRISE] });
+  });
+
+  it("refuses a mainnet address and an empty list", () => {
+    assert.equal(parseSellers(`${TESTNET} ${MAINNET}`).problem, `${MAINNET} is not a test network address`);
+    assert.equal(parseSellers("  \n").problem, "Add at least one seller the agent may pay");
+  });
+});
