@@ -42,10 +42,28 @@ const ENDS = new Set(["approve", "decline", "doFreeze", ...STARTOVER]);
 
 const open = (s: DemoState, now: number) => s.waiting && now < s.deadline;
 
-/** Refills a rise in the budget used stands for: the recorded refill and its fee each time, never a part of one. */
-function refills(rise: number): number | null {
-  const n = Math.round(rise / REFILL_LEAVES);
-  return Math.abs(rise - n * REFILL_LEAVES) < 1e-6 ? n : null;
+/** Whether a rise in the budget used is a whole number of recorded refills (each with its fee), never a part of one. */
+function wholeRefills(rise: number): boolean {
+  return Math.abs(rise - Math.round(rise / REFILL_LEAVES) * REFILL_LEAVES) < 1e-6;
+}
+
+/**
+ * Refills a step completed, read from the money that moved: the recorded
+ * co-signed refill takes REFILL_LEAVES from the vault and gives the wallet
+ * the refill less its network fee, both at once. Only one scene runs at a
+ * time, so a step moves at most one refill's worth; a debit without its
+ * credit, or the reverse, is a broken transfer.
+ */
+function transfers(pre: DemoState, post: DemoState): number | string {
+  const vault = post.vault - pre.vault;
+  const wallet = post.wallet - pre.wallet;
+  const debit = Math.abs(vault + REFILL_LEAVES) < 1e-6;
+  const credit = Math.abs(wallet - (REFILL.amount - REFILL.networkFee)) < 1e-6;
+  if (debit && credit) return 1;
+  if (debit) return `the vault paid a refill but the wallet moved by ${wallet}`;
+  if (vault < -1e-6) return `the vault moved by ${vault}, not a recorded refill`;
+  if (wallet > 1e-6) return `the wallet gained ${wallet} with no refill from the vault`;
+  return 0;
 }
 
 /** Runs one sequence and returns the first broken part of the rule, or null. */
@@ -73,8 +91,9 @@ function check(seq: string[]): string | null {
         continue;
       }
       if (!pre.waiting && post.waiting) asked += 1;
-      const n = refills(post.used - pre.used);
-      if (n === null) return `the budget used moved by ${post.used - pre.used}, not a whole number of recorded refills`;
+      if (!wholeRefills(post.used - pre.used)) return `the budget used moved by ${post.used - pre.used}, not a whole number of recorded refills`;
+      const n = transfers(pre, post);
+      if (typeof n === "string") return `${name}: ${n}`;
       landed += n;
       if (wasOpen && !ENDS.has(name) && now < pre.deadline) {
         if (!post.waiting) return `${name} ended an open request`;
@@ -89,10 +108,11 @@ function check(seq: string[]): string | null {
     // landed its refill, unless a start-over came after it.
     const pre = replay.state;
     vi.advanceTimersByTime(5_000);
-    const n = refills(replay.state.used - pre.used);
-    if (n === null) return `the budget used moved by ${replay.state.used - pre.used}, not a whole number of recorded refills`;
+    if (!wholeRefills(replay.state.used - pre.used)) return `the budget used moved by ${replay.state.used - pre.used}, not a whole number of recorded refills`;
+    const n = transfers(pre, replay.state);
+    if (typeof n === "string") return `at the end: ${n}`;
     landed += n;
-    if (landed !== granted) return `${granted} approvals were accepted but ${landed} refills landed`;
+    if (landed !== granted) return `${granted} approvals were accepted but ${landed} refills moved money`;
     return null;
   } finally {
     replay.stop();
