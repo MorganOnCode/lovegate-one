@@ -26,6 +26,8 @@ import {
   periodEnd,
   ProtocolFee,
   queueRow,
+  readFailure,
+  type ReadSource,
   vestingUtxos,
   trailCsv,
   trailFileName,
@@ -91,6 +93,12 @@ const providerName = demeterKey
   : blockfrostKey && !blockfrostUrl
   ? "Blockfrost (your key)"
   : koiosKey ? "Koios (your key)" : "Koios public API";
+const source: ReadSource = { name: providerName, keyed: providerName !== "Koios public API" };
+/** A failed chain read in one line: its cause, then what to do about it. */
+const readFailureLine = (err: unknown) => {
+  const f = readFailure(err, source);
+  return f.recovery ? `${f.cause} ${f.recovery}` : f.cause;
+};
 const input = { provider: provider as unknown as IFetcher & BlockfrostProvider, network };
 
 const explorer = (hash: string) =>
@@ -275,7 +283,7 @@ function dripSection(vault: Vault, now: number, vesting: Promise<UTxO[]>): HTMLE
       );
     } catch (err) {
       // One unreadable drip must not hide the vault's other figures.
-      box.replaceChildren(h("h4", {}, "Vesting drip"), h("p", { class: "bad" }, `The drip could not be read: ${(err as Error).message}`));
+      box.replaceChildren(h("h4", {}, "Vesting drip"), h("p", { class: "bad" }, `The drip could not be read: ${readFailureLine(err)}`));
     }
   })();
   return box;
@@ -467,7 +475,7 @@ async function render(): Promise<void> {
   // panel's failure may take the freeze control off the page.
   const orError = (title: string, panel: Promise<HTMLElement>) =>
     panel.catch((err: unknown) =>
-      h("section", { class: "card" }, h("h2", {}, title), h("p", { class: "bad" }, `Could not be read: ${err instanceof Error ? err.message : String(err)}`)),
+      h("section", { class: "card" }, h("h2", {}, title), h("p", { class: "bad" }, `Could not be read: ${readFailureLine(err)}`)),
     );
   const [fleet, fees, pending, ...agents] = await Promise.all([
     orError("Fleet", fleetPanel(d)),
@@ -492,5 +500,19 @@ async function render(): Promise<void> {
 }
 
 render().catch((err) => {
-  document.getElementById("app")!.textContent = `Could not load: ${(err as Error).message}`;
+  const f = readFailure(err, source);
+  document.getElementById("app")!.replaceChildren(
+    h(
+      "section",
+      { class: "card load-failure", role: "alert" },
+      h("h2", {}, "The console could not load"),
+      h("p", { class: "bad" }, f.cause),
+      f.recovery ? h("p", {}, ...asCode(f.recovery)) : "",
+    ),
+  );
 });
+
+/** Text with the names an operator types (keys, files, commands) set as code. */
+function asCode(text: string): (Node | string)[] {
+  return text.split(/(\b[A-Z][A-Z_]{3,}\b|\.env\.local|\.env\.example|just frontend)/).map((part, i) => (i % 2 === 1 ? h("code", {}, part) : part));
+}
