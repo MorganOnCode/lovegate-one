@@ -129,7 +129,7 @@ Adjacent entries, not counted above:
 LG1 is level on completion, hosted demo and fee model. It trails on test depth, mutation testing, a real-model injection demo and GitHub freshness. SAFI was found after this table was built; its README claims 99 Aiken tests, attacks A1 to A28 each with a test, a six-injection red team and a live preprod deployment, so it would sit beside Ulysses.
 
 | | LG1 by Lovegate | Tope | Ulysses | Citax Vault | MANDATE (psraghothamrao8) | Mandate (edycutjong) |
-|---|---|---|---|---|---|---|---|---|
+|---|---|---|---|---|---|---|
 | Completion | Preprod: 2 vaults, fee and fleet settings, drip, MCP refill | Preprod account, Claude run, x402 payment settled | Preprod wallet, MCP on npm, x402 services, self-serve create | 8 verified preprod flows: multisig, agent cards, escrow | 13 preprod transactions, voucher channels, Gemini run | Preprod since 12 Dec, 14-step demo |
 | Security | Spec, threat model, honest claims table; no mutation figure | Mutation test 19 of 19 killed | 53 attacks mapped; outside review found 6, all fixed | 63 attack tests; mutation 27 of 27 | Attacks evaluated on live preprod | 11 invariants; mutation 49 of 49 |
 | Tests | 56 Aiken plus devnet attack suite | 41 guard tests plus devnet e2e | 156 Aiken, 71 off-chain, 110 frontend | 177 across four stacks | 149 Aiken checks plus e2e | 193 Aiken checks, 111 vitest |
@@ -391,7 +391,7 @@ The remaining ~90 repos are vesting, escrow, ROSCA and launchpad variants, or ne
 Scores are 1 to 5. "Tests" is the Aiken test count found. "Fee" is on-chain protocol revenue.
 
 | Entry | Tech | Innov. | Compl. | Sec. | Tools | Profit | Mainnet | Tests | Fee | Live URL | Overlap with us | Threat |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | SAFI | 5 | 4 | 5 | 5 | 5 | 3 | 3 | 99 | No (SaaS) | Docker | Very high | **Very high** |
 | Ulysses | 5 | 4 | 5 | 4 | 5 | 4 | 3 | 156 | 0.3% | Yes | Very high | **Very high** |
 | Citax Vault | 4 | 3 | 5 | 4 | 5 | 4 | 2 | 95 | 0.5% | Yes | High | **Very high** |
