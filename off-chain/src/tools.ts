@@ -232,14 +232,14 @@ export async function addressTrail(provider: IFetcher, address: string, limit: n
     if (httpStatusOf(e) !== 404) throw e;
     refs = [];
   }
-  if (!Array.isArray(refs)) throw new Error("The chain provider's answer was not a transaction list");
+  if (!Array.isArray(refs)) throw new ToolFailure("The chain provider's answer was not a transaction list");
   const payments: TrailPayment[] = [];
   let spent = 0;
   for (const ref of refs) {
     const info = (await provider.get(`txs/${ref.tx_hash}`)) as { hash?: string; valid_contract?: boolean };
     const tx = (await provider.get(`txs/${ref.tx_hash}/utxos`)) as BlockfrostTxUtxos;
-    if (info?.hash !== ref.tx_hash || tx?.hash !== ref.tx_hash) throw new Error(`The chain provider answered for another transaction than ${ref.tx_hash}`);
-    if (typeof info.valid_contract !== "boolean") throw new Error(`The chain provider did not say whether ${ref.tx_hash} settled`);
+    if (info?.hash !== ref.tx_hash || tx?.hash !== ref.tx_hash) throw new ToolFailure(`The chain provider answered for another transaction than ${ref.tx_hash}`);
+    if (typeof info.valid_contract !== "boolean") throw new ToolFailure(`The chain provider did not say whether ${ref.tx_hash} settled`);
     const valid = info.valid_contract;
     const inputs = tx.inputs.filter((i) => !i.reference && Boolean(i.collateral) !== valid);
     const outputs = tx.outputs.filter((o) => Boolean(o.collateral) !== valid);
@@ -352,30 +352,36 @@ const SCRIPT_FAILED = 3012;
 
 /**
  * Whether the chain provider itself serves public preprod, read from its
- * genesis (Blockfrost and Yaci Store answer an object, Koios a list), not from
- * the network name it was configured with. Magic and start time together: a
- * devnet can reuse preprod's magic, but not its start.
+ * genesis, not from the network name it was configured with. Magic and start
+ * time together, each in the form its API documents: Blockfrost (and Yaci
+ * Store) answer an object of numbers; Koios a list of one row, its magic a
+ * string and its start a number. A devnet that reuses preprod's magic alone
+ * is refused.
  */
 export async function servesPreprod(provider: IFetcher): Promise<boolean> {
-  type Genesis = { network_magic?: unknown; system_start?: unknown };
-  type KoiosGenesis = { networkmagic?: unknown; systemstart?: unknown }[];
-  const g = (await provider.get("genesis")) as Genesis | KoiosGenesis;
-  const [magic, start] = Array.isArray(g) ? [g[0]?.networkmagic, g[0]?.systemstart] : [g?.network_magic, g?.system_start];
-  return Number(magic) === PREPROD_GENESIS.network_magic && Number(start) === PREPROD_GENESIS.system_start;
+  const g = (await provider.get("genesis")) as unknown;
+  if (Array.isArray(g)) {
+    const row = g[0] as { networkmagic?: unknown; systemstart?: unknown } | undefined;
+    return g.length === 1 && row?.networkmagic === String(PREPROD_GENESIS.network_magic) && row?.systemstart === PREPROD_GENESIS.system_start;
+  }
+  const b = g as { network_magic?: unknown; system_start?: unknown } | null;
+  return b?.network_magic === PREPROD_GENESIS.network_magic && b?.system_start === PREPROD_GENESIS.system_start;
 }
 
+/** A failure whose message this module wrote from values it checked, safe to show a caller. */
+export class ToolFailure extends Error {}
+
 /**
- * A failure as a caller may see it: the provider's HTTP status, or the
- * message of an error this code raised. Mesh's provider errors carry the
- * provider's body and headers, which stay in the process: any message that
- * holds JSON becomes a fixed category.
+ * A failure as a caller may see it: a ToolFailure's own message, the
+ * provider's HTTP status, or a fixed category. Any other error's text may be
+ * the provider's (Mesh's errors carry its body and headers), so it stays in
+ * the process.
  */
 export function failureForCaller(err: unknown): string {
+  if (err instanceof ToolFailure) return err.message;
   const status = httpStatusOf(err) ?? httpStatusOf((err as { cause?: unknown } | null)?.cause);
   if (status !== undefined) return `the chain provider answered HTTP ${status}`;
-  const message = err instanceof Error ? err.message : typeof err === "string" ? err : "";
-  if (!message || /[{}]/.test(message)) return "the chain provider request failed";
-  return message.slice(0, 400);
+  return "the chain provider request failed";
 }
 
 /**
@@ -392,11 +398,11 @@ async function spentOutputs(provider: IFetcher, tx: Tx): Promise<Spent> {
     const id = String(r.txId);
     if (!made.has(id)) {
       const cbor = await txCbor(provider, id);
-      if (!cbor) throw new Error(`The chain provider did not serve transaction ${id}, which made one of this transaction's inputs`);
+      if (!cbor) throw new ToolFailure(`The chain provider did not serve transaction ${id}, which made one of this transaction's inputs`);
       made.set(id, core.deserializeTx(cbor));
     }
     const out = ledgerOutput(made.get(id)!, r.index);
-    if (!out) throw new Error(`Output ${r.index} of transaction ${id} never entered the ledger`);
+    if (!out) throw new ToolFailure(`Output ${r.index} of transaction ${id} never entered the ledger`);
     spent.set(refKey(id, r.index), out);
   }
   return spent;
@@ -448,7 +454,7 @@ function blockfrostUtxo(ref: string, out: Spent extends Map<string, infer O> ? O
     else if (v1) o.script = { "plutus:v1": v1.rawBytes() };
     // Leaving a native reference script out would change the output the
     // scripts see, so the check stops instead of judging a different one.
-    else throw new Error(`Input ${ref} carries a native reference script, which this tool cannot pass to the node`);
+    else throw new ToolFailure(`Input ${ref} carries a native reference script, which this tool cannot pass to the node`);
   }
   return [{ txId, index: Number(index) }, o];
 }
@@ -466,16 +472,16 @@ function blockfrostUtxo(ref: string, out: Spent extends Map<string, infer O> ? O
  */
 export async function checkTransaction(provider: IFetcher, txCbor: string) {
   const tx = core.deserializeTx(txCbor);
-  if (isSigned(tx)) throw new Error("The transaction carries signatures; this tool checks unsigned transactions only");
+  if (isSigned(tx)) throw new ToolFailure("The transaction carries signatures; this tool checks unsigned transactions only");
   const txHash = tx.getId();
   const spent = await spentOutputs(provider, tx);
   const tagOf = (v: OgmiosValidator) => {
     const tag = OGMIOS_TAGS[v?.purpose];
-    if (!tag || !Number.isInteger(v.index)) throw new Error(`The node named a redeemer this tool cannot read: ${JSON.stringify(v)}`);
+    if (!tag || !Number.isInteger(v.index)) throw new ToolFailure(`The node named a redeemer this tool cannot read (purpose ${typeof v?.purpose === "string" ? v.purpose.slice(0, 16).replace(/[^a-z]/g, "") : "unknown"})`);
     return tag;
   };
   const post = (provider as unknown as { post?(url: string, body: unknown): Promise<unknown> }).post;
-  if (!post) throw new Error("This chain provider cannot evaluate transactions");
+  if (!post) throw new ToolFailure("This chain provider cannot evaluate transactions");
   const answer = (await post.call(
     provider,
     "utils/txs/evaluate/utxos?version=6",
@@ -496,8 +502,10 @@ export async function checkTransaction(provider: IFetcher, txCbor: string) {
   // 3010: some scripts could not pass; its data lists each redeemer and why.
   const listed = error?.code === 3010 && Array.isArray(error.data) ? (error.data as OgmiosFailure[]) : [];
   if (listed.length === 0 || !listed.every((f) => f.error?.code === SCRIPT_FAILED)) {
-    const why = listed.length > 0 ? listed.map((f) => f.error?.message ?? "").join("; ") : (error?.message ?? "no answer");
-    throw new Error(`The transaction's scripts could not be run: ${why.slice(0, 400)}`);
+    // The node's own words stay out: only its numeric codes are shown.
+    const codes = listed.length > 0 ? listed.map((f) => f.error?.code) : [error?.code];
+    const shown = codes.map((c) => (Number.isSafeInteger(c) ? String(c) : "unknown")).join(", ");
+    throw new ToolFailure(`The node could not run the transaction's scripts (Ogmios code ${shown})`);
   }
   const failures: ScriptVerdict[] = listed.map(({ validator, error: e }) => {
     const tag = tagOf(validator);

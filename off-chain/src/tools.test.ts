@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AgentClient } from "./agent.js";
 import { core } from "@meshsdk/core";
 
-import { checkPayment, checkTransaction, failureForCaller, type Invoice, invoiceMemo, requestDigest, rentTool, servesPreprod, type ToolInput, type ToolName } from "./tools.js";
+import { checkPayment, checkTransaction, failureForCaller, type Invoice, ToolFailure, invoiceMemo, requestDigest, rentTool, servesPreprod, type ToolInput, type ToolName } from "./tools.js";
 import { blockfrostAt } from "./providers.js";
 
 // The approved tool gateway plan: "A payment is tied to the tool and request
@@ -143,16 +143,21 @@ describe("checkPayment", () => {
 });
 
 // The approved shelf is public preprod only: a chain is preprod when its
-// genesis has preprod's magic and start time (1 and 1654041600, as preprod's
-// Blockfrost /genesis reports them); a devnet can reuse the magic alone.
+// genesis has preprod's magic and start time (1 and 1654041600), in the forms
+// the APIs document: Blockfrost numbers; Koios a one-row list, magic a string
+// and start a number. A devnet can reuse the magic alone.
 describe("servesPreprod", () => {
   const answering = (genesis: unknown) => ({ get: async (u: string) => (u === "genesis" ? genesis : undefined) }) as never;
   it("accepts preprod's genesis, from Blockfrost or Koios", async () => {
     expect(await servesPreprod(answering({ network_magic: 1, system_start: 1654041600 }))).toBe(true);
-    expect(await servesPreprod(answering([{ networkmagic: "1", systemstart: "1654041600" }]))).toBe(true);
+    expect(await servesPreprod(answering([{ networkmagic: "1", systemstart: 1654041600 }]))).toBe(true);
   });
   it("refuses a chain with preprod's magic but another start", async () => {
     expect(await servesPreprod(answering({ network_magic: 1, system_start: 1797000000 }))).toBe(false);
+  });
+  it("refuses genesis values in other forms than the APIs document", async () => {
+    expect(await servesPreprod(answering({ network_magic: true, system_start: 1654041600 }))).toBe(false);
+    expect(await servesPreprod(answering({ network_magic: 1, system_start: [1654041600] }))).toBe(false);
   });
 });
 
@@ -175,6 +180,10 @@ describe("failureForCaller", () => {
     } finally {
       server.close();
     }
+  });
+  it("shows its own failures and hides any other text", () => {
+    expect(failureForCaller(new Error("upstream said disposable-marker-3be0"))).toBe("the chain provider request failed");
+    expect(failureForCaller(new ToolFailure("Output 2 of transaction ab never entered the ledger"))).toBe("Output 2 of transaction ab never entered the ledger");
   });
 });
 
