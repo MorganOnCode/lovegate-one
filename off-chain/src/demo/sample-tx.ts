@@ -4,7 +4,7 @@ import { core } from "@meshsdk/core";
 
 import { contextOf } from "../deployment.js";
 import { createProvider, deploymentName, demoEnvFiles, loadDeployment, loadEnv, resolveNetwork, walletFromMnemonic } from "../node.js";
-import { Vault } from "../vault.js";
+import { allowedRecipients, Vault } from "../vault.js";
 
 // Write an unsigned refill of a vault as transaction CBOR in hex, for the
 // transaction check tool to judge: as built, or tampered. "cut-fee" halves its
@@ -38,8 +38,10 @@ if (flags.length > 0) {
     const amount = BigInt(Math.round(Number(ada) * 1e6));
     const at = outputs.findIndex((o) => o.address().toBech32() === deployment.float && o.amount().coin() === amount);
     if (at < 0) throw new Error("the refill has no payout to the float to redirect");
-    // A key hash of repeated bytes: an address no wallet holds and no vault allows.
+    // A key hash of repeated bytes, which no wallet holds; the vault's own
+    // allow-list (whole addresses) is read so the sample really leaves it.
     const nobody = core.EnterpriseAddress.fromCredentials(0, { type: core.CredentialType.KeyHash, hash: "ab".repeat(28) as never }).toAddress();
+    if (allowedRecipients(deployment).includes(nobody.toBech32())) throw new Error(`${nobody.toBech32()} is on ${name}'s allow-list, so redirecting to it would not test the allow-list`);
     outputs[at] = new core.TransactionOutput(nobody, outputs[at]!.amount());
   }
   if (flags.includes("cut-fee")) {
