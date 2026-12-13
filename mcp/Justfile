@@ -1,5 +1,6 @@
-# MCP component: an MCP server that gives an AI agent its vault as three
-# tools (vault_budget, vault_refill, vault_pay). Part of agentic-defi.
+# MCP component: an MCP server that gives an AI agent its vault as tools
+# (vault_budget, vault_refill, vault_pay, vault_pending) and, with a tool
+# gateway's address set, tools_list and tool_rent. Part of agentic-defi.
 #
 # It imports the off-chain package (../off-chain, built into its dist/) and
 # holds only the agent's key; the vault enforces every limit on chain.
@@ -22,9 +23,10 @@ test: _offchain _install
 # Serve vault <name> over stdio, for an MCP client's server command. Runs from
 # ../off-chain so it shares the operator commands' record and co-sign queue.
 # Only this agent's key reaches the server, through the environment; a
-# separate short process reads it from the agent key file.
+# separate short process reads it from the agent key file. GATEWAY_ADDRESS
+# (or the line in off-chain/.env.local) turns on the tool gateway's tools.
 serve name: build
-    @cd ../off-chain && unset OWNER_MNEMONIC PROTOCOL_MNEMONIC SELLER_MNEMONIC && AGENT_MNEMONIC=$(node -e 'const k = JSON.parse(require("fs").readFileSync(".agent-keys.json", "utf8"))[process.argv[1]]; if (!k) process.exit(1); process.stdout.write(k)' {{quote(name)}}) && export AGENT_MNEMONIC && exec node ../mcp/dist/main.js {{quote(name)}}
+    @cd ../off-chain && unset OWNER_MNEMONIC PROTOCOL_MNEMONIC SELLER_MNEMONIC && GATEWAY_ADDRESS="${GATEWAY_ADDRESS:-$(grep -sE '^GATEWAY_ADDRESS=' .env.local | cut -d= -f2-)}" && export GATEWAY_ADDRESS && AGENT_MNEMONIC=$(node -e 'const k = JSON.parse(require("fs").readFileSync(".agent-keys.json", "utf8"))[process.argv[1]]; if (!k) process.exit(1); process.stdout.write(k)' {{quote(name)}}) && export AGENT_MNEMONIC && exec node ../mcp/dist/main.js {{quote(name)}}
 
 # An agent the owner connected from the app. AGENT_MNEMONIC is already in the
 # environment (the keygen printout). It is not read from .agent-keys.json.

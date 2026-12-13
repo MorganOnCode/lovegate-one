@@ -139,7 +139,7 @@ async function readTx(provider: IFetcher, hash: string): Promise<TxRead | undefi
  * when it hashes to `hash`, so a provider cannot substitute another
  * transaction. Undefined when no route answers.
  */
-async function txCbor(provider: IFetcher, hash: string): Promise<string | undefined> {
+export async function txCbor(provider: IFetcher, hash: string): Promise<string | undefined> {
   const routes = [
     async () => ((await provider.get(`txs/${hash}/cbor`)) as { cbor?: string } | undefined)?.cbor,
     async () => {

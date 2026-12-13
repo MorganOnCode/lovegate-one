@@ -384,7 +384,7 @@ export async function readAddressUTxOs(provider: IFetcher, address: string): Pro
 }
 
 /** The HTTP status of a Mesh provider's error, which carries it as JSON text: {"data":…,"status":404}. */
-function httpStatusOf(e: unknown): number | undefined {
+export function httpStatusOf(e: unknown): number | undefined {
   const text = e instanceof Error ? e.message : typeof e === "string" ? e : undefined;
   if (text === undefined) return undefined;
   try {

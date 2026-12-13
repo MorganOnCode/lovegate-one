@@ -625,13 +625,73 @@ inside that window.
 
 It shares the operator commands' deployment record and co-sign queue, so
 `just cosign <id>` in `off-chain/` approves a refill it queued. It reads the
-vault's record again on each `vault_budget`, `vault_refill` and `vault_pay`
-call, from the app or from `deployments/`,
+vault's record again on each `vault_budget`, `vault_refill`, `vault_pay` and
+`tool_rent` call, from the app or from `deployments/`,
 so a running server follows a limit change without a restart. It takes only
 a record of the vault it started with, not a new vault funded under the same
 name. If that read fails or stalls, it keeps the record it read last. The server
 process gets only this agent's key; it never reads the owner's or the
 protocol's.
+
+### Rent tools from the tool gateway
+
+LG1 also runs its own tools that an agent rents one call at a
+time, paid from its float: `off-chain/src/demo/gateway.ts`, a local,
+testnet-only gateway in the shape of HTTP 402 payments. `GET /tools` is a free
+catalog; each tool costs 1 ADA a call:
+
+| Tool | Route | What it answers |
+|------|-------|-----------------|
+| Spending trail | `GET /tools/trail?address=…&limit=20` | Every payment out of an address in its latest transactions, as CSV and JSON; a transaction that also spends other addresses counts net, and one whose scripts failed counts only its collateral |
+| Chain read | `GET /tools/read?address=…` | An address's UTxOs, its ADA and other assets, with no API key of the caller's own |
+| Transaction check | `POST /tools/tx-check` with `{"tx": "<CBOR hex>"}` | Whether an unsigned transaction's scripts accept it, and for each that refuses it, the script's hash, the redeemer and its message; evaluated on a node through the chain provider's Blockfrost-compatible `utils/txs/evaluate/utxos`, against the outputs it spends as their own transactions made them, so it can be judged after those outputs are spent; signed transactions are refused. Not supported: a transaction that spends, reads or puts up as collateral an output carrying a native (non-Plutus) reference script; the gateway takes the payment for one but cannot answer it on this version |
+
+A paid route answers 402 with an invoice made for that tool and that request
+(a Blake2b digest of the tool name and its input). The agent pays the price to
+the gateway's address in a transaction whose CIP-20 message (metadata label
+674) names the invoice and the request digest, then sends the same request
+with the payment's hash in `x-payment-tx`. The gateway waits for the payment
+in a block, reads its bytes, and serves the request only if the memo names an
+open invoice of that tool and that request and the transaction pays at least
+the price to its address. The memo is read only when its hash matches the one
+the transaction body commits to. Each payment and each invoice serves once,
+and an invoice can be claimed for 24 hours; a payment for one request cannot
+buy another. If the tool fails after a good payment, or the gateway cannot
+check the payment, the same request with the same payment can try again.
+
+```bash
+cd off-chain
+just tool-gateway &                      # GATEWAY_ADDRESS from the environment or .env.local
+just rent agent-1 list                   # the free catalog
+just rent agent-1 trail <address>        # pay 1 ADA from the float, get the trail
+just rent agent-1 read <address>
+just sample-tx agent-1 2 refill.cbor cut-fee redirect   # an unsigned refill, fee cut and payout redirected
+just rent agent-1 tx-check refill.cbor   # each script that refuses it, and why
+```
+
+With `GATEWAY_ADDRESS` set, the MCP server adds `tools_list` (the catalog) and
+`tool_rent` (rent one call; the payment goes through the same path as
+`vault_pay`). The vault's rules govern a refill when the float is short; a
+payment from a funded float is outside the vault, like any float spend, and
+is bounded by the renter's own checks. The agent pays only an invoice
+addressed to `GATEWAY_ADDRESS`, in lovelace on preprod, made for the request
+it sent, and priced at most `TOOL_MAX_PRICE_ADA` (default 2); a vault budgeted
+in a token rents nothing. Once a payment is sent, every answer carries its
+hash, and `paymentTx` (`--paid` in the terminal) claims it again without
+paying. The gateway gets no wallet key; its
+chain provider key stays in its own process.
+
+On 13 December 2026, agent-3 rented each tool on preprod from its float, one
+1 ADA payment to the protocol treasury per call, each carrying its invoice
+memo. The vault's limits and fee rules were untouched; no refill ran.
+
+| Rental | Payment | What came back |
+|--------|---------|----------------|
+| Spending trail of agent-3's float, from the terminal | [4b3543e2…](https://preprod.cardanoscan.io/transaction/4b3543e2e254133cd64647dfafe298cb750439d2437cc819b5d45045abf92e9d) | Served CSV and JSON rows. Before this claim, the same payment was refused for the read tool and for another trail limit; after it, a replay was refused |
+| Chain read of the treasury address, from the terminal | [bbf3c697…](https://preprod.cardanoscan.io/transaction/bbf3c697823e7e8ceab071d22087d00d3991ff732366edcea21c645b2be54bfc) | Served its UTxOs and ADA with no API key of the agent's own |
+| Trail invoice priced 1.5 ADA, paid 1 ADA with its correct memo | [4167da94…](https://preprod.cardanoscan.io/transaction/4167da94b852d5af5d754cd4ccf0f3f6b24acdfd5dd177ebbc1ca9b71c2776c6) | Refused: "the payment sends 1000000 lovelace to the gateway; the invoice asks 1500000" |
+| Transaction check of an unsigned agent-3 refill, from the terminal | [278b77b0…](https://preprod.cardanoscan.io/transaction/278b77b041b76c9b8f51b5bf931ef8f1cdd8426cfa59f737f90f1511d8d41902) | Accepted, with the vault spend and three withdraw-zero scripts and each one's budget |
+| Transaction check through the MCP server's `tool_rent`, on the same kind of refill with its fee halved and its payout sent off the allow-list | [89f80729…](https://preprod.cardanoscan.io/transaction/89f80729014ec61e934bfbbf35ec92bcb4bbd4aae830486af46733d9dd3b4329) | Refused, naming both failing scripts: the allow-list and the agent rule, with the node's diagnosis |
 
 ## Tests
 
@@ -660,6 +720,10 @@ unit or devnet test that sends it, and lists the attacks no test sends yet.
   the cranker's terms, a release kept back by another lock, and unregistering;
   on the devnet a third party cranks, and the node refuses four of these
   attacks.
+- `off-chain/src/tools.test.ts`: the tool gateway serves a payment only for
+  the tool and request its invoice was made for, once and at its price, and
+  the renter pays no invoice addressed elsewhere, made for another request or
+  priced above its cap.
 - `mcp/test/mcp.integration.test.ts`: an MCP client calls the four tools
   against a vault on the devnet: budget, a refill, a payment, a refill that
   waits for the co-sign and shows in the pending list, a payment and a
@@ -715,7 +779,14 @@ Known limits of the demo tooling, none of which the chain relies on:
 - The demo seller is a local stand-in for a paid API, listening on 127.0.0.1
   only. It checks each payment on chain, and a payment counts once, for
   whoever shows its hash first; it does not tie a payment to the request it
-  was made for, as a real seller would.
+  was made for. The tool gateway does (its payment memo names the invoice and
+  the request), but it too listens on 127.0.0.1 only and runs on test
+  networks only: a public gateway would resell its chain provider's access.
+- The tool gateway's invoices are its own record (`.gateway-state-<port>.json`,
+  written only by the gateway bound to that port): an invoice lapses 24 hours after the gateway made it, and a payment for it
+  claimed after that is not served. Anyone who sees a payment on chain before it is claimed
+  can claim it with the same request, which is a request the payer asked for
+  and paid for anyway.
 - The demo script checks that the server on its port quotes the configured
   seller address, not that it is the process the script started.
 - The demo agent exits normally when it skips a call or stops early (a refill

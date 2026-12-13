@@ -1,4 +1,15 @@
-import { type AgentClient, failureText, type PayResult, type QueueRow, type RefillResult, type Vault } from "agentic-defi-off-chain";
+import {
+  type AgentClient,
+  failureText,
+  listTools,
+  type PayResult,
+  type QueueRow,
+  type RefillResult,
+  type RentOptions,
+  rentTool,
+  TOOL_NAMES,
+  type Vault,
+} from "agentic-defi-off-chain";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
@@ -57,7 +68,7 @@ function payView(r: PayResult) {
 
 /**
  * An MCP server over vault `name`. `client` gives the agent client each
- * vault_budget, vault_refill and vault_pay call uses, built from the vault's
+ * vault_budget, vault_refill, vault_pay and tool_rent call uses, built from the vault's
  * newest record (see latestVault), so a limit change by the owner reaches a
  * running server. `wait` resolves once a
  * refill can be read at that vault's float and vault addresses; vault_refill
@@ -72,6 +83,7 @@ export function vaultServer(
   wait: (txHash: string, vault: Vault) => Promise<void>,
   pending: () => Promise<QueueRow[]>,
   now: () => Promise<number>,
+  tools?: Omit<RentOptions, "wait">,
 ): McpServer {
   const server = new McpServer({ name: "agent-vault", version: "0.0.0" });
 
@@ -176,6 +188,48 @@ export function vaultServer(
         };
       }),
   );
+
+  if (tools) {
+    server.registerTool(
+      "tools_list",
+      {
+        title: "List the tools you can rent",
+        description:
+          "The tool gateway's free catalog: each tool's name, what it does, its input, its price in lovelace, the " +
+          "address it is paid at and its network. Renting one costs one payment from the float (tool_rent).",
+        inputSchema: {},
+      },
+      async () => guarded(async () => ({ gateway: tools.gatewayUrl, tools: await listTools(tools.gatewayUrl) })),
+    );
+
+    server.registerTool(
+      "tool_rent",
+      {
+        title: "Rent one call of a tool",
+        description:
+          "Rent one call of a gateway tool, paid from the float like vault_pay. A refill when the float is short " +
+          "obeys every vault rule; a payment from a funded float is bounded by this tool's own checks (gateway " +
+          "address, preprod, this request, price cap). trail: payments out of an address, as CSV and JSON (address, optional limit). " +
+          "read: an address's UTxOs, ADA and assets (address). tx-check: whether an unsigned transaction's scripts " +
+          "accept it, and which script refuses it (tx, CBOR hex; not for one spending or reading an output with a native " +
+          "reference script, which it cannot answer). The payment carries a memo naming this request's " +
+          "invoice, so it buys this one answer only. If the answer is paid-not-served, call again with paymentTx " +
+          "to claim it without paying twice.",
+        inputSchema: {
+          tool: z.enum(TOOL_NAMES),
+          address: z.string().optional().describe("trail and read: a bech32 address on this network"),
+          limit: z.number().int().min(1).max(50).optional().describe("trail: how many of the latest transactions to read"),
+          tx: z.string().optional().describe("tx-check: the unsigned transaction's CBOR in hex"),
+          paymentTx: z.string().optional().describe("A payment already made for this same request, to claim it"),
+        },
+      },
+      async ({ tool, address, limit, tx, paymentTx }) =>
+        guarded(async () => {
+          const c = await client();
+          return rentTool(c, { ...tools, wait: (h) => wait(h, c.vault) }, tool, { address, limit, tx }, paymentTx);
+        }),
+    );
+  }
 
   return server;
 }
