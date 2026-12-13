@@ -15,6 +15,7 @@ import {
 } from "@meshsdk/core";
 
 import { readAddressUTxOs } from "./providers.js";
+import { ClientRefusal, type Refusal } from "./refusal.js";
 import {
   budgetLeft,
   type SpendQuote,
@@ -158,7 +159,7 @@ export class AgentClient {
   async status(): Promise<AgentStatus> {
     const now = await chainTime(this.vault.input.provider);
     const v = await this.vault.read();
-    if (!v) throw new Error(`Vault ${this.vault.deployment.name} is closed or not created`);
+    if (!v) throw new ClientRefusal("vault-closed", `Vault ${this.vault.deployment.name} is closed or not created`);
     const float = await this.floatHoldings();
     const left = budgetLeft(this.vault.deployment, v.state, now);
     const fleet = await this.vault.fleet.read();
@@ -234,7 +235,7 @@ export class AgentClient {
   async pay(to: string, amount: bigint, wait: (txHash: string) => Promise<void>): Promise<PayResult> {
     const d = this.vault.deployment;
     const net = networkConfig(this.vault.input.network);
-    if (!to.startsWith(net.networkId === 0 ? "addr_test1" : "addr1")) throw new Error(`${to} is not an address on this network`);
+    if (!to.startsWith(net.networkId === 0 ? "addr_test1" : "addr1")) throw new ClientRefusal("network", `${to} is not an address on this network`);
     const builder = () => new TxBuilder({ network: this.vault.input.network, provider: this.vault.input.provider });
     const payParts = [output({ address: to, value: [{ unit: this.unit, quantity: amount.toString() }] })];
     const payer = await builder().readPayer(this.wallet);
@@ -244,14 +245,15 @@ export class AgentClient {
         await builder().build(payParts, { payer: { changeAddress: payer.changeAddress, utxos } });
         return null;
       } catch (err) {
-        const e = err as { code?: string; details?: InsufficientFundsDetails };
+        const e = err as { code?: string; message?: string; details?: InsufficientFundsDetails };
         if (e.code === "INSUFFICIENT_FUNDS" && e.details) return e.details;
+        if (e.code === "OUTPUT_BELOW_MIN_COIN") Object.assign(err as object, { refusal: { rule: "payment-minimum", by: "client", why: String(e.message) } satisfies Refusal });
         throw err;
       }
     };
     const refillable = (l: InsufficientFundsDetails) => {
       if (l.unit !== this.unit) {
-        throw new Error(`The float lacks ${l.missing} ${l.unit} for this payment, which a refill of ${this.unit} cannot add`);
+        throw new ClientRefusal("float-asset", `The float lacks ${l.missing} ${l.unit} for this payment, which a refill of ${this.unit} cannot add`);
       }
       return l.missing;
     };
@@ -263,7 +265,7 @@ export class AgentClient {
       const params = await this.vault.input.provider.fetchProtocolParameters(Number.NaN);
       const now = await chainTime(this.vault.input.provider);
       const v = await this.vault.read();
-      if (!v) throw new Error(`Vault ${d.name} is closed or not created`);
+      if (!v) throw new ClientRefusal("vault-closed", `Vault ${d.name} is closed or not created`);
       const left = budgetLeft(d, v.state, now);
       // An ADA vault keeps its continuation's minimum ADA; a token vault's ADA
       // never moves on a spend.
@@ -274,18 +276,23 @@ export class AgentClient {
             })
           : 0n;
       const spendable = v.balance - keep;
-      const fits = async (want: bigint) => {
-        const q = await this.vault.quote(want, {}, fees);
-        return q.outflow <= left && q.outflow <= spendable;
-      };
+      const outflow = async (want: bigint) => (await this.vault.quote(want, {}, fees)).outflow;
       const float = (await this.floatHoldings()).budget;
       const target = this.opts.floatTarget !== undefined && this.opts.floatTarget > float ? this.opts.floatTarget - float : 0n;
-      let want = target > missing && (await fits(target)) ? target : missing;
+      let want = missing;
+      if (target > missing) {
+        const o = await outflow(target);
+        if (o <= left && o <= spendable) want = target;
+      }
       // The refill's own network fee comes out of the float too, so the first
       // try can fall short by about that much: add what is still lacking.
       for (let attempt = 0; ; attempt++) {
-        if (!(await fits(want))) {
-          throw new Error(`A refill of ${want} ${this.unit} with its fee exceeds the budget left this period (${left}) or what the vault can pay (${spendable})`);
+        const o = await outflow(want);
+        if (o > left || o > spendable) {
+          throw new ClientRefusal(
+            o > left ? "budget-per-period" : "vault-balance",
+            `A refill of ${want} ${this.unit} with its fee exceeds the budget left this period (${left}) or what the vault can pay (${spendable})`,
+          );
         }
         const prepared = await this.vault.prepareSpend(this.wallet, want, { fees });
         const after = utxosAfter(payer.utxos, prepared.built, (o) => o.address === payer.changeAddress);
@@ -294,7 +301,7 @@ export class AgentClient {
           refill = await this.sendRefill(want, prepared);
           break;
         }
-        if (attempt === 2) throw new Error(`After a refill of ${want} the float would still lack ${still.missing} ${still.unit}`);
+        if (attempt === 2) throw new ClientRefusal("float-shortfall", `After a refill of ${want} the float would still lack ${still.missing} ${still.unit}`);
         want += refillable(still);
       }
       if (refill.status === "needs-cosign") return { status: "needs-cosign", pending: refill.pending };
