@@ -100,6 +100,7 @@ The tokens come from the LG1 prototype design.
 | A refusal (the gate turns warm) | `--lg-warm` | `#FFB37A` |
 | A freeze (the gate turns cold) | `--lg-ice` | `#BFE3FF` |
 | Pill tints | `--lg-tint-blue`, `-sun`, `-mint`, `-rose`, `-peach`, `-lilac` | `#DCE6FF` `#FFE9B8` `#CFEFE8` `#FFDDE6` `#FFE0CC` `#E9E0FF` |
+| Sealed: the private rail's veil (see [The private rail](#the-private-rail-midnight)) | `--lg-veil` | `#B7A6FF` |
 | Headings and numbers | `--lg-font-head` | Space Grotesk |
 | Body | `--lg-font-body` | Inter |
 | Pills and buttons | `--lg-radius-pill` | 999 px |
@@ -146,3 +147,40 @@ While a beat plays, the scene's buttons are disabled, so a press is never silent
 A page on the same origin that frames the scene can call `frame.contentWindow.LovegateScene.run("pass")` (or `"bounce"`, `"boo"`, `"freeze"`). The lines it says are the ones in the voice tables above; change both together.
 
 The pills in the scene (100 tADA a day, 7 days, 2 payees) are a sample session, not a promise. A surface that shows a real vault shows its real numbers. The scene shows vault payments only: its page and embed say so under the pills, and the video frame says so beside the name in its corner.
+
+## The private rail (Midnight)
+
+An agent can have a second vault on Midnight Preview, a test network, beside its Cardano vault. A zero-knowledge proof checks the limit per payment, the daily cap and the payee list, so the chain never sees the amount, the payee or the balance. A sponsor pool pays each fee in DUST, so the agent holds no NIGHT and no DUST. The two budgets are separate: no bridge joins the chains. This section covers how that rail looks, sounds and moves. Every screen of the design sits in [`docs/design/midnight/`](design/midnight/).
+
+### Two new characters
+
+Each has one job, like the rest of the cast. They are proposed: they join the table above only once they are approved, and until then the designs show drawn stand-ins.
+
+| Name | File | Job | The rule it stands for |
+|---|---|---|---|
+| Hush | `hush.png` (1024 px) | The veil. A moon-moth that carries each private payment's sealed receipt to you. | On Midnight the amount and the payee stay hidden, and the limits are proven. |
+| Mote | `mote.png` (1024 px) | The fee sprite. Brings the pool's DUST to pay each private fee. | The agent holds no NIGHT and no DUST; the sponsor pool pays the fee. |
+
+Both files are cut out of 1024 px character renders with a transparent background, so the rule "never draw a mascot wider than its file" caps them at 1024 px, not at today's small sizes.
+
+### The veil
+
+- **One new colour.** `--lg-veil` (`#B7A6FF`) marks only what is sealed: the veil inside the gate, the gate's arch while a private payment passes, and the words "sealed" on a private value. Pills and tiles behind a private value use `--lg-tint-lilac` with dark ink. Everything else keeps the tokens above. The token is added to `app/brand/lovegate.css` with the app build that first draws it.
+- **The veil gate.** The gate's arch is `--lg-sel` at rest and `--lg-veil` while a private payment passes. A frosted veil in `--lg-veil` hangs inside the arch, so the agent behind it shows only as a glow. The heart stays `--lg-heart`.
+- **The veil draw.** The veil draws down from the top of the arch over `--lg-beat-3` (640 ms) on `--lg-spring`, once per payment or press, never on arrival and never in a loop. Under `prefers-reduced-motion: reduce` it is a cut: the same end state and the same words, no movement.
+- **The logo.** Where private payments are on, a thin crescent in `--lg-veil` rests on the mark's arch. At 16 px the crescent is left off so the heart stays readable.
+- **Rail badges.** Each agent shows a badge per rail: Cardano on `--lg-tint-blue`, Midnight on `--lg-tint-lilac` with a lock. A Midnight rail that is not set up is a dashed `--lg-veil` outline; one paused is on `--lg-ice`; one that is off because its connection settings are blank says so on `--lg-tint-peach`.
+
+### The private moment lines
+
+Use them word for word; change an amount or a name only to match what happened. Private amounts carry no unit until the test token's name is fixed.
+
+| Moment | LG1 says | Never |
+|---|---|---|
+| Paid privately | Paid privately. Orbit sent Pinch 40. 210 left today. Only you can see this. | Your payment is anonymous |
+| Over the private limit | Not this one. 150 is over Orbit's 100 a payment, so Orbit never sent it. | Proof failed |
+| The fee | Fee covered by the pool. | Free transaction |
+| Guardian finds a gap | A private payment is missing its receipt. | Suspicious activity detected |
+
+An over-limit private payment stops before any proof is made or any fee is paid, so the line says Orbit never sent it, not that the chain said no. The words "Only you can see this" are true only of the owner's LG1: the payee also knows it was paid, so never say that nobody else knows.
+

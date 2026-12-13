@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>The veil gate state and its motion</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+</head>
+<body>
+
+
+<style>
+@font-face{font-family:"LG Grotesk";src:url("../../../app/brand/fonts/space-grotesk.woff2") format("woff2");font-weight:300 700}
+@font-face{font-family:"LG Inter";src:url("../../../app/brand/fonts/inter.woff2") format("woff2");font-weight:100 900}
+body{margin:0;background:#120F26}
+.veil{transform-box:fill-box;transform-origin:50% 0;transition:transform 640ms cubic-bezier(.34,1.56,.64,1)}
+.arch{transition:stroke 320ms ease}
+button:focus-visible{outline:2px solid #9DB2FF;outline-offset:2px}
+@media (prefers-reduced-motion: reduce){.veil,.arch{transition:none}}
+</style>
+
+<div style="width: 1200px; height: 720px; box-sizing: border-box; padding: 48px 56px; display: flex; gap: 48px; align-items: center; background-color: #120F26; background-image: radial-gradient(1.5px 1.5px at 40px 60px, #fff 50%, transparent 51%), radial-gradient(1px 1px at 220px 180px, #C9D8FF 50%, transparent 51%), radial-gradient(2px 2px at 380px 90px, #FFC9D6 50%, transparent 51%), radial-gradient(700px 420px at 30% 0, rgba(140, 110, 230, .45), transparent 70%); background-size: 600px 460px, 600px 460px, 600px 460px, 100% 900px; background-repeat: repeat, repeat, repeat, no-repeat; color: #F3F1FF; font-family: 'LG Inter', Inter, system-ui, sans-serif">
+  <figure aria-label="The heart gate; pressing Draw the veil lowers a lilac veil over the arch in 640 ms" style="margin: 0; flex: none; width: 480px; display: flex; flex-direction: column; align-items: center; gap: 16px">
+    <svg viewBox="0 0 320 340" width="440" role="img" aria-label="The heart gate at rest">
+      <defs>
+        <clipPath id="vg-in"><path d="M88 300V150a72 72 0 0 1 144 0v150z"></path></clipPath>
+        <radialGradient id="vg-glow" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#8FA8FF" stop-opacity=".9"></stop><stop offset="1" stop-color="#8FA8FF" stop-opacity="0"></stop></radialGradient>
+        <linearGradient id="vg-veil" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#B7A6FF" stop-opacity=".85"></stop><stop offset="1" stop-color="#B7A6FF" stop-opacity=".5"></stop></linearGradient>
+      </defs>
+      <path d="M150 20c6-10 18-14 26-10-9 2-15 10-15 20 0 12 10 21 22 21-8 6-22 4-29-4-6-7-7-19-4-27z" fill="#F3F1FF" opacity=".85"></path>
+      <g clip-path="url(#vg-in)">
+        <circle cx="160" cy="180" r="70" fill="url(#vg-glow)"></circle>
+        <circle cx="160" cy="184" r="26" fill="#C9D8FF" opacity=".75"></circle>
+        <circle cx="151" cy="180" r="4" fill="#151226"></circle><circle cx="169" cy="180" r="4" fill="#151226"></circle>
+        <g class="veil" id="veil" style="transform: scaleY(0)">
+          <path d="M80 72H240V272c-14 10-26 10-40 0s-26-10-40 0-26 10-40 0-26-10-40 0z" fill="url(#vg-veil)"></path>
+          <path d="M112 80q6 90 0 184M144 80q-6 95 0 190M176 80q6 95 0 190M208 80q-6 90 0 184" fill="none" stroke="#E9E0FF" stroke-opacity=".22" stroke-width="2"></path>
+        </g>
+      </g>
+      <path class="arch" id="arch" d="M88 300V150a72 72 0 0 1 144 0v150M76 300h168" fill="none" stroke="#8FA8FF" stroke-width="12" stroke-linecap="round"></path>
+      <path d="M160 268c-17-12-26-21-26-31 0-8 6-13 13-13 5 0 10 3 13 8 3-5 8-8 13-8 7 0 13 5 13 13 0 10-9 19-26 31z" fill="#E8507F"></path>
+    </svg>
+    <div style="display: flex; gap: 10px">
+      <button type="button" id="draw" style="min-height: 48px; padding: 0 22px; border-radius: 999px; border: none; background: #F3F1FF; color: #151226; font: 700 15px 'LG Inter', Inter, sans-serif">Draw the veil</button>
+      <button type="button" id="lift" style="min-height: 48px; padding: 0 22px; border-radius: 999px; border: 1px solid #3A3466; background: transparent; color: #F3F1FF; font: 700 15px 'LG Inter', Inter, sans-serif">Lift the veil</button>
+    </div>
+  </figure>
+
+  <div style="flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 20px">
+    <span style="align-self: flex-start; padding: 6px 14px; border-radius: 999px; background: #E9E0FF; color: #151226; font-size: 13px; font-weight: 700; letter-spacing: .04em">THE VEIL GATE</span>
+    <h2 style="margin: 0; font-family: 'LG Grotesk', sans-serif; font-size: 40px; line-height: 46px; font-weight: 700; letter-spacing: -.01em">Orbit, in the open.</h2>
+    <p style="margin: 0; font-size: 18px; line-height: 28px; color: #BDB8DE">A Cardano payment: everyone can see the amount and the payee. Press Draw the veil for a Midnight payment.</p>
+    <div style="display: flex; flex-direction: column; gap: 8px; padding: 18px 20px; border-radius: 18px; background: #1C1838; border: 1px solid #3A3466; font-size: 14px; line-height: 21px">
+      <div style="display: flex; justify-content: space-between; gap: 12px"><span style="color: #BDB8DE">Arch at rest</span><b style="color: #8FA8FF">--lg-sel #8FA8FF</b></div>
+      <div style="display: flex; justify-content: space-between; gap: 12px"><span style="color: #BDB8DE">Arch and veil, private</span><b style="color: #B7A6FF">--lg-veil #B7A6FF</b></div>
+      <div style="display: flex; justify-content: space-between; gap: 12px"><span style="color: #BDB8DE">Veil draw</span><b>640 ms, the brand spring, beat 3</b></div>
+      <div style="display: flex; justify-content: space-between; gap: 12px"><span style="color: #BDB8DE">Reduced motion</span><b>A cut: same end state, same words</b></div>
+      <div style="display: flex; justify-content: space-between; gap: 12px"><span style="color: #BDB8DE">Plays</span><b>Once, on a payment or a press; never loops</b></div>
+    </div>
+  </div>
+</div>
+
+
+<script>
+const S={"rest": {"veilTransform": "scaleY(0)", "archColor": "#8FA8FF", "gateLabel": "The heart gate at rest", "caption": "Orbit, in the open.", "sub": "A Cardano payment: everyone can see the amount and the payee. Press Draw the veil for a Midnight payment."}, "veiled": {"veilTransform": "scaleY(1)", "archColor": "#B7A6FF", "gateLabel": "The heart gate with the lilac veil drawn", "caption": "Paid privately.", "sub": "Orbit sent Pinch 40. 210 left today. Only you can see this."}};function set(k){const v=S[k];document.getElementById('veil').style.transform=v.veilTransform;document.getElementById('arch').setAttribute('stroke',v.archColor);document.querySelector('h2').textContent=v.caption;document.querySelector('h2+p').textContent=v.sub;}
+document.getElementById('draw').onclick=()=>set('veiled');document.getElementById('lift').onclick=()=>set('rest');
+</script></body>
+</html>
