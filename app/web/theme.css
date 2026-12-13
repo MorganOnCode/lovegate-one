@@ -146,6 +146,7 @@ legend { display: inline-flex; align-items: center; gap: 8px; font-family: var(-
 div.f { display: flex; flex-direction: column; gap: 6px; font-size: 14px; font-weight: 600; color: var(--fg-2); }
 div.f.wide { grid-column: 1 / -1; }
 .f .seller { overflow-wrap: anywhere; font-weight: 400; color: var(--fg); }
+.f .mu { font-weight: 400; }
 
 /* Messages */
 .warn { background: var(--warn-soft); border: 1px solid var(--warn-line); color: var(--warn); border-radius: 18px; padding: 12px 12px 12px 18px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
