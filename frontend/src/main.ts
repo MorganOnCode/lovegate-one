@@ -9,6 +9,7 @@ import {
   Drip,
   dripSummary,
   blockfrostAt,
+  blockfrostThrough,
   blockfrostUrlServes,
   DEFAULT_PER_SECOND,
   pacedBlockfrost,
@@ -26,6 +27,8 @@ import {
   periodEnd,
   ProtocolFee,
   queueRow,
+  readFailure,
+  type ReadSource,
   vestingUtxos,
   trailCsv,
   trailFileName,
@@ -37,9 +40,10 @@ import {
   type VaultHistory,
   vaultHistory,
   verifyPending,
+  waitForRefill,
 } from "agentic-defi-off-chain";
 
-import { connectWallet, type ConnectedWallet, installedWallets, signAndSubmitPartial } from "./wallet";
+import { connectWallet, type ConnectedWallet, installedWallets, settleWalletCosign, signAndSubmitPartial } from "./wallet";
 
 // The treasury console: what each agent may still spend and what it could lose,
 // the fleet freeze switch, refills waiting for the owner's co-sign, and the
@@ -58,6 +62,9 @@ const blockfrostKey = __PROVIDER_KEYS__.BLOCKFROST_PROJECT_ID ?? "";
 const blockfrostUrl = __PROVIDER_KEYS__.BLOCKFROST_URL ?? "";
 const useBlockfrostUrl = blockfrostUrl !== "" && blockfrostKey !== "" && blockfrostUrlServes(__PROVIDER_KEYS__.BLOCKFROST_NETWORK ?? "", network);
 const koiosKey = __PROVIDER_KEYS__.KOIOS_API_KEY ?? "";
+// Set by vite.config.ts when its dev server relays the Blockfrost URL under
+// /blockfrost with the key added there; the page then holds no key.
+declare const __BLOCKFROST_RELAY__: boolean;
 
 /**
  * Koios answers without an Access-Control-Allow-Origin header, so a browser
@@ -77,6 +84,9 @@ function koiosThroughDevServer(koios: KoiosProvider): KoiosProvider {
 const provider = demeterKey
   ? // Four requests a second, as a CLI process: under the key's limit of five.
     pacedBlockfrost(demeterUrl(network, demeterKey), DEFAULT_PER_SECOND)
+  : __BLOCKFROST_RELAY__
+  ? // The relay paces every page together and owns waiting out a 429.
+    blockfrostThrough(`${location.origin}/blockfrost`, 1)
   : useBlockfrostUrl
   ? blockfrostAt(blockfrostUrl, blockfrostKey, DEFAULT_PER_SECOND)
   : blockfrostKey && !blockfrostUrl
@@ -86,11 +96,24 @@ const provider = demeterKey
     koiosThroughDevServer(new KoiosProvider(network === "mainnet" ? "api" : network, (koiosKey || undefined) as string));
 const providerName = demeterKey
   ? "Demeter (your key)"
+  : __BLOCKFROST_RELAY__
+  ? "Blockfrost-compatible API at BLOCKFROST_URL, through this server (your key stays on the server)"
   : useBlockfrostUrl
   ? "Blockfrost-compatible API at BLOCKFROST_URL (your key)"
   : blockfrostKey && !blockfrostUrl
   ? "Blockfrost (your key)"
   : koiosKey ? "Koios (your key)" : "Koios public API";
+const source: ReadSource = { name: providerName, keyed: providerName !== "Koios public API" };
+/** A failed chain read in one line: its cause, then what to do about it. */
+const readFailureLine = (err: unknown) => {
+  const f = readFailure(err, source);
+  return f.recovery ? `${f.cause} ${f.recovery}` : f.cause;
+};
+/** A history's gaps for people, the provider's refusal that ended it named as readFailure reads it. */
+const gapsOf = (history: VaultHistory) =>
+  history.failure === undefined
+    ? history.gaps
+    : [...history.gaps.slice(0, -1), `the history could not be read to the end: ${readFailureLine(history.failure)}`];
 const input = { provider: provider as unknown as IFetcher & BlockfrostProvider, network };
 
 const explorer = (hash: string) =>
@@ -143,7 +166,7 @@ function trailDownload(name: string, history: VaultHistory): HTMLElement {
     "div",
     {},
     download,
-    history.complete ? "" : h("p", { class: "muted" }, `Not checked as complete: ${history.gaps.join("; ")}.`),
+    history.complete ? "" : h("p", { class: "muted" }, `Not checked as complete: ${gapsOf(history).join("; ").replace(/([^.])$/, "$1.")}`),
   );
 }
 
@@ -275,7 +298,7 @@ function dripSection(vault: Vault, now: number, vesting: Promise<UTxO[]>): HTMLE
       );
     } catch (err) {
       // One unreadable drip must not hide the vault's other figures.
-      box.replaceChildren(h("h4", {}, "Vesting drip"), h("p", { class: "bad" }, `The drip could not be read: ${(err as Error).message}`));
+      box.replaceChildren(h("h4", {}, "Vesting drip"), h("p", { class: "bad" }, `The drip could not be read: ${readFailureLine(err)}`));
     }
   })();
   return box;
@@ -286,6 +309,7 @@ async function feesPanel(d: DeploymentRecord, historyByVault: Map<string, VaultH
   const fee = await protocol.read();
   const spendsByVault = new Map([...historyByVault].map(([name, x]) => [name, x.spends]));
   const incomplete = [...historyByVault].filter(([, x]) => !x.complete).map(([name]) => name);
+  const stopped = [...historyByVault].filter(([, x]) => x.failure !== undefined);
   const all = [...spendsByVault.values()].flat();
   const total = feesByAsset(all);
   const rows = h("ul", { class: "plain" });
@@ -302,7 +326,12 @@ async function feesPanel(d: DeploymentRecord, historyByVault: Map<string, VaultH
     h("h2", {}, "Protocol fees earned"),
     h("p", { class: "big" }, incomplete.length > 0 ? `${headline} (at least: history incomplete)` : headline),
     incomplete.length > 0
-      ? h("p", { class: "bad" }, `The history of ${incomplete.join(", ")} could not be checked as complete, so this total may miss fees.`)
+      ? h(
+          "p",
+          { class: "bad" },
+          `The history of ${incomplete.join(", ")} could not be checked as complete, so this total may miss fees.`,
+          ...stopped.map(([name, x]) => ` ${name}: ${readFailureLine(x.failure)}`),
+        )
       : "",
     h(
       "p",
@@ -397,17 +426,31 @@ function pendingRow(d: DeploymentRecord, file: string, p: PendingCosign, now: nu
   button.addEventListener("click", async () => {
     if (!wallet) return say("Connect the owner's wallet first.");
     if (!v) return;
+    // One check of the request, then at most one dispatch from this press.
+    button.setAttribute("disabled", "");
+    let sent = false;
     try {
       // Sign only what the request says: the transaction itself is checked.
-      const problems = await verifyPending(new Vault(input, v, contextOf(d)), p, await chainTime(provider));
+      const vault = new Vault(input, v, contextOf(d));
+      const problems = await verifyPending(vault, p, await chainTime(provider));
       // The request picked is the queue file; it must name the transaction signed.
       if (file !== p.id || p.id !== p.txHash) problems.push("the request's file does not name its transaction");
-      if (problems.length > 0) return say(`Not signed: ${problems.join("; ")}`);
-      const hash = await signAndSubmitPartial(wallet, p.partialTx, (tx) => provider.submitTx(tx));
-      await fetch(`/api/pending/${file}`, { method: "DELETE" });
-      say(`Submitted ${short(hash)}.`);
+      if (problems.length > 0) {
+        button.removeAttribute("disabled");
+        return say(`Not signed: ${problems.join("; ")}`);
+      }
+      let answered: string | undefined;
+      try {
+        answered = await signAndSubmitPartial(wallet, p.partialTx, (tx) => provider.submitTx(tx), () => (sent = true));
+      } catch (err) {
+        // Before the bytes went, nothing was sent; after, the answer is lost
+        // and the request's own hash is settled from the chain below.
+        if (!sent) throw err;
+      }
+      await settleWalletCosign(p.txHash, answered, () => waitForRefill(provider, p.txHash, vault), () => fetch(`/api/pending/${file}`, { method: "DELETE" }), say);
     } catch (err) {
       say(`Failed: ${failureText(err)}`);
+      if (!sent) button.removeAttribute("disabled");
     }
   });
   return h(
@@ -438,7 +481,7 @@ function walletBar(): HTMLElement {
     const b = h("button", { type: "button" }, `Connect ${name}`);
     b.addEventListener("click", async () => {
       wallet = await connectWallet(name);
-      await render();
+      await load();
     });
     bar.append(b);
   }
@@ -467,7 +510,7 @@ async function render(): Promise<void> {
   // panel's failure may take the freeze control off the page.
   const orError = (title: string, panel: Promise<HTMLElement>) =>
     panel.catch((err: unknown) =>
-      h("section", { class: "card" }, h("h2", {}, title), h("p", { class: "bad" }, `Could not be read: ${err instanceof Error ? err.message : String(err)}`)),
+      h("section", { class: "card read-failure" }, h("h2", {}, title), ...failureParagraphs(err, "Could not be read: ")),
     );
   const [fleet, fees, pending, ...agents] = await Promise.all([
     orError("Fleet", fleetPanel(d)),
@@ -491,6 +534,26 @@ async function render(): Promise<void> {
   );
 }
 
-render().catch((err) => {
-  document.getElementById("app")!.textContent = `Could not load: ${(err as Error).message}`;
-});
+/** Draw the page, or say why it could not be drawn and what to do. */
+async function load(): Promise<void> {
+  try {
+    await render();
+  } catch (err) {
+    document.getElementById("app")!.replaceChildren(
+      h("section", { class: "card read-failure load-failure", role: "alert" }, h("h2", {}, "The console could not load"), ...failureParagraphs(err)),
+    );
+  }
+}
+
+/** A failed read's cause, marked as bad, then what to do about it. */
+function failureParagraphs(err: unknown, lead = ""): HTMLElement[] {
+  const f = readFailure(err, source);
+  return [h("p", { class: "bad" }, `${lead}${f.cause}`), ...(f.recovery ? [h("p", {}, ...asCode(f.recovery))] : [])];
+}
+
+void load();
+
+/** Text with the names an operator types (keys, files, commands) set as code. */
+function asCode(text: string): (Node | string)[] {
+  return text.split(/(\b[A-Z][A-Z_]{3,}\b|\.env\.local|\.env\.example|just frontend)/).map((part, i) => (i % 2 === 1 ? h("code", {}, part) : part));
+}

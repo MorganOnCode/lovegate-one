@@ -6,6 +6,10 @@ date: "12 December 2026, 15:30 UTC (22:30 Bangkok)"
 
 # Latest takeaway (13 Dec 2026)
 
+**13 Dec 07:05 reading** (details in `snapshots/2026-12-13-0705Z.md`): 215 of 277 queried builder-watch repositories pushed in the last 48 h and 174 in the last 24 h; only AgentVault pushed again among the agent-spending entries since 04:38. The six core rivals' README test and demo figures match this report, and no material change is established. ZyeL13/sentinel-wallet is new and unrated. The 04:38 reading follows.
+
+**04:38 reading:**
+
 Builder-watch lists 279 repositories; 140 of them pushed on 11 Dec and again in the last 24 hours (read 13 Dec 04:38 UTC). Sixteen entries besides LG1 offer agent spending limits or agent treasuries, and, of the nine entries on the captain's pasted list that SCR-279 assessed, four compete directly and seriously: SAFI, Tope, MANDATE and Citax Vault. Ulysses is also a leading rival in the wider comparison. LG1 trails them on test depth, mutation testing, a real-model injection run and GitHub freshness. Only Hyperfluid, which is not an agent-limits entry, reports a mainnet stream (10 USDM, 12 Dec); no agent-limits entry claims mainnet. Details are in the update section below. Everything under "12 Dec baseline" is yesterday's report and is not rewritten.
 
 # Overall executive summary (12 Dec baseline)
@@ -54,12 +58,14 @@ This section adds the builder-watch sweep to the 12 Dec report below. Every figu
 
 "Regular" means a push on 11 Dec and another after 12 Dec 04:38 UTC. Of 196 repositories pushed on 11 Dec in the snapshot, 25 of the 165 pushed in the last 24 h had no 11 Dec push, which leaves 140.
 
-| Measure | Count of 279 | Cut-off (UTC) |
-|---|---|---|
-| Pushed in the last 48 h | 211 | since 11 Dec 04:38 |
-| Pushed in the last 24 h | 165 | since 12 Dec 04:38 |
-| Regular (11 Dec and last 24 h) | 140 | both |
-| No push in 48 h | 68 | before 11 Dec 04:38 |
+| Measure | Count of 279 (read 04:38) | Cut-off (UTC) | Count (read 07:05 to 07:16) | Cut-off (UTC), anchored at 07:05 |
+|---|---|---|---|---|
+| Pushed in the last 48 h | 211 | since 11 Dec 04:38 | 215 | since 11 Dec 07:05 |
+| Pushed in the last 24 h | 165 | since 12 Dec 04:38 | 174 | since 12 Dec 07:05 |
+| Regular (11 Dec and last 24 h) | 140 | both | Unknown | no 11 Dec push evidence kept |
+| No push in 48 h | 68 | before 11 Dec 04:38 | 62 | before 11 Dec 07:05 |
+
+The 07:05 column counts 277 of the 279 listed repositories; two returned no search result. Per-repository push times are in `snapshots/pushed-2026-12-13-0705Z.json`, and the reading is described in `snapshots/2026-12-13-0705Z.md`. Collection ran 07:05 to 07:16, so seven pushes after the anchor are counted. The windows move with the read time, so the columns are not like-for-like growth.
 
 Kickoff was 10 Dec 12:00 UTC.
 
@@ -161,6 +167,8 @@ Last GitHub push across the agent-spending group (read 13 Dec 04:38 UTC; nine ri
 - LG1's landing page marked the guardian freeze "coming", which reads as unfinished next to rivals that ship a kill switch.
 
 ## Newly seen since the 12 Dec report
+
+**Read 13 Dec 07:05 UTC:** [ZyeL13/sentinel-wallet](https://github.com/ZyeL13/sentinel-wallet) (agent spending authority, last push 13 Dec 04:04) is not on builder-watch's list or the 04:38 roster; only its description, commit list and its own commit text were read, so it is unrated. Detail in `snapshots/2026-12-13-0705Z.md`.
 
 SAFI, Tope (created 11 Dec 13:14), Mandate by edycutjong (created 11 Dec 12:51), Ulysses, MANDATE, AgentSpend, Agent-Leash, Huar, DalloPay and AgentVault were judged new against LG1's README, not against the 12 Dec report, which the builder-watch run could not open. SAFI, Ulysses, Tope, Mandate, DalloPay and Citax Vault already appear in the 12 Dec sections below, so check those before calling them new. The activity counts and the solutions table are new.
 

@@ -10,11 +10,14 @@ import {
   serializeRewardAddress,
   signedKeyHashes,
   TxBuilder,
+  type Signer,
+  type UTxO,
   type TxWallet,
   utxosAfter,
 } from "@meshsdk/core";
 
 import { readAddressUTxOs } from "./providers.js";
+import { ClientRefusal, type Refusal } from "./refusal.js";
 import {
   budgetLeft,
   type SpendQuote,
@@ -51,6 +54,31 @@ export type PendingCosign = {
 };
 
 /** Whether `id` has the one form a pending co-sign id takes. */
+/**
+ * The CLI's exit codes for a co-sign it refused before anything was signed:
+ * the request does not match its transaction or has expired, or the id names
+ * no request. The owner signer tells the page nothing was sent only on these
+ * codes, never on the command's words, which a provider's error could echo.
+ */
+export const PRE_SIGN_EXIT = { mismatch: 3, notARequest: 4 } as const;
+
+/**
+ * The CLI's exit code when the deployment record names another fleet than
+ * the one its caller checked (CARDANO_INIT_EXPECT_FLEET). Read at the start of
+ * a command, nothing was signed yet; read later, a step may already be on chain.
+ */
+export const FLEET_CHANGED_EXIT = 5;
+
+/** A co-sign refused before signing; `exitCode` is the CLI's exit code for it. */
+export class RefusedBeforeSigning extends Error {
+  constructor(
+    message: string,
+    readonly exitCode: (typeof PRE_SIGN_EXIT)[keyof typeof PRE_SIGN_EXIT],
+  ) {
+    super(message);
+  }
+}
+
 export function isPendingId(id: string): boolean {
   return /^[0-9a-f]{64}$/.test(id);
 }
@@ -134,7 +162,7 @@ export async function floatHoldings(vault: Vault): Promise<{ budget: bigint; lov
 export class AgentClient {
   constructor(
     readonly vault: Vault,
-    readonly wallet: TxWallet,
+    readonly wallet: TxWallet & Signer,
     readonly opts: {
       /** Where refills that need the owner's co-sign are handed over. */
       onCosign?: (p: PendingCosign) => Promise<void>;
@@ -158,7 +186,7 @@ export class AgentClient {
   async status(): Promise<AgentStatus> {
     const now = await chainTime(this.vault.input.provider);
     const v = await this.vault.read();
-    if (!v) throw new Error(`Vault ${this.vault.deployment.name} is closed or not created`);
+    if (!v) throw new ClientRefusal("vault-closed", `Vault ${this.vault.deployment.name} is closed or not created`);
     const float = await this.floatHoldings();
     const left = budgetLeft(this.vault.deployment, v.state, now);
     const fleet = await this.vault.fleet.read();
@@ -177,9 +205,18 @@ export class AgentClient {
     };
   }
 
-  /** The quote for a refill of `amount`: what leaves the vault, fee included. */
-  async refillCost(amount: bigint): Promise<SpendQuote> {
-    return this.vault.quote(amount);
+  /**
+   * The quote for a refill of `amount`: what leaves the vault, fee included.
+   * Priced from `fees` when given, so the quote and a refill built from the
+   * same snapshot agree even if the fee Settings change in between.
+   */
+  async refillCost(amount: bigint, fees?: FeeSnapshot): Promise<SpendQuote> {
+    return this.vault.quote(amount, {}, fees);
+  }
+
+  /** One read of the protocol's fee Settings, for `refillCost` and `requestRefill`. */
+  async feeSettings(): Promise<FeeSnapshot> {
+    return this.vault.protocol.fetch();
   }
 
   /**
@@ -188,14 +225,26 @@ export class AgentClient {
    * owner; otherwise it is submitted at once.
    */
   async requestRefill(amount: bigint, fees?: FeeSnapshot): Promise<RefillResult> {
-    return this.sendRefill(amount, await this.vault.prepareSpend(this.wallet, amount, { fees }));
+    return this.sendRefill(amount, await this.vault.prepareSpend(await this.floatPayer(), amount, { fees }));
+  }
+
+  /**
+   * The float as the payer of a build: its change address, and its outputs
+   * as the vault's chain provider lists them now, the reader that saw the
+   * agent's last transaction land. The wallet's own read can come from
+   * another reader still listing an input that transaction spent, and the
+   * node refuses a build that spends it again. The wallet signs the build.
+   */
+  private async floatPayer(changeAddress?: string): Promise<{ changeAddress: string; utxos: UTxO[] }> {
+    const address = changeAddress ?? (await new TxBuilder({ network: this.vault.input.network, provider: this.vault.input.provider }).readPayer(this.wallet)).changeAddress;
+    return { changeAddress: address, utxos: await readAddressUTxOs(this.vault.input.provider, address) };
   }
 
   private async sendRefill(
     amount: bigint,
     { built, quote, validUntil }: { built: BuiltTx; quote: SpendQuote; validUntil: number },
   ): Promise<RefillResult> {
-    await built.sign();
+    await built.sign({ signers: this.wallet });
     if (built.missing.some((k) => k.keyHash === this.vault.deployment.owner)) {
       const pending: PendingCosign = {
         id: built.txHash,
@@ -234,24 +283,28 @@ export class AgentClient {
   async pay(to: string, amount: bigint, wait: (txHash: string) => Promise<void>): Promise<PayResult> {
     const d = this.vault.deployment;
     const net = networkConfig(this.vault.input.network);
-    if (!to.startsWith(net.networkId === 0 ? "addr_test1" : "addr1")) throw new Error(`${to} is not an address on this network`);
+    if (!to.startsWith(net.networkId === 0 ? "addr_test1" : "addr1")) throw new ClientRefusal("network", `${to} is not an address on this network`);
     const builder = () => new TxBuilder({ network: this.vault.input.network, provider: this.vault.input.provider });
     const payParts = [output({ address: to, value: [{ unit: this.unit, quantity: amount.toString() }] })];
-    const payer = await builder().readPayer(this.wallet);
+    // One read of the float: the payment's affordability, the refill built
+    // for it and the check of the float after that refill all use it.
+    const floatNow = await this.floatPayer();
+    const payer = await builder().readPayer(floatNow);
     // What the payment lacks from these float outputs, or null when it builds.
     const lacks = async (utxos: typeof payer.utxos): Promise<InsufficientFundsDetails | null> => {
       try {
         await builder().build(payParts, { payer: { changeAddress: payer.changeAddress, utxos } });
         return null;
       } catch (err) {
-        const e = err as { code?: string; details?: InsufficientFundsDetails };
+        const e = err as { code?: string; message?: string; details?: InsufficientFundsDetails };
         if (e.code === "INSUFFICIENT_FUNDS" && e.details) return e.details;
+        if (e.code === "OUTPUT_BELOW_MIN_COIN") Object.assign(err as object, { refusal: { rule: "payment-minimum", by: "client", why: String(e.message) } satisfies Refusal });
         throw err;
       }
     };
     const refillable = (l: InsufficientFundsDetails) => {
       if (l.unit !== this.unit) {
-        throw new Error(`The float lacks ${l.missing} ${l.unit} for this payment, which a refill of ${this.unit} cannot add`);
+        throw new ClientRefusal("float-asset", `The float lacks ${l.missing} ${l.unit} for this payment, which a refill of ${this.unit} cannot add`);
       }
       return l.missing;
     };
@@ -263,7 +316,7 @@ export class AgentClient {
       const params = await this.vault.input.provider.fetchProtocolParameters(Number.NaN);
       const now = await chainTime(this.vault.input.provider);
       const v = await this.vault.read();
-      if (!v) throw new Error(`Vault ${d.name} is closed or not created`);
+      if (!v) throw new ClientRefusal("vault-closed", `Vault ${d.name} is closed or not created`);
       const left = budgetLeft(d, v.state, now);
       // An ADA vault keeps its continuation's minimum ADA; a token vault's ADA
       // never moves on a spend.
@@ -274,27 +327,36 @@ export class AgentClient {
             })
           : 0n;
       const spendable = v.balance - keep;
-      const fits = async (want: bigint) => {
-        const q = await this.vault.quote(want, {}, fees);
-        return q.outflow <= left && q.outflow <= spendable;
-      };
-      const float = (await this.floatHoldings()).budget;
+      const outflow = async (want: bigint) => (await this.vault.quote(want, {}, fees)).outflow;
+      // Sized from the same float outputs the refill is built and checked on.
+      const float = floatNow.utxos
+        .flatMap((u) => u.output.amount)
+        .filter((a) => a.unit === this.unit)
+        .reduce((sum, a) => sum + BigInt(a.quantity), 0n);
       const target = this.opts.floatTarget !== undefined && this.opts.floatTarget > float ? this.opts.floatTarget - float : 0n;
-      let want = target > missing && (await fits(target)) ? target : missing;
+      let want = missing;
+      if (target > missing) {
+        const o = await outflow(target);
+        if (o <= left && o <= spendable) want = target;
+      }
       // The refill's own network fee comes out of the float too, so the first
       // try can fall short by about that much: add what is still lacking.
       for (let attempt = 0; ; attempt++) {
-        if (!(await fits(want))) {
-          throw new Error(`A refill of ${want} ${this.unit} with its fee exceeds the budget left this period (${left}) or what the vault can pay (${spendable})`);
+        const o = await outflow(want);
+        if (o > left || o > spendable) {
+          throw new ClientRefusal(
+            o > left ? "budget-per-period" : "vault-balance",
+            `A refill of ${want} ${this.unit} with its fee exceeds the budget left this period (${left}) or what the vault can pay (${spendable})`,
+          );
         }
-        const prepared = await this.vault.prepareSpend(this.wallet, want, { fees });
+        const prepared = await this.vault.prepareSpend(floatNow, want, { fees });
         const after = utxosAfter(payer.utxos, prepared.built, (o) => o.address === payer.changeAddress);
         const still = await lacks(after);
         if (!still) {
           refill = await this.sendRefill(want, prepared);
           break;
         }
-        if (attempt === 2) throw new Error(`After a refill of ${want} the float would still lack ${still.missing} ${still.unit}`);
+        if (attempt === 2) throw new ClientRefusal("float-shortfall", `After a refill of ${want} the float would still lack ${still.missing} ${still.unit}`);
         want += refillable(still);
       }
       if (refill.status === "needs-cosign") return { status: "needs-cosign", pending: refill.pending };
@@ -307,8 +369,8 @@ export class AgentClient {
         return { status: "refill-unconfirmed", refill, reason: err instanceof Error ? err.message : String(err) };
       }
     }
-    const built: BuiltTx = await builder().build(payParts, { payer: this.wallet });
-    await built.sign();
+    const built: BuiltTx = await builder().build(payParts, { payer: await this.floatPayer(payer.changeAddress) });
+    await built.sign({ signers: this.wallet });
     await built.submit();
     return { status: "paid", txHash: built.txHash, refill };
   }
@@ -459,6 +521,25 @@ export async function verifyPending(vault: Vault, pending: PendingCosign, now: n
 }
 
 /**
+ * After the owner's co-sign of queued request `request` went to the submitter,
+ * which answered `answered`: the queue entry, the agent's sign that the refill
+ * still waits, goes only once the chain shows the request's own transaction
+ * where the agent's next spend reads (`ready`). That transaction is what was
+ * checked and signed, so a submitter naming another one retires nothing by it.
+ */
+export async function retireCosigned(
+  request: string,
+  answered: string,
+  ready: (txHash: string) => Promise<void>,
+  remove: () => void,
+  say: (line: string) => void,
+): Promise<void> {
+  if (answered !== request) say(`the submitter answered ${answered}, not the signed request ${request}; waiting for ${request} itself`);
+  await ready(request);
+  remove();
+}
+
+/**
  * The owner's side of a pending refill: check it against the transaction
  * (see `verifyPending`), then add the owner's signature and submit. Works with
  * any wallet whose `signTx(tx, partial)` returns the full transaction (Mesh's
@@ -475,7 +556,7 @@ export async function cosignAndSubmit(
   // inside a queue file is the agent's word, the transaction's own hash is not.
   const txId = core.deserializeTx(pending.partialTx).getId();
   if (selectedId !== txId) problems.push(`the selected request ${selectedId} is not the transaction ${txId}`);
-  if (problems.length > 0) throw new Error(`Refusing to co-sign: ${problems.join("; ")}`);
+  if (problems.length > 0) throw new RefusedBeforeSigning(`Refusing to co-sign: ${problems.join("; ")}`, PRE_SIGN_EXIT.mismatch);
   const signed = await ownerWallet.signTx(pending.partialTx, true);
   return ownerWallet.submitTx(signed);
 }

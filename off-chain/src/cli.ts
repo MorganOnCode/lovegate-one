@@ -2,21 +2,22 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 
 import { type BuiltTx, type MeshWallet, type NetworkInput, output, ScriptEvaluationError, type ScriptFailure, TxBuilder } from "@meshsdk/core";
 
-import { AgentClient, cosignAndSubmit, floatHoldings, type PendingCosign } from "./agent.js";
+import { AgentClient, cosignAndSubmit, FLEET_CHANGED_EXIT, floatHoldings, type PendingCosign, RefusedBeforeSigning, retireCosigned } from "./agent.js";
 import { hasBundledBlueprint } from "./blueprint.js";
 import { Drip, dripSummary, releasable } from "./drip.js";
 import { trailFileName, trailFiles, vaultHistory } from "./history.js";
 import { contextOf, type DeploymentRecord, fleetOf } from "./deployment.js";
 import { dripRegisteredLabel, networkIdOf, settingsPinsOf, vaultPinsOf } from "./verify.js";
+import { recordOffOriginal, recordOffTarget } from "./demo/live-boundary.js";
 import {
   type ChainProvider,
   createProvider,
   deploymentName,
   describeConnection,
   ensureAgentKey,
+  FleetChanged,
   loadAgentKeys,
   loadDeployment,
-  failAndExit,
   loadEnv,
   newMnemonic,
   pendingPath,
@@ -30,6 +31,7 @@ import {
   waitForTx,
   walletFromMnemonic,
 } from "./node.js";
+import { failureText, unknownSubmitHash } from "./providers.js";
 import {
   ADA_BUDGET,
   assertFeeConfigValid,
@@ -90,7 +92,21 @@ function record(c: Ctx): DeploymentRecord {
   const name = deploymentName(c.env);
   const d = loadDeployment(name);
   if (!d) throw new Error(`No deployment for ${name} yet: run protocol-init and fleet-init first`);
+  const off = offTarget(d);
+  // Read before anything is built: a refusal here signed nothing, and says so by its exit code.
+  if (off) throw new FleetChanged(`${off}; nothing was signed`, FLEET_CHANGED_EXIT);
   return d;
+}
+
+/**
+ * When the owner signer runs a command for a press, it names the fleet (and
+ * the vault, for a vault's own action) the press was made for. The record is
+ * checked against them before anything is built, and again before a
+ * confirmed transaction is written into it: a record replaced in between is
+ * another fleet's, and gets neither the signature nor the bookkeeping.
+ */
+function offTarget(d: DeploymentRecord | null): string | null {
+  return recordOffTarget(d, { fleet: process.env.CARDANO_INIT_EXPECT_FLEET, vault: process.env.CARDANO_INIT_EXPECT_VAULT });
 }
 
 /**
@@ -100,6 +116,10 @@ function record(c: Ctx): DeploymentRecord {
  */
 function logTx(d: DeploymentRecord, label: string, txHash: string, change: (current: DeploymentRecord) => void = () => {}): void {
   const saved = updateDeployment(d.network, (current) => {
+    // Checked on the record as it is on disk: a press's command never makes
+    // a missing one again from its own copy.
+    const off = offTarget(current);
+    if (off) throw new Error(`${off}; the confirmed transaction ${txHash} is not written into it`);
     const next = current ?? d;
     change(next);
     next.txs.push({ label, txHash, at: new Date().toISOString() });
@@ -130,10 +150,19 @@ function vaultOf(c: Ctx, d: DeploymentRecord, name: string): Vault {
   return new Vault(c.input, v, contextOf(d));
 }
 
+// The owner signer passes "stage:" lines to the hosted console as a
+// transaction's progress (demo/owner-signer.ts receiptOf). "confirmed" is
+// printed as soon as the chain shows the transaction, before any local file
+// is written, so a failed write afterwards cannot make a transaction on chain
+// read as unconfirmed.
 async function send(c: Ctx, built: BuiltTx, address?: string): Promise<string> {
+  console.log("  stage: built");
   await built.sign();
+  console.log(`  stage: signed ${built.txHash}`);
   await built.submit();
+  console.log(`  stage: sent ${built.txHash}`);
   await waitForTx(c.provider, built.txHash, address);
+  console.log(`  stage: confirmed ${built.txHash}`);
   return built.txHash;
 }
 
@@ -165,7 +194,9 @@ async function proposeAndApply<P extends { built: BuiltTx; applyAfter: number }>
 ): Promise<void> {
   const p = await propose();
   logConfirmed(d, `${label} (propose)`, await send(c, p.built));
-  process.stdout.write(`  waiting until ${new Date(p.applyAfter).toISOString()} to apply`);
+  // A whole line, so a reader of the output line by line (the owner signer)
+  // sees the wait when it starts, not when it ends.
+  console.log(`  waiting until ${new Date(p.applyAfter).toISOString()} to apply`);
   while ((await chainTime(c.provider)) < p.applyAfter) {
     process.stdout.write(".");
     await new Promise((r) => setTimeout(r, 5000));
@@ -341,6 +372,19 @@ const commands: Record<string, (c: Ctx, args: string[]) => Promise<void>> = {
   },
 
   /**
+   * deposit <name> <ada>: the owner adds whole ADA to an ADA vault. The vault
+   * takes deposits from anyone; this one is signed with the owner's key.
+   */
+  async deposit(c, [name, amount]) {
+    if (!name || !amount || !/^\d{1,4}$/.test(amount)) throw new Error("usage: deposit <name> <whole ADA>");
+    const d = record(c);
+    const vault = vaultOf(c, d, name);
+    if (vault.deployment.budget.policyId !== "") throw new Error(`${name} budgets a token; deposit adds ADA to ADA vaults only`);
+    const built = await vault.deposit(await ownerWallet(c), [{ unit: "lovelace", quantity: toLovelace(amount).toString() }]);
+    logTx(d, `vault ${name} deposit of ${amount} ADA`, await send(c, built, vault.address));
+  },
+
+  /**
    * trail <name> [dir]: the vault's disbursement trail, every confirmed
    * disbursement from the vault read from the chain, written as CSV and JSON
    * (default directory: trails/<network>). A refill names the float as its
@@ -459,10 +503,45 @@ const commands: Record<string, (c: Ctx, args: string[]) => Promise<void>> = {
     const d = record(c);
     const path = pendingPath(d, id ?? "");
     const p = JSON.parse(readFileSync(path, "utf-8")) as PendingCosign;
-    const hash = await cosignAndSubmit(await ownerWallet(c), vaultOf(c, d, p.vault), p, id!);
-    await waitForTx(c.provider, hash);
-    rmSync(path);
-    logTx(d, `owner co-signed refill ${p.id}`, hash);
+    const vault = vaultOf(c, d, p.vault);
+    const owner = await ownerWallet(c);
+    console.log("  stage: built");
+    const answered = await cosignAndSubmit(
+      {
+        signTx: async (tx, partial) => {
+          const signed = await owner.signTx(tx, partial);
+          console.log(`  stage: signed ${p.id}`);
+          return signed;
+        },
+        submitTx: (tx) => owner.submitTx(tx),
+      },
+      vault,
+      p,
+      id!,
+    );
+    console.log(`  stage: sent ${id}`);
+    // The live agent removes a request it sees landed after its expiry. The
+    // chain's answer is printed before the queue file is touched, so a failed
+    // removal never hides that the refill landed.
+    await retireCosigned(
+      id!,
+      answered,
+      async (h) => {
+        await waitForRefill(c.provider, h, vault);
+        console.log(`  stage: confirmed ${h}`);
+      },
+      () => {
+        // Removed from the queue of the record as it is now, only while that
+        // is still the fleet (and vault) the command was checked for; the
+        // confirmed hash is already printed either way.
+        const current = loadDeployment(deploymentName(c.env));
+        const off = recordOffOriginal(current, d, { fleet: process.env.CARDANO_INIT_EXPECT_FLEET, vault: process.env.CARDANO_INIT_EXPECT_VAULT });
+        if (off) throw new Error(`${off}; the confirmed refill ${id} stays in its queue`);
+        rmSync(pendingPath(current!, id!), { force: true });
+      },
+      console.log,
+    );
+    logTx(d, `owner co-signed refill ${p.id}`, id!);
   },
 
   async freeze(c) {
@@ -602,4 +681,11 @@ async function main(): Promise<void> {
   await run(await context(), args);
 }
 
-main().catch(failAndExit);
+main().catch((err) => {
+  // A submit the provider answered 429 and the chain did not show: one line
+  // the owner signer passes on, naming the hash to check before acting again.
+  const unknown = unknownSubmitHash(err);
+  if (unknown) console.error(`outcome unknown: ${unknown}`);
+  console.error(failureText(err));
+  process.exit(err instanceof RefusedBeforeSigning || err instanceof FleetChanged ? err.exitCode : 1);
+});

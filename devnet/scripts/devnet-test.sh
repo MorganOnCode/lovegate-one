@@ -79,7 +79,10 @@ stop_devnet() {
   # or refuse would only wait for a start that is over.
   # Only a lookup that finds no such file is a removed record, not one that
   # fails for lack of access (scripts/proc-start.sh).
+  # The launch has ended, so the ID.cancel this caller wrote and the
+  # ID.refused a launch refusing after it registered leaves are stale.
   if [ -n "$REGISTERED" ] && absent "$rec"; then
+    rm -f "$rec.cancel" "$rec.refused"
     echo "The devnet launch was already stopped and its record removed."
     return 0
   fi

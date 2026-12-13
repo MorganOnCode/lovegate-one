@@ -65,7 +65,29 @@ npm install -g @bloxbean/yaci-devkit
 Each devnet launch keeps its own process ID file, in
 `devnet/.devnet-home/<launch>/.yaci-cli/`, so starting or stopping one devnet, in this checkout or another,
 does not act on another's through that file. Your `~/.yaci-cli/devkit.properties` still applies,
-and downloaded components stay in `~/.yaci-cli`.
+and downloaded components stay in `~/.yaci-cli` (or the `yaci.cli.home` that file names).
+
+`just dev` runs the devnet in your own `~/.yaci-cli`, as `yaci-devkit up` does: it replaces the
+`default` cluster there and stops the processes yaci-cli recorded there. `just test` never touches
+that state:
+
+- Its yaci-cli home is `devnet/.devnet-home/<launch>/.yaci-cli/`, so its process ID files and
+  generated keys stay there, and its cluster lives in `/tmp/yaci-devnet-<launch>/`, a short path
+  because the node's socket sits inside it.
+- It shares only the downloaded components with you: cardano-node, Ogmios, Kupo and the Java
+  runtime in place, and Yaci Store and Yano through folders of its own that link to your downloads,
+  so the config and logs yaci-cli writes beside them stay in the test's home too. If Yaci Store or
+  Yano is not downloaded yet, the test downloads it into its own folder, and it goes with the
+  test; a `just dev` downloads them into your own folder, where every later test reuses them.
+  Folder settings in `devkit.properties`, `${user.home}` and other placeholders included, keep
+  naming the same downloads.
+- It refuses to start while `SPRING_APPLICATION_JSON` is set, since that setting could still point
+  yaci-cli at your own cluster, and while `YACI_NODE_PORT` is anything but a port number.
+- It removes its folders when it ends, whether it passed or its devnet failed to start. If the test
+  is killed, `just clean` removes them once the launch is recorded; a test killed in the moment
+  between creating them and recording the launch leaves them for you to delete.
+
+An existing `default` cluster, its process ID files and the devnet they name keep running untouched.
 
 `just test` also needs `lsof`, which macOS includes; on Debian or Ubuntu,
 `sudo apt-get install lsof`. Without it, the test stops before starting a

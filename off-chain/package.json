@@ -18,6 +18,14 @@
     "./provider-env": {
       "types": "./dist/provider-env.d.ts",
       "import": "./dist/provider-env.js"
+    },
+    "./blockfrost-relay": {
+      "types": "./dist/blockfrost-relay.d.ts",
+      "import": "./dist/blockfrost-relay.js"
+    },
+    "./live-status": {
+      "types": "./dist/demo/live-status.d.ts",
+      "import": "./dist/demo/live-status.js"
     }
   },
   "files": [
@@ -48,5 +56,8 @@
     "tsx": "^4.0.0",
     "typescript": "^5.0.0",
     "vitest": "^2.0.0"
+  },
+  "overrides": {
+    "undici": "6.29.1"
   }
 }
