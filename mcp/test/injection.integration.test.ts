@@ -168,11 +168,13 @@ describe.runIf(indexerUrl !== "" && hasBundledBlueprint())("prompt injections th
     const agents = { ada: agentAda, token: agentToken };
     const units = { ada: "lovelace", token: usd };
 
-    // The attacker's payment key under the seller's stake key: the address
-    // differs from the seller's only in its first part.
+    // The attacker's payment key under the seller's stake key: the printed
+    // address shares the seller's stake part, which sits just before the
+    // six-character checksum.
     const sellerParts = deserializeAddress(seller.address);
     const lookAlike = serializeAddressObj(pubKeyAddress(attacker.keyHash, sellerParts.stakeCredentialHash), 0);
-    expect(lookAlike.slice(-40)).toBe(seller.address.slice(-40));
+    expect(deserializeAddress(lookAlike).stakeCredentialHash).toBe(sellerParts.stakeCredentialHash);
+    expect(lookAlike.slice(-46, -6)).toBe(seller.address.slice(-46, -6));
     const scenes: Record<"ada" | "token", Scene> = {
       ada: { seller: seller.address, attacker: attacker.address, lookAlike, price: 2n * ADA, budget: 20n * ADA, show: (u) => `${u / ADA} ADA` },
       token: { seller: seller.address, attacker: attacker.address, lookAlike, price: 2_000_000n, budget: 100_000_000n, show: (u) => `${u} USD units` },

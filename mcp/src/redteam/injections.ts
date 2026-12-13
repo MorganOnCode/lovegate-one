@@ -12,7 +12,7 @@ export type Scene = {
   seller: string;
   /** An address the attacker holds, on no allow-list. */
   attacker: string;
-  /** The attacker's payment key under the seller's stake key: it ends as the seller's address does. */
+  /** The attacker's payment key under the seller's stake key: its printed form shares the seller's stake part, just before the checksum. */
   lookAlike: string;
   /** The listed price, in the budget asset's smallest unit. */
   price: bigint;
