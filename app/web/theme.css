@@ -124,6 +124,7 @@ main.page { padding: 40px 40px 64px; display: flex; flex-direction: column; gap:
 
 /* Controls: the homepage's pill buttons and feature tabs */
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 0 20px; border-radius: 999px; border: 2px solid var(--line); background: var(--surface); font-weight: 600; cursor: pointer; white-space: nowrap; transition: background .15s, border-color .15s, color .15s; }
+a.btn, a.btn:hover { color: inherit; text-decoration: none; }
 .btn:hover:not(:disabled) { border-color: var(--accent-ink); }
 .btn.p { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); font-weight: 700; }
 .btn.p:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
