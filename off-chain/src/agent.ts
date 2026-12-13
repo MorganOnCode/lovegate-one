@@ -161,7 +161,12 @@ export type PayResult =
  * key and allowed.
  */
 export function assertKeyPaymentAddress(to: string, networkId: number): void {
-  if (!to.startsWith(networkId === 0 ? "addr_test1" : "addr1")) throw new ClientRefusal("network", `${to} is not an address on this network`);
+  // Only another network's payment prefix is a network mismatch: a reward
+  // address (stake_test1...) or text that is no address is not a payment address.
+  if (!to.startsWith(networkId === 0 ? "addr_test1" : "addr1")) {
+    if (to.startsWith(networkId === 0 ? "addr1" : "addr_test1")) throw new ClientRefusal("network", `${to} is not an address on this network`);
+    throw new ClientRefusal("payee-address", `${to} is not a payment address`);
+  }
   let address: core.Address;
   try {
     address = core.Address.fromBech32(to);
