@@ -267,6 +267,10 @@ function OverviewPage({ account, config, walletName, setWalletName }: { account:
   }
   async function launch() {
     if (!reachable(config) || !data?.networkClock || !walletName) return setFail("Pick the wallet that signs in Settings first.");
+    // On a public network the shared fee settings come from LG1's operator wallet.
+    if (!data.protocol && config.network !== "devnet" && config.operatorAddress !== account.address) {
+      return setFail("LG1's fee settings on this network launch from the operator's wallet first. Your fleet launch opens once they are live.");
+    }
     setFail("");
     setLaunching(true);
     try {

@@ -16,15 +16,19 @@ export type AppConfig = {
   indexerUrl: string | null;
   // Server-only: the key is added by the relay and never sent to a browser.
   relay?: { url: string; key: string } | null;
+  // On a public network only this address may launch the shared fee settings,
+  // whose treasury receives every vault's protocol fee (APP_OPERATOR_ADDRESS).
+  operatorAddress?: string | null;
 };
 
 export function loadConfig(): AppConfig {
   // The root connection files and the provider file, never off-chain/.env.local.
   const env = loadEnv(demoEnvFiles());
+  const operatorAddress = (process.env.APP_OPERATOR_ADDRESS ?? "").trim() || null;
   const yaci = env.provider.kind === "yaci" ? env.provider : null;
   if (yaci) {
     if (!isLoopback(yaci.url)) return off(env, "INDEXER_URL is not on this machine. Chain writes stay off.");
-    return { env, provider: createProvider(env.provider), chainWrites: true, reason: "Local devnet.", indexerUrl: yaci.url, relay: null };
+    return { env, provider: createProvider(env.provider), chainWrites: true, reason: "Local devnet.", indexerUrl: yaci.url, relay: null, operatorAddress };
   }
   if (env.network === "mainnet") return off(env, "LG1 runs on test networks only. Chain writes stay off on mainnet.");
   if (env.provider.kind === "blockfrost-url") {
@@ -35,6 +39,7 @@ export function loadConfig(): AppConfig {
       reason: `Live on ${env.network}.`,
       indexerUrl: null,
       relay: { url: env.provider.url, key: env.provider.key },
+      operatorAddress,
     };
   }
   return off(env, "Chain writes need a local devnet (INDEXER_URL) or a Blockfrost URL and key on this server (BLOCKFROST_URL, BLOCKFROST_PROJECT_ID).");

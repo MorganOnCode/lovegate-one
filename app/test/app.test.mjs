@@ -45,8 +45,7 @@ after(async () => {
   await close();
 });
 
-async function signedSession() {
-  const words = MeshWallet.brew();
+async function signedSession(words = MeshWallet.brew()) {
   const list = Array.isArray(words) ? words : words.split(" ");
   const wallet = new MeshWallet({ networkId: 0, key: { type: "mnemonic", words: list } });
   const address = await wallet.getChangeAddress();
@@ -532,6 +531,8 @@ describe("preprod chain writes", () => {
     let upstream;
     let relayUrl = "";
     let closeRelay = async () => {};
+    const operatorWords = MeshWallet.brew();
+    let operator = "";
     const BLOCK = { hash: "4ebf5ca0bce4e5c9aa4fc4f7d0b6d1e2c3f4a5b6c7d8e9f00112233445566778", slot: 108_000_000, height: 4_100_000, epoch: 230 };
 
     before(async () => {
@@ -542,6 +543,7 @@ describe("preprod chain writes", () => {
       });
       await new Promise((done) => upstream.listen(0, "127.0.0.1", done));
       const base = `http://127.0.0.1:${upstream.address().port}/api/v0`;
+      operator = await new MeshWallet({ networkId: 0, key: { type: "mnemonic", words: Array.isArray(operatorWords) ? operatorWords : operatorWords.split(" ") } }).getChangeAddress();
       const started = await start({
         port: 0,
         dbPath: join(mkdtempSync(join(tmpdir(), "app-relay-")), "app.sqlite"),
@@ -553,6 +555,7 @@ describe("preprod chain writes", () => {
           reason: "Live on preprod.",
           indexerUrl: null,
           relay: { url: base, key: KEY },
+          operatorAddress: operator,
         },
       });
       relayUrl = started.url;
@@ -581,15 +584,48 @@ describe("preprod chain writes", () => {
       assert.equal(seen.length, before);
     });
 
-    it("relays a signed-in owner's read with the key added on the server", async () => {
+    async function sessionOn(words) {
       const saved = url;
       url = relayUrl;
-      let cookie;
       try {
-        ({ cookie } = await signedSession());
+        return await signedSession(words);
       } finally {
         url = saved;
       }
+    }
+
+    // Intent: the captain's choice on the review that only the operator's
+    // address may launch the shared preprod fee settings.
+    it("refuses fee settings on preprod from any account but the operator's", async () => {
+      const { cookie, address } = await sessionOn();
+      const res = await fetch(`${relayUrl}/api/chain/protocol`, {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({ txHash: "ab".repeat(32), deployment: { applyDelay: 86_400_000 }, treasury: address }),
+      });
+      assert.equal(res.status, 403);
+    });
+
+    it("lets the operator past that check, with its own address as treasury", async () => {
+      const { cookie, address } = await sessionOn(operatorWords);
+      assert.equal(address, operator);
+      const elsewhere = await fetch(`${relayUrl}/api/chain/protocol`, {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({ txHash: "ab".repeat(32), deployment: { applyDelay: 86_400_000 }, treasury: "addr_test1qsomeoneelse" }),
+      });
+      assert.equal(elsewhere.status, 400);
+      // Past the operator check, the server looks the transaction up; this server has no chain reader, so it is not found.
+      const own = await fetch(`${relayUrl}/api/chain/protocol`, {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({ txHash: "ab".repeat(32), deployment: { applyDelay: 86_400_000 }, treasury: address }),
+      });
+      assert.equal(own.status, 409);
+    });
+
+    it("relays a signed-in owner's read with the key added on the server", async () => {
+      const { cookie } = await sessionOn();
       const res = await fetch(`${relayUrl}/blockfrost/blocks/latest`, { headers: { cookie } });
       assert.equal(res.status, 200);
       assert.deepEqual(await res.json(), BLOCK);

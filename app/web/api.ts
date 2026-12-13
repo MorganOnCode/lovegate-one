@@ -10,6 +10,7 @@ export type Config = {
   reason: string;
   indexerUrl: string | null;
   relayUrl: string | null;
+  operatorAddress: string | null;
   priceUsdPerAgent: number;
 };
 

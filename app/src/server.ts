@@ -192,6 +192,7 @@ function publicConfig(ctx: Ctx, url: URL) {
     reason: ctx.config.reason,
     indexerUrl: ctx.config.indexerUrl,
     relayUrl: ctx.relay ? RELAY_PREFIX : null,
+    operatorAddress: ctx.config.operatorAddress ?? null,
     priceUsdPerAgent: PRICE_USD_PER_AGENT,
     origin: originOf(ctx, url),
   };
@@ -409,6 +410,14 @@ async function markSubmitted(ctx: Ctx, req: IncomingMessage, res: ServerResponse
 
 async function recordProtocol(ctx: Ctx, req: IncomingMessage, res: ServerResponse, account: Account): Promise<void> {
   const body = await readBody(req);
+  // The fee settings are shared by every account on the network, so on a public
+  // network only the operator launches them, with its own address as treasury.
+  if (networkKey(ctx) !== "devnet") {
+    if (!ctx.config.operatorAddress || account.address !== ctx.config.operatorAddress) {
+      return send(res, 403, { error: "Only LG1's operator launches the fee settings on this network" });
+    }
+    if (stringField(body, "treasury") !== account.address) return send(res, 400, { error: "The treasury must be the operator's address" });
+  }
   const txHash = await requireTx(ctx, res, body);
   if (!txHash) return;
   const deployment = body.deployment;
