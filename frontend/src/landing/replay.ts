@@ -326,7 +326,8 @@ export class Replay {
   }
 
   unfreeze(): void {
-    if (this.state.busy) return;
+    // Unfrozen, there is nothing to undo, and stop() would end a waiting request's countdown.
+    if (this.state.busy || !this.state.frozen) return;
     this.stop();
     this.set({ ...ACTIVE, frozen: false, status: "live", lit: 2, doing: DOING, note: "Unfrozen. agent-3 goes back to work on its next round." });
   }
