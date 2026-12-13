@@ -12,6 +12,25 @@ subtitles.
 Both run on the Cardano preprod test network with test ADA, and say so on
 screen. Neither this code nor the ContractsLibrary it uses is audited.
 
+## The Lovegate pass
+
+Both cuts wear the [brand kit](../brand.md):
+
+- **Cards.** The three-minute video opens and closes on the title and end
+  cards of the kit's [gate scene](../../app/brand/gate-scene.html), recorded
+  at 1280 x 720 (`?frame=video&card=title` and `&card=end`), each with the
+  test network, not-audited line and, on the end card, the repository link.
+  Cut A keeps its hard open and closes on the same end card, recorded from
+  the same page at the cut's 1080 x 1920.
+- **Captions.** Every caption is in the kit's voice and closes on its
+  sign-off, "Love your agents. Gate their spending." A caption's edge takes
+  the gate's colour for its moment: green for a payment that went through,
+  warm for a refusal, ice for a freeze.
+- **Two stingers, one second each.** Boo, the stolen key, bounces off a small
+  gate as the over-budget refusal lands, and Scout, Fluff, Astro and Snap
+  float, then freeze, as the caption names the 88-second freeze. Each mascot
+  is drawn smaller than its file.
+
 ## The headline figure
 
 Both cuts lead with the live demo agent's worst case: its 6.22 test ADA
@@ -51,8 +70,8 @@ or script hash, and every still was checked by eye.
 
 ## Where the cuts differ from the scripts
 
-- **The name.** The scripts say "devex-hackathon"; the videos use the
-  product's name, LG1.
+- **The cards.** The scripts give the three-minute title card 20 seconds;
+  the video holds it for 8, over the first two captions.
 - **The agent in the terminal.** The scripts run `just try` on agent-1, whose
   budget is 30 ADA a day. The terminal scenes run it on agent-3, the hosted
   live demo's agent, whose budget is 30 test ADA an hour, and the captions say

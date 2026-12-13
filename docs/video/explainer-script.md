@@ -1,4 +1,4 @@
-# Explainer video: what devex-hackathon is useful for
+# Explainer video: what LG1 by Lovegate is useful for
 
 A hook-first script for two cuts of one video, in the pacing of creator-style
 explainers: a pattern-interrupt opening, an open loop that pays off in the
@@ -15,10 +15,11 @@ submission video and the 20-minute pitch call) and the
 a step number, a command's expected output or a transaction link from the
 walkthrough; this file adds the hook, the story shape and the shot notes.
 
-devex-hackathon is a working name only. It runs on the Cardano preprod test
-network with test ADA, and neither this code nor the ContractsLibrary it uses
-is audited. Say all three out loud in the video (the last beat of both cuts
-does).
+LG1 by Lovegate runs on the Cardano preprod test network with test ADA, and
+neither this code nor the ContractsLibrary it uses is audited. Say the name
+and both caveats out loud in the video (the last beat of both cuts does).
+Both cuts close on the sign-off line from the [brand kit](../brand.md):
+"Love your agents. Gate their spending."
 
 ## What it is useful for
 
@@ -109,8 +110,8 @@ vertical short on any short-video service.
 | 0:20 to 0:30 | "I'll ask the vault for a hundred ADA, using the agent's test key. Watch." | `just try agent-1 100` | Screen recording, typed live; show the command and its output only, never the key. Hold the cursor half a second before Enter. |
 | 0:30 to 0:40 | "Refused. The on-chain rule fails, so there's no valid transaction to send. Five ADA passes." | Red **REFUSED BY THE ON-CHAIN RULES**, then green **ACCEPTED (not submitted)** | Zoom on the terminal output. Red flash, then green. If the budget is spent, drop the acceptance and keep the refusal. |
 | 0:40 to 0:51 | "These transfers are real, on the preprod test network: purchases from a stand-in paid API, a co-signed refill, and the protocol fee." | "Real preprod transfers" and "Stand-in paid API" | Three explorer tabs flick past: a purchase (step 7), the co-signed 21 ADA refill (step 9), the treasury address. Hold 0.7 s on each hash so it can be paused on. |
-| 0:51 to 0:57 | "Test network. Not audited. Working name: devex-hackathon." | "Testnet only. Not audited." | Face to camera again, deadpan. This line is what lets every claim above stand. |
-| 0:57 to 1:00 | "A budget, not the treasury. Repo below." | "A budget, not the treasury" and the repository link (end card) | End card holds for the last second; the link is also in the description and pinned comment. |
+| 0:51 to 0:57 | "Test network. Not audited. LG1 by Lovegate." | "Testnet only. Not audited." | Face to camera again, deadpan. This line is what lets every claim above stand. |
+| 0:57 to 1:00 | "Love your agents. Gate their spending. Repo below." | "Love your agents. Gate their spending." and the repository link (end card) | End card holds for the last second; the link is also in the description and pinned comment. |
 
 Hook alternatives to A/B test, each true as stated. Each has a short opening
 that fits Cut A's 0:00 to 0:03 slot (8 words or fewer) and a follow-up that
@@ -145,8 +146,8 @@ page.
 | 1:15 to 1:35 | "This is the treasury console, started with one command, just frontend. Agent-1 gets thirty ADA a day out of its vault. The console shows what's left today, the float, and the loss limit: the most a stolen key could take before it expires." | `just frontend`, then "Loss limit" circled | Screen recording of the console, header, Fleet, agent-1 card. Check the header names the provider you expect. |
 | 1:35 to 1:55 | "Now the attack. The agent's key asks the vault for a hundred ADA, over its budget. Refused: the rule fails, so there's nothing valid to send. Five ADA, inside the budget, is accepted. Neither is submitted; the command only builds and checks them." | `just try agent-1 100`, red **REFUSED**, then `just try agent-1 5`, green **ACCEPTED** | Real terminal, typed live, command and output only; this is the payoff of the cold open, so hold the red output for a full second. |
 | 1:55 to 2:15 | "Proof on a public explorer. Real preprod transfers. A stand-in paid API quoted three purchases, and the agent paid from its float. A refill the owner co-signed. The protocol fee reaching the treasury. And a freeze that the chain applied 88 seconds after the command." | Explorer URLs, "stand-in paid API", "88 s", "co-signed 21 ADA refill" | Explorer tabs in this order: purchase (step 7), co-signed 21 ADA refill (step 9), protocol treasury, then the applied freeze (step 12) with "88 s" over it. All five are in the [before-filming list](#before-filming). |
-| 2:15 to 2:25 | "Testnet only, not mainnet. Not audited. A stolen owner key isn't covered, and the float stays the agent's. Working name: devex-hackathon." | "Testnet only", "Not audited", "Owner key = your job" | Face to camera, steady. Three captions in sequence. |
-| 2:25 to 2:35 | "If you run a treasury or agents, the repo has a walkthrough and one command for the console. A budget, not the treasury." | "just frontend" and the repository link | End card with the link, then freeze on the title. |
+| 2:15 to 2:25 | "Testnet only, not mainnet. Not audited. A stolen owner key isn't covered, and the float stays the agent's. LG1 by Lovegate." | "Testnet only", "Not audited", "Owner key = your job" | Face to camera, steady. Three captions in sequence. |
+| 2:25 to 2:35 | "If you run a treasury or agents, the repo has a walkthrough and one command for the console. Love your agents. Gate their spending." | "just frontend" and the repository link | End card with the link, then freeze on the title. |
 
 ## Shot and sound notes
 
@@ -163,13 +164,13 @@ page.
   "100 ADA" under it.
 - **Description.** The four useful-for lines, the repository link, the
   [demo walkthrough](../demo-walkthrough.md) link, and the sentence "Testnet
-  only. Not audited. devex-hackathon is a working name."
+  only. Not audited. LG1 by Lovegate."
 
 ## Every claim, and where the repository says it
 
 | Claim in the script | Source in the repository |
 |---------------------|--------------------------|
-| Preprod test network only, not audited, working name | README "Status" and "What it may and may not claim"; this project's naming rule |
+| Preprod test network only, not audited; the name LG1 by Lovegate and its sign-off line | README "Status" and "What it may and may not claim"; the [brand kit](../brand.md) |
 | Agent-1: 30 ADA a day, co-sign above 10 ADA, key expires 25 December 2026 | [Demo walkthrough](../demo-walkthrough.md) (the story and part 3) |
 | `just try agent-1 100` refused, `just try agent-1 5` accepted, neither submitted | Demo walkthrough, part 3 |
 | Loss limit: the most a stolen agent key could take before it expires | README; the console's agent-1 card |

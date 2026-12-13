@@ -1,6 +1,6 @@
 # Video script
 
-Two scripts for devex-hackathon (a working name), both built from the
+Two scripts for LG1 by Lovegate, both built from the
 [demo walkthrough](demo-walkthrough.md) and the live preprod deployment:
 
 1. [A three-minute video](#1-the-three-minute-video), optional: the rules
@@ -44,14 +44,14 @@ About 350 words of narration, read at about 140 words a minute, which leaves roo
 
 | Time | On screen | Narration |
 |------|-----------|-----------|
-| 0:00 to 0:20 | Title: "devex-hackathon: give the agent a budget, not the treasury" | DAOs and team treasuries are starting to let AI agents pay for APIs, data and compute. To do that today, the agent needs a key. And a key has no limit: whoever holds it can take the whole treasury. |
-| 0:20 to 0:48 | The README's "How it works" diagram | devex-hackathon gives each agent its own vault. It is the ContractsLibrary smart wallet, unmodified, plus one script of ours, the agent rule. The chain enforces a budget per day, an owner co-sign above a set amount, a key that expires, and one switch that stops every vault spend. The owner can always close the vault and take back its balance. |
+| 0:00 to 0:20 | Title: "LG1 by Lovegate. Love your agents. Gate their spending." | DAOs and team treasuries are starting to let AI agents pay for APIs, data and compute. To do that today, the agent needs a key. And a key has no limit: whoever holds it can take the whole treasury. |
+| 0:20 to 0:48 | The README's "How it works" diagram | LG1 by Lovegate gives each agent its own vault. It is the ContractsLibrary smart wallet, unmodified, plus one script of ours, the agent rule. The chain enforces a budget per day, an owner co-sign above a set amount, a key that expires, and one switch that stops every vault spend. The owner can always close the vault and take back its balance. |
 | 0:48 to 1:15 | The console: header, Fleet, Protocol fees earned, the agent-1 card | This is the treasury console, running against preprod with one command, `just frontend`. Agent-1 has a budget of 30 ADA a day, fees included. The console shows what is left today, the agent's float, and the loss limit: the most a stolen agent key could ever take before it expires. |
 | 1:15 to 1:40 | The three purchase transactions on the explorer ([a7d8613d…](https://preprod.cardanoscan.io/transaction/a7d8613dba06d33c99302fe0cf8fb5947d790d7ad9bd5ab4594993e35eee5e18), [da367509…](https://preprod.cardanoscan.io/transaction/da367509417e78512c99d5c1e5a02eabf05e4873161dc740a976dc0d0e69735a), [e8bacf95…](https://preprod.cardanoscan.io/transaction/e8bacf955aa30623ef19d530f2058d93fad90038c2d03771755ca0bc64c2750d)) | The agent buys data from a paid API, here a local stand-in. The API answers with an HTTP 402 quote, and the agent pays from its small hot float. When the float runs low, the agent refills itself from the vault, inside its budget. These three payments are on preprod now. |
 | 1:40 to 2:05 | Terminal: `just try agent-1 100`, showing "Refused by the on-chain rules" | Now the agent asks for 100 ADA, over its daily budget. The rule script fails, so there is no valid transaction to send. The same happened on preprod for an expired key, and for a spend while the fleet was frozen. |
 | 2:05 to 2:22 | The explorer: the co-signed 21 ADA refill, then the console's "Waiting for your co-sign" panel | A refill above the co-sign amount waits for the owner. Here the owner co-signed a 21 ADA refill. Small spends flow on their own; large ones need a person. |
 | 2:22 to 2:45 | The console's "Protocol fees earned" panel, then the treasury address | Every refill pays a protocol fee from the same script as the limits: half a percent, at least 1 ADA on this ADA vault. In the original demo run, four refills earned the treasury 4.55 ADA. The fee can only rise to a ceiling, and only after a public delay. |
-| 2:45 to 3:00 | The README's "Deployed on preprod" table and `CARDANO_INIT_REQUIRE_DEVNET=1 just test` | The transfers shown settled on preprod; the refusals were checked, never sent. Devnet tests send 18 of the attacks in our spec to a node; unit tests cover more. devex-hackathon: give the agent a budget, not the treasury. |
+| 2:45 to 3:00 | The README's "Deployed on preprod" table and `CARDANO_INIT_REQUIRE_DEVNET=1 just test` | The transfers shown settled on preprod; the refusals were checked, never sent. Devnet tests send 18 of the attacks in our spec to a node; unit tests cover more. LG1 by Lovegate. Love your agents. Gate their spending. |
 
 ## 2. The pitch call (about 20 minutes)
 
