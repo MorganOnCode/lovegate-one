@@ -161,7 +161,8 @@ never spend the payment, and the funds would be locked for good. An address
 holds only the script's hash, so the client cannot tell such a validator from
 one that accepts a datum-less output, or from a native multisig script, and it
 refuses them all. An address with a key payment part and a script stake part
-is paid. This is a client check, not an on-chain rule: the float is an
+is paid. The check runs before the seller allow-list, so it also refuses a
+script address the owner listed as a seller. This is a client check, not an on-chain rule: the float is an
 ordinary key-held address (see the threat model), and it does not change the
 loss limit.
 
