@@ -3,7 +3,8 @@
 # gateway's address set, tools_list and tool_rent. Part of agentic-defi.
 #
 # It imports the off-chain package (../off-chain, built into its dist/) and
-# holds only the agent's key; the vault enforces every limit on chain.
+# holds only the agent's key; the vault enforces its limits on chain, and the
+# client refuses float payments to script addresses (a client check only).
 
 _install:
     @if [ ! -d node_modules ] || [ package.json -nt node_modules ]; then npm install --no-fund --no-audit --loglevel=error; fi

@@ -150,6 +150,22 @@ takes a new vault. When the key or float changes, the deployment record keeps
 the earlier rule instance's agent key and float, so the vault's history names
 who signed each earlier spend by the terms then in force.
 
+## Paying from the float
+
+The agent pays sellers from its float, refilling the float from the vault when
+it is short (CLI `pay`, MCP `vault_pay`). A float payment is a plain output
+with no datum and no redeemer, so the client pays only an address whose
+payment part is a key. It refuses a script address before the payment reads
+the float or the vault and before any refill is built or sent. At a script address, a validator that expects a datum could
+never spend the payment, and the funds would be locked for good. An address
+holds only the script's hash, so the client cannot tell such a validator from
+one that accepts a datum-less output, or from a native multisig script, and it
+refuses them all. An address with a key payment part and a script stake part
+is paid. The check runs before the seller allow-list, so it also refuses a
+script address the owner listed as a seller. This is a client check, not an on-chain rule: the float is an
+ordinary key-held address (see the threat model), and it does not change the
+loss limit.
+
 ## Fleet freeze
 
 The owner proposes, then applies, a fleet Settings value whose `threshold` is

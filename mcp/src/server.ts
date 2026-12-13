@@ -16,9 +16,11 @@ import { z } from "zod";
 import { refusalOf } from "./refusal.js";
 
 // The vault's agent side as MCP tools. The server holds only the agent's key:
-// every limit is enforced on chain by the vault, so a model that calls these
-// tools can spend no more than the vault lets the key spend, and a refill
-// above the co-sign amount waits for the owner.
+// the vault's limits are enforced on chain, so a model that calls these tools
+// can spend no more than the vault lets the key spend, and a refill above the
+// co-sign amount waits for the owner. Which addresses vault_pay pays from the
+// float is a client check only (approved sellers, never a script address); the
+// float is the agent's own key-held address.
 
 /** Amounts cross the protocol as decimal strings of the budget asset's smallest unit. */
 const units = z.string().regex(/^[0-9]+$/, "a whole number of the budget asset's smallest unit (lovelace for ADA)");
@@ -145,8 +147,10 @@ export function vaultServer(
       description:
         "Pay one of the vault's approved sellers an amount of the budget asset from the float, refilling the float " +
         "from the vault first when it holds too little. A payee the owner did not approve, a payment while the fleet " +
-        "is frozen, and a payment the budget left cannot cover are refused before any refill.",
-      inputSchema: args({ to: z.string().min(1).describe("The seller's address on this network"), amount: units }),
+        "is frozen, and a payment the budget left cannot cover are refused before any refill. Only an address " +
+        "whose payment part is a key is paid: the payment carries no datum, so at a script address (another app's " +
+        "contract) the funds could be locked for good, and such an address is refused before anything moves.",
+      inputSchema: args({ to: z.string().min(1).describe("The seller's key address on this network (not a script address)"), amount: units }),
     },
     async ({ to, amount }) =>
       guarded(async () => {

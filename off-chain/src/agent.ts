@@ -150,6 +150,57 @@ export type PayResult =
   /** The refill was sent but not seen landed in time: no payment was sent. */
   | { status: "refill-unconfirmed"; refill: Extract<RefillResult, { status: "submitted" }>; reason: string };
 
+/**
+ * Throw unless `to` is an address on network `networkId` whose payment part
+ * is a key. A payment from the float is a plain output with no datum and no
+ * redeemer: at a script address, a validator that expects a datum (most do)
+ * can never spend it, so the funds are locked for good. An address holds only
+ * the script's hash, so the float cannot tell such a validator from one that
+ * accepts a datum-less output, or from a native multisig script: it pays no
+ * script at all. A key address with a script stake part is spendable by its
+ * key and allowed.
+ */
+export function assertKeyPaymentAddress(to: string, networkId: number): void {
+  // Only another network's payment prefix is a network mismatch: a reward
+  // address (stake_test1...) or text that is no address is not a payment address.
+  if (!to.startsWith(networkId === 0 ? "addr_test1" : "addr1")) {
+    if (to.startsWith(networkId === 0 ? "addr1" : "addr_test1")) throw new ClientRefusal("network", `${to} is not an address on this network`);
+    throw new ClientRefusal("payee-address", `${to} is not a payment address`);
+  }
+  let address: core.Address;
+  try {
+    address = core.Address.fromBech32(to);
+  } catch {
+    throw new ClientRefusal("payee-address", `${to} is not a valid address`);
+  }
+  // The decoder reads the header byte and does not compare it with the
+  // printed prefix, so the network and kind are checked from the bytes too.
+  if (address.getNetworkId() !== networkId) throw new ClientRefusal("network", `${to} is not an address on this network`);
+  const type = address.getType();
+  if (SCRIPT_PAYMENT.has(type)) {
+    throw new ClientRefusal(
+      "payee-script",
+      `${to} is a script address: a contract, not a key, decides who may spend what it holds. ` +
+        "A payment from the float carries no datum, and a contract that needs one can never release it, so the " +
+        "funds could be locked for good. The float pays key addresses only.",
+    );
+  }
+  if (!KEY_PAYMENT.has(type)) throw new ClientRefusal("payee-address", `${to} is not a payment address`);
+}
+
+const KEY_PAYMENT = new Set<number>([
+  core.AddressType.BasePaymentKeyStakeKey,
+  core.AddressType.BasePaymentKeyStakeScript,
+  core.AddressType.PointerKey,
+  core.AddressType.EnterpriseKey,
+]);
+const SCRIPT_PAYMENT = new Set<number>([
+  core.AddressType.BasePaymentScriptStakeKey,
+  core.AddressType.BasePaymentScriptStakeScript,
+  core.AddressType.PointerScript,
+  core.AddressType.EnterpriseScript,
+]);
+
 /** What a vault's float holds: the budget asset and lovelace. */
 export async function floatHoldings(vault: Vault): Promise<{ budget: bigint; lovelace: bigint }> {
   const utxos = await readAddressUTxOs(vault.input.provider, vault.deployment.float);
@@ -283,7 +334,8 @@ export class AgentClient {
    * one read of the fee Settings, within the budget left and what the vault
    * can pay above its own minimum ADA. A refill that needs the owner's
    * co-sign is queued through `onCosign` and returned; call `pay` again once
-   * the owner has co-signed it.
+   * the owner has co-signed it. A script address is refused before anything
+   * is read or sent (see `assertKeyPaymentAddress`).
    */
   async pay(
     to: string,
@@ -293,7 +345,8 @@ export class AgentClient {
   ): Promise<PayResult> {
     const d = this.vault.deployment;
     const net = networkConfig(this.vault.input.network);
-    if (!to.startsWith(net.networkId === 0 ? "addr_test1" : "addr1")) throw new ClientRefusal("network", `${to} is not an address on this network`);
+    // Before any read or refill: a refused payment moves nothing.
+    assertKeyPaymentAddress(to, net.networkId);
     // The float is an ordinary key-held address, so no script checks where a
     // payment from it goes, or that the fleet is running: these two checks are
     // the only ones between an agent talked into paying someone else, or

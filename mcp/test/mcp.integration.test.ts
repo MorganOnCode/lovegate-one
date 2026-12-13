@@ -215,6 +215,19 @@ describe.runIf(indexerUrl !== "" && hasBundledBlueprint())("agent vault MCP serv
     expect(queued).toHaveLength(1);
     expect((await vault.read())!.utxo.input).toEqual(vaultBefore);
 
+    // Task goal: a script address is refused before anything moves, because a
+    // float payment carries no datum and could be locked there for good. The
+    // vault's own smart-wallet address is a script that needs a datum; 20 ADA
+    // is more than the float holds, so a missed refusal would also refill.
+    const payTool = (await mcp.listTools()).tools.find((t) => t.name === "vault_pay")!;
+    expect(payTool.description).toMatch(/script address.*locked for good/);
+    const floatBeforeScript = await lovelaceAt(agent.address);
+    const toScript = await call("vault_pay", { to: vault.address, amount: (20n * ADA).toString() });
+    expect(toScript.isError).toBe(true);
+    expect(toScript.body.error).toMatch(/is a script address.*carries no datum.*locked for good/);
+    expect((await vault.read())!.utxo.input).toEqual(vaultBefore);
+    expect(await lovelaceAt(agent.address)).toBe(floatBeforeScript);
+
     const end = await call("vault_budget");
     expect(end.body.budgetLeft).toBe((50n * ADA - 5n * ADA - protocolFee).toString());
 

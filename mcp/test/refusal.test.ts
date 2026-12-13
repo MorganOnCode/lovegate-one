@@ -15,6 +15,10 @@ import { vaultServer } from "../src/server.js";
 
 // The CIP-19 mainnet base address test vector.
 const MAINNET_SELLER = "addr1qx2fxv2umyhttkxyxp8x0dlpdt3k6cwng5pxj3jhsydzer3n0d3vllmyqwsx5wktcd8cc3sq835lu7drv2xwl2wywfgse35a3x";
+// Another hackathon app's stream contract on preprod: an enterprise script address.
+const PREPROD_SCRIPT = "addr_test1wp0gn8zpzgfvavahyjds05cujc89dvxvc4r7t9fgtlpqfuc4rkaul";
+// Agent-1's agent_rule reward address on preprod, as the README lists it.
+const PREPROD_REWARD = "stake_test17peqyrp8jqphcw979wk4wkgmvpvf6vwtjq7hxvqf4mhy78c6gule2";
 
 async function connect(client: AgentClient) {
   const server = vaultServer("agent-1", async () => client, async () => {}, async () => [], async () => 0);
@@ -41,6 +45,35 @@ describe("vault_pay refused by the client", () => {
       by: "client",
       why: `${MAINNET_SELLER} is not an address on this network`,
       tryInstead: expect.stringContaining("network"),
+    });
+  });
+
+  it("names the payee-script rule when the seller's address is a script's", async () => {
+    // The float's payment carries no datum, so a script address is refused
+    // before any read of the chain (agent.ts assertKeyPaymentAddress).
+    const vault = { deployment: { name: "agent-1", cosignAbove: 10_000_000n }, input: { network: "preprod" } };
+    const call = await connect(new AgentClient(vault as never, {} as never));
+    const r = await call("vault_pay", { to: PREPROD_SCRIPT, amount: "3000000" });
+    expect(r.isError).toBe(true);
+    expect(r.body.error).toMatch(/is a script address.*carries no datum.*locked for good/);
+    expect(r.body.refusal).toEqual({
+      rule: "payee-script",
+      by: "client",
+      why: r.body.error,
+      tryInstead: expect.stringContaining("key address"),
+    });
+  });
+
+  it("names the payee-address rule, not network, for a reward address of this network", async () => {
+    const vault = { deployment: { name: "agent-1", cosignAbove: 10_000_000n }, input: { network: "preprod" } };
+    const call = await connect(new AgentClient(vault as never, {} as never));
+    const r = await call("vault_pay", { to: PREPROD_REWARD, amount: "3000000" });
+    expect(r.isError).toBe(true);
+    expect(r.body.refusal).toEqual({
+      rule: "payee-address",
+      by: "client",
+      why: `${PREPROD_REWARD} is not a payment address`,
+      tryInstead: expect.stringContaining("key address"),
     });
   });
 });
