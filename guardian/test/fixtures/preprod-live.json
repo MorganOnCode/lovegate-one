@@ -1,0 +1,248 @@
+{
+  "network": "preprod",
+  "recordedAt": "2026-12-12T16:18:26.454Z",
+  "source": "The live demo's preprod deployment record (vaults agent-1, agent-2 and agent-3), read through the history reader",
+  "vaults": [
+    {
+      "terms": {
+        "name": "agent-1",
+        "unit": "lovelace",
+        "maxSpend": "30000000",
+        "interval": 86400000,
+        "expiresAt": 1798166203000,
+        "float": "addr_test1qqxxp29fthrwj3xfx49tyzduxrwdr3r3w5ynaygs944vlef4supk404deq32gdyun7m9vxhgcd6q27pjv62q08y0heyqw9mzvv",
+        "knownPayees": [
+          "addr_test1qqxxp29fthrwj3xfx49tyzduxrwdr3r3w5ynaygs944vlef4supk404deq32gdyun7m9vxhgcd6q27pjv62q08y0heyqw9mzvv",
+          "addr_test1qz62v67xhcchpprcpap4ydn53ycgady20990w4hvslma4s60ltf9jz5rmvfyd953gvg6sszwwwyfx7f3jzn8p260ezrqk84mxh"
+        ],
+        "limitsChangedAt": [
+          1796956642882
+        ]
+      },
+      "complete": true,
+      "gaps": [],
+      "spends": [
+        {
+          "vault": "agent-1",
+          "txHash": "c66321ce621dc33325539d0e48e5c2f617f7c40807ac10b0a7f4a57bdca3907f",
+          "time": 1796956203000,
+          "outflow": "11137840",
+          "recipients": [
+            "addr_test1qqxxp29fthrwj3xfx49tyzduxrwdr3r3w5ynaygs944vlef4supk404deq32gdyun7m9vxhgcd6q27pjv62q08y0heyqw9mzvv"
+          ],
+          "signedBy": [
+            "agent"
+          ]
+        },
+        {
+          "vault": "agent-1",
+          "txHash": "86d47b7932894a3ea6a242368f4df82c4e0bb629616fccc96e63a98dec564374",
+          "time": 1796956312000,
+          "outflow": "22137840",
+          "recipients": [
+            "addr_test1qqxxp29fthrwj3xfx49tyzduxrwdr3r3w5ynaygs944vlef4supk404deq32gdyun7m9vxhgcd6q27pjv62q08y0heyqw9mzvv"
+          ],
+          "signedBy": [
+            "agent",
+            "owner"
+          ]
+        },
+        {
+          "vault": "agent-1",
+          "txHash": "c6eddfe0f627fb9961995024a206112d898ac536171acc6e79ea9485d27ab1f9",
+          "time": 1796957426000,
+          "outflow": "12137840",
+          "recipients": [
+            "addr_test1qqxxp29fthrwj3xfx49tyzduxrwdr3r3w5ynaygs944vlef4supk404deq32gdyun7m9vxhgcd6q27pjv62q08y0heyqw9mzvv"
+          ],
+          "signedBy": [
+            "agent",
+            "owner"
+          ]
+        },
+        {
+          "vault": "agent-1",
+          "txHash": "0b15b95efadb18b6ed835f11483d0e7e30ce05684b4670274f0699a246da1d0c",
+          "time": 1796958381000,
+          "outflow": "3137840",
+          "recipients": [
+            "addr_test1qqxxp29fthrwj3xfx49tyzduxrwdr3r3w5ynaygs944vlef4supk404deq32gdyun7m9vxhgcd6q27pjv62q08y0heyqw9mzvv"
+          ],
+          "signedBy": [
+            "agent"
+          ]
+        },
+        {
+          "vault": "agent-1",
+          "txHash": "afa84fb48fa545e232fefbd8290020cb785c542f57096281c1782f7501e06aa4",
+          "time": 1796970260000,
+          "outflow": "3137840",
+          "recipients": [
+            "addr_test1qqxxp29fthrwj3xfx49tyzduxrwdr3r3w5ynaygs944vlef4supk404deq32gdyun7m9vxhgcd6q27pjv62q08y0heyqw9mzvv"
+          ],
+          "signedBy": [
+            "agent"
+          ]
+        }
+      ]
+    },
+    {
+      "terms": {
+        "name": "agent-2",
+        "unit": "lovelace",
+        "maxSpend": "10000000",
+        "interval": 86400000,
+        "expiresAt": 1796956248200,
+        "float": "addr_test1qqskwgtje6afr6rjcg74lahuju8m6h7m023ujs3xje5qpjfdqfascgs7l3xh40twlklr05t6sz0u7glpz8kwf0axjpsqpnxwut",
+        "knownPayees": [
+          "addr_test1qqskwgtje6afr6rjcg74lahuju8m6h7m023ujs3xje5qpjfdqfascgs7l3xh40twlklr05t6sz0u7glpz8kwf0axjpsqpnxwut",
+          "addr_test1qz62v67xhcchpprcpap4ydn53ycgady20990w4hvslma4s60ltf9jz5rmvfyd953gvg6sszwwwyfx7f3jzn8p260ezrqk84mxh"
+        ],
+        "limitsChangedAt": []
+      },
+      "complete": false,
+      "gaps": [
+        "the vault is closed: the end of its history is not checked"
+      ],
+      "spends": []
+    },
+    {
+      "terms": {
+        "name": "agent-3",
+        "unit": "lovelace",
+        "maxSpend": "30000000",
+        "interval": 3600000,
+        "expiresAt": 1797573484000,
+        "float": "addr_test1qr8vd00v2dx920wxdyumtmexknd6lm59mhnjua60lchhapwww2erkn9ddulwh8cp598fa82m7drm68h7uc6s9pzy6vxq5h58s2",
+        "knownPayees": [
+          "addr_test1qr8vd00v2dx920wxdyumtmexknd6lm59mhnjua60lchhapwww2erkn9ddulwh8cp598fa82m7drm68h7uc6s9pzy6vxq5h58s2",
+          "addr_test1qz62v67xhcchpprcpap4ydn53ycgady20990w4hvslma4s60ltf9jz5rmvfyd953gvg6sszwwwyfx7f3jzn8p260ezrqk84mxh"
+        ],
+        "limitsChangedAt": [
+          1796979788793,
+          1797062565045,
+          1797062769325
+        ]
+      },
+      "complete": true,
+      "gaps": [],
+      "spends": [
+        {
+          "vault": "agent-3",
+          "txHash": "097c2e0afcc331d5c53321e385485f9d8aa83658b8d0667248a974d0a2595619",
+          "time": 1796969252000,
+          "outflow": "12137840",
+          "recipients": [
+            "addr_test1qr8vd00v2dx920wxdyumtmexknd6lm59mhnjua60lchhapwww2erkn9ddulwh8cp598fa82m7drm68h7uc6s9pzy6vxq5h58s2"
+          ],
+          "signedBy": [
+            "agent",
+            "owner"
+          ]
+        },
+        {
+          "vault": "agent-3",
+          "txHash": "aa6eb6a401609997b12667811ddc7ac57ec6e581a7ddcfce26d85b2576aaebdf",
+          "time": 1796980986000,
+          "outflow": "10137840",
+          "recipients": [
+            "addr_test1qr8vd00v2dx920wxdyumtmexknd6lm59mhnjua60lchhapwww2erkn9ddulwh8cp598fa82m7drm68h7uc6s9pzy6vxq5h58s2"
+          ],
+          "signedBy": [
+            "agent",
+            "owner"
+          ]
+        },
+        {
+          "vault": "agent-3",
+          "txHash": "72f95fe34336b7bcecb53daad2515266aa44c6c258abec795e84008f2621a0ab",
+          "time": 1796983616000,
+          "outflow": "10137840",
+          "recipients": [
+            "addr_test1qr8vd00v2dx920wxdyumtmexknd6lm59mhnjua60lchhapwww2erkn9ddulwh8cp598fa82m7drm68h7uc6s9pzy6vxq5h58s2"
+          ],
+          "signedBy": [
+            "agent",
+            "owner"
+          ]
+        },
+        {
+          "vault": "agent-3",
+          "txHash": "965b040b47f92bcffb0569f4019bba0f1d2d3f8d0bab67d5a95465fcddc92476",
+          "time": 1797061620000,
+          "outflow": "10137840",
+          "recipients": [
+            "addr_test1qr8vd00v2dx920wxdyumtmexknd6lm59mhnjua60lchhapwww2erkn9ddulwh8cp598fa82m7drm68h7uc6s9pzy6vxq5h58s2"
+          ],
+          "signedBy": [
+            "agent",
+            "owner"
+          ]
+        },
+        {
+          "vault": "agent-3",
+          "txHash": "5d9bffa00b4b640d1e02b621ddf30ae713c1684719c170c44303d14f9f671d26",
+          "time": 1797081271000,
+          "outflow": "9137840",
+          "recipients": [
+            "addr_test1qr8vd00v2dx920wxdyumtmexknd6lm59mhnjua60lchhapwww2erkn9ddulwh8cp598fa82m7drm68h7uc6s9pzy6vxq5h58s2"
+          ],
+          "signedBy": [
+            "agent",
+            "owner"
+          ]
+        },
+        {
+          "vault": "agent-3",
+          "txHash": "51aec7d85632f532e1bc36685303b31edbf78aa1e4e873d0a7dffcb7de75c79a",
+          "time": 1797082343000,
+          "outflow": "10137840",
+          "recipients": [
+            "addr_test1qr8vd00v2dx920wxdyumtmexknd6lm59mhnjua60lchhapwww2erkn9ddulwh8cp598fa82m7drm68h7uc6s9pzy6vxq5h58s2"
+          ],
+          "signedBy": [
+            "agent",
+            "owner"
+          ]
+        },
+        {
+          "vault": "agent-3",
+          "txHash": "48b76652c1f0fdb6e1a9974c8d426dc8e470e2e2bbb8b52fe4a2efd66aa31099",
+          "time": 1797085197000,
+          "outflow": "9137840",
+          "recipients": [
+            "addr_test1qr8vd00v2dx920wxdyumtmexknd6lm59mhnjua60lchhapwww2erkn9ddulwh8cp598fa82m7drm68h7uc6s9pzy6vxq5h58s2"
+          ],
+          "signedBy": [
+            "agent",
+            "owner"
+          ]
+        },
+        {
+          "vault": "agent-3",
+          "txHash": "d6c2b763507d8580f9442056fa2d63935cec1b9c5e595945ffc2bace88510699",
+          "time": 1797088916000,
+          "outflow": "8000000",
+          "recipients": [
+            "addr_test1qr8vd00v2dx920wxdyumtmexknd6lm59mhnjua60lchhapwww2erkn9ddulwh8cp598fa82m7drm68h7uc6s9pzy6vxq5h58s2"
+          ],
+          "signedBy": [
+            "agent"
+          ]
+        },
+        {
+          "vault": "agent-3",
+          "txHash": "2c96d352bae14f0abe4c53be4696ff86e5bb880f3659d13a2bddf85555ff4567",
+          "time": 1797091327000,
+          "outflow": "8000000",
+          "recipients": [
+            "addr_test1qr8vd00v2dx920wxdyumtmexknd6lm59mhnjua60lchhapwww2erkn9ddulwh8cp598fa82m7drm68h7uc6s9pzy6vxq5h58s2"
+          ],
+          "signedBy": [
+            "agent"
+          ]
+        }
+      ]
+    }
+  ]
+}

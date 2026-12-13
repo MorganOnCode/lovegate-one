@@ -23,3 +23,6 @@ against: if the code and the spec disagree, one of them is wrong.
 
 - [`agent-vault.md`](agent-vault.md): the agent vault, a budget account for AI
   agents on the ContractsLibrary smart wallet (devex-hackathon).
+- [`guardian.md`](guardian.md): LG1 Guardian, the off-chain watcher that scores
+  every vault spend with six fixed rules and a Claude judge and asks for a
+  fleet freeze.
