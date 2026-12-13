@@ -99,6 +99,7 @@ export function App() {
           <div className="side-foot">
             <span className="mu">Love your agents.</span>
             <span className="mu">Gate their spending.</span>
+            <a href="/skill.md" target="_blank" rel="noreferrer">Agent skill file</a>
             <a href="https://lovegate.one/" target="_blank" rel="noreferrer">lovegate.one</a>
           </div>
         </nav>
@@ -206,6 +207,7 @@ function SignIn({ config, error, onIn }: { config: Config | null; error: string;
           {fail && <p className="err">{fail}</p>}
           {config && <p className="fine">{config.reason}</p>}
           <p className="fine">$12 per agent a month. Test ADA only while LG1 is on testnet.</p>
+          <p className="fine">Building an AI agent? Give it the <a href="/skill.md" target="_blank" rel="noreferrer">LG1 agent skill file</a>.</p>
         </div>
       </section>
     </div>

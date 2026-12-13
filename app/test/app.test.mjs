@@ -325,6 +325,17 @@ describe("homepage", () => {
     const html = await missing.text();
     assert.match(html, /<a class="btn alt" href="https:\/\/morganoncode\.github\.io\/lovegate-one\/">Backup copy on GitHub Pages<\/a>/);
   });
+
+  it("serves the agent skill file at /skill.md as markdown naming the judges' demo wallet", async () => {
+    // Intent: the captain asked for an agent skill file at a stable URL that
+    // uses their funded preprod test wallet for the judges and keeps the faucet link.
+    const skill = await fetch(`${home}/skill.md`);
+    assert.equal(skill.status, 200);
+    assert.equal(skill.headers.get("content-type"), "text/markdown; charset=utf-8");
+    const text = await skill.text();
+    assert.ok(text.includes("addr_test1qqds7nlrq0x2yturce4073dm8s77xzde9zgsezxw2wyudu9d0g5yyqtlwkuh3ml86287jxk9e97r0yjhk2vyahk5yc8qtgqjpn"));
+    assert.ok(text.includes("https://docs.cardano.org/cardano-testnets/tools/faucet"));
+  });
 });
 
 describe("hosted origin", () => {
