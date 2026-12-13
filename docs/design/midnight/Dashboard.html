@@ -13,7 +13,7 @@
 @font-face{font-family:"LG Inter";src:url("../../../app/brand/fonts/inter.woff2") format("woff2");font-weight:100 900}
 body{margin:0;background:#120F26}
 a{color:#9DB2FF}a:hover{color:#C5D1FF}
-@media (max-width: 900px){.dside{max-width:none!important;flex:1 1 100%!important;border-right:none!important;border-bottom:1px solid #3A3466;flex-direction:row!important;flex-wrap:wrap;align-items:center;padding:12px 16px!important;gap:12px!important}.dside nav{flex-direction:row!important;overflow-x:auto;width:100%}.dside nav a{min-height:40px!important;padding:0 14px!important;font-size:14px!important;white-space:nowrap}.dmascot{display:none}.dbal{font-size:48px!important}.dmain{padding:16px 16px 48px!important}}
+@media (max-width: 900px){.dside{max-width:none!important;min-width:0!important;box-sizing:border-box;flex:1 1 100%!important;border-right:none!important;border-bottom:1px solid #3A3466;flex-direction:row!important;flex-wrap:wrap;align-items:center;padding:12px 16px!important;gap:12px!important}.dside nav{flex-direction:row!important;overflow-x:auto;width:100%;min-width:0;scrollbar-width:none}.dside nav a{min-height:40px!important;padding:0 14px!important;font-size:14px!important;white-space:nowrap}.dmascot{display:none}.dbal{font-size:48px!important}.dmain{padding:16px 16px 48px!important}.dtrailwrap{overflow-x:visible!important}.dtrail,.dtrail tbody{display:block;min-width:0!important}.dtrail thead{display:none}.dtrail tr{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;padding:12px 16px;border-bottom:1px solid #37315F}.dtrail tbody tr:last-child{border-bottom:none}.dtrail td{display:block;padding:0!important;border:none!important}.dtrail td:last-child{flex-basis:100%}}
 </style>
 
 <div style="display: flex; flex-wrap: wrap; min-height: 1040px; background-color: #120F26; background-image: radial-gradient(1.5px 1.5px at 40px 60px, #fff 50%, transparent 51%), radial-gradient(1px 1px at 220px 180px, #C9D8FF 50%, transparent 51%), radial-gradient(900px 600px at 50% 0, rgba(72, 56, 160, .5), transparent 70%); background-size: 600px 460px, 600px 460px, 100% 1200px; background-repeat: repeat, repeat, no-repeat; color: #F3F1FF; font-family: 'LG Inter', Inter, system-ui, sans-serif; font-size: 15px; line-height: 22px">
@@ -23,10 +23,13 @@ a{color:#9DB2FF}a:hover{color:#C5D1FF}
       <span style="display: flex; flex-direction: column; line-height: 1"><b style="font-family: 'LG Grotesk', sans-serif; font-size: 26px">LG1</b><small style="color: #BDB8DE; font-size: 12px; font-weight: 600; letter-spacing: .04em; margin-top: 4px">by Lovegate</small></span>
     </span>
     <nav aria-label="Main" style="display: flex; flex-direction: column; gap: 6px">
-      <a href="#" aria-current="page" style="display: flex; align-items: center; min-height: 52px; padding: 0 18px; border-radius: 999px; background: #F3F1FF; color: #151226; font-size: 16px; font-weight: 700; text-decoration: none">Home</a>
+      <a href="#" aria-current="page" style="display: flex; align-items: center; min-height: 52px; padding: 0 18px; border-radius: 999px; background: #F3F1FF; color: #151226; font-size: 16px; font-weight: 700; text-decoration: none">Dashboard</a>
+      <a href="#" style="display: flex; align-items: center; min-height: 52px; padding: 0 18px; border-radius: 999px; color: #F3F1FF; font-size: 16px; font-weight: 700; text-decoration: none">Sessions</a>
+      <a href="#" style="display: flex; align-items: center; min-height: 52px; padding: 0 18px; border-radius: 999px; color: #F3F1FF; font-size: 16px; font-weight: 700; text-decoration: none">Approvals</a>
+      <a href="#" style="display: flex; align-items: center; min-height: 52px; padding: 0 18px; border-radius: 999px; color: #F3F1FF; font-size: 16px; font-weight: 700; text-decoration: none">Activity trail</a>
       <a href="#" style="display: flex; align-items: center; min-height: 52px; padding: 0 18px; border-radius: 999px; color: #F3F1FF; font-size: 16px; font-weight: 700; text-decoration: none">Agents</a>
-      <a href="#" style="display: flex; align-items: center; min-height: 52px; padding: 0 18px; border-radius: 999px; color: #F3F1FF; font-size: 16px; font-weight: 700; text-decoration: none">Allowance</a>
-      <a href="#" style="display: flex; align-items: center; min-height: 52px; padding: 0 18px; border-radius: 999px; color: #F3F1FF; font-size: 16px; font-weight: 700; text-decoration: none">Activity</a>
+      <a href="#" style="display: flex; align-items: center; min-height: 52px; padding: 0 18px; border-radius: 999px; color: #F3F1FF; font-size: 16px; font-weight: 700; text-decoration: none">Plan and billing</a>
+      <a href="#" style="display: flex; align-items: center; min-height: 52px; padding: 0 18px; border-radius: 999px; color: #F3F1FF; font-size: 16px; font-weight: 700; text-decoration: none">Settings</a>
     </nav>
   </aside>
 
@@ -52,12 +55,12 @@ a{color:#9DB2FF}a:hover{color:#C5D1FF}
 
     <section aria-label="Recent" style="box-sizing: border-box; padding: 24px; border-radius: 20px; background: #1C1838; border: 1px solid #3A3466; display: flex; flex-direction: column; gap: 12px">
       <h2 style="margin: 0; font-family: 'LG Grotesk', sans-serif; font-size: 22px; font-weight: 600">Recent</h2>
-      <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px; border-radius: 16px; background: #272248; border-left: 0">
+      <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px; border-radius: 16px; background: #272248">
         <div style="display: flex; align-items: center; gap: 14px; min-width: 0">
-          <span style="flex: none; width: 40px; height: 40px; border-radius: 999px; background: #E9E0FF; display: grid; place-items: center"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20"><path d="M5.5 9V7a4.5 4.5 0 0 1 9 0v2M4 9h12v8H4z" fill="none" stroke="#151226" stroke-width="1.8" stroke-linejoin="round"></path></svg></span>
-          <div style="display: flex; flex-direction: column; min-width: 0"><b>Paid privately. Orbit sent Pinch 40. 210 left today. Only you can see this.</b><small style="color: #BDB8DE; font-size: 14px">Midnight · sealed receipt · fee covered by the pool · 10:42</small></div>
+          <span style="flex: none; width: 40px; height: 40px; border-radius: 999px; background: #FFE0CC; display: grid; place-items: center"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20"><path d="M5 5l10 10M15 5L5 15" fill="none" stroke="#151226" stroke-width="1.8" stroke-linecap="round"></path></svg></span>
+          <div style="display: flex; flex-direction: column; min-width: 0"><b>Not this one. 150 is over Orbit's 100 a payment, so Orbit never sent it.</b><small style="color: #BDB8DE; font-size: 14px">Midnight · stopped before any proof or fee · 11:20</small></div>
         </div>
-        <span style="font-family: 'LG Grotesk', sans-serif; font-size: 20px; font-weight: 600">40</span>
+        <span style="font-family: 'LG Grotesk', sans-serif; font-size: 20px; font-weight: 600; color: #FFB37A">0</span>
       </div>
       <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px; border-radius: 16px; background: #272248">
         <div style="display: flex; align-items: center; gap: 14px; min-width: 0">
@@ -68,10 +71,10 @@ a{color:#9DB2FF}a:hover{color:#C5D1FF}
       </div>
       <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px; border-radius: 16px; background: #272248">
         <div style="display: flex; align-items: center; gap: 14px; min-width: 0">
-          <span style="flex: none; width: 40px; height: 40px; border-radius: 999px; background: #FFE0CC; display: grid; place-items: center"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20"><path d="M5 5l10 10M15 5L5 15" fill="none" stroke="#151226" stroke-width="1.8" stroke-linecap="round"></path></svg></span>
-          <div style="display: flex; flex-direction: column; min-width: 0"><b>Not this one. 150 is over Orbit's 100 a payment, so Orbit never sent it.</b><small style="color: #BDB8DE; font-size: 14px">Midnight · stopped before any proof or fee · 11:20</small></div>
+          <span style="flex: none; width: 40px; height: 40px; border-radius: 999px; background: #E9E0FF; display: grid; place-items: center"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20"><path d="M5.5 9V7a4.5 4.5 0 0 1 9 0v2M4 9h12v8H4z" fill="none" stroke="#151226" stroke-width="1.8" stroke-linejoin="round"></path></svg></span>
+          <div style="display: flex; flex-direction: column; min-width: 0"><b>Paid privately. Orbit sent Pinch 40. 210 left today. Only you can see this.</b><small style="color: #BDB8DE; font-size: 14px">Midnight · sealed receipt · fee covered by the pool · 10:42</small></div>
         </div>
-        <span style="font-family: 'LG Grotesk', sans-serif; font-size: 20px; font-weight: 600; color: #FFB37A">0</span>
+        <span style="font-family: 'LG Grotesk', sans-serif; font-size: 20px; font-weight: 600">40</span>
       </div>
       <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px; border-radius: 16px; background: #272248">
         <div style="display: flex; align-items: center; gap: 14px; min-width: 0">
@@ -82,8 +85,8 @@ a{color:#9DB2FF}a:hover{color:#C5D1FF}
       </div>
     </section>
 
-    <section aria-label="Activity trail" style="overflow-x: auto; border-radius: 20px; border: 1px solid #3A3466; background: #1C1838">
-      <table style="width: 100%; min-width: 760px; font-size: 14px; border-collapse: separate; border-spacing: 0">
+    <section class="dtrailwrap" aria-label="Activity trail" style="overflow-x: auto; border-radius: 20px; border: 1px solid #3A3466; background: #1C1838">
+      <table class="dtrail" style="width: 100%; min-width: 760px; font-size: 14px; border-collapse: separate; border-spacing: 0">
         <thead><tr>
           <th style="text-align: left; padding: 12px 16px; border-bottom: 1px solid #3A3466; color: #BDB8DE; font-weight: 600">Rail</th>
           <th style="text-align: left; padding: 12px 16px; border-bottom: 1px solid #3A3466; color: #BDB8DE; font-weight: 600">Who</th>

@@ -13,4 +13,4 @@ These pages are the design for LG1's private payment rail on Midnight Preview: o
 | `Logo.html` | The mark with the crescent, on the night sky and on a light tint |
 | `Cast.html` | Hush and Mote, the veil token, the new moment lines and the flow |
 
-Hush and Mote are drawn stand-ins until their final renders are cut out and approved. Nothing here is product code: the app and the homepage are built from these pages in a later change.
+Hush and Mote are approved as the drawn versions in [`cast/`](cast/), which the pages draw inline. Nothing here is product code: the app and the homepage are built from these pages in a later change.

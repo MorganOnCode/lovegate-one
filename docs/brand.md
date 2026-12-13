@@ -154,21 +154,21 @@ An agent can have a second vault on Midnight Preview, a test network, beside its
 
 ### Two new characters
 
-Each has one job, like the rest of the cast. They are proposed: they join the table above only once they are approved, and until then the designs show drawn stand-ins.
+Each has one job, like the rest of the cast. Both are approved as these drawn versions, and they join the cast table above when the private rail ships.
 
 | Name | File | Job | The rule it stands for |
 |---|---|---|---|
-| Hush | `hush.png` (1024 px) | The veil. A moon-moth that carries each private payment's sealed receipt to you. | On Midnight the amount and the payee stay hidden, and the limits are proven. |
-| Mote | `mote.png` (1024 px) | The fee sprite. Brings the pool's DUST to pay each private fee. | The agent holds no NIGHT and no DUST; the sponsor pool pays the fee. |
+| Hush | [`hush.svg`](design/midnight/cast/hush.svg) | The veil. A moon-moth that carries each private payment's sealed receipt to you. | On Midnight the amount and the payee stay hidden, and the limits are proven. |
+| Mote | [`mote.svg`](design/midnight/cast/mote.svg) | The fee sprite. Brings the pool's DUST to pay each private fee. | The agent holds no NIGHT and no DUST; the sponsor pool pays the fee. |
 
-Both files are cut out of 1024 px character renders with a transparent background, so the rule "never draw a mascot wider than its file" caps them at 1024 px, not at today's small sizes.
+Both are drawn as vector files, so they stay sharp at any size, and the rule "never draw a mascot wider than its file" does not cap them. They move with `lg-float` like the rest of the cast.
 
 ### The veil
 
-- **One new colour.** `--lg-veil` (`#B7A6FF`) marks only what is sealed: the veil inside the gate, the gate's arch while a private payment passes, and the words "sealed" on a private value. Pills and tiles behind a private value use `--lg-tint-lilac` with dark ink. Everything else keeps the tokens above. The token is added to `app/brand/lovegate.css` with the app build that first draws it.
+- **One new colour.** `--lg-veil` (`#B7A6FF`) marks the private rail and nothing else: the veil inside the gate, the gate's arch while a private payment passes, the word "sealed" on a private value, the logo's crescent, the setup step and borders that belong to the private rail, and the outline of a Midnight badge that is not set up. Pills and tiles behind a private value use `--lg-tint-lilac` with dark ink. Everything else keeps the tokens above. The token is added to `app/brand/lovegate.css` with the app build that first draws it.
 - **The veil gate.** The gate's arch is `--lg-sel` at rest and `--lg-veil` while a private payment passes. A frosted veil in `--lg-veil` hangs inside the arch, so the agent behind it shows only as a glow. The heart stays `--lg-heart`.
 - **The veil draw.** The veil draws down from the top of the arch over `--lg-beat-3` (640 ms) on `--lg-spring`, once per payment or press, never on arrival and never in a loop. Under `prefers-reduced-motion: reduce` it is a cut: the same end state and the same words, no movement.
-- **The logo.** Where private payments are on, a thin crescent in `--lg-veil` rests on the mark's arch. At 16 px the crescent is left off so the heart stays readable.
+- **The logo.** Where private payments are on, a crescent in `--lg-veil` sits at the top right of the mark's arch. At 16 px the crescent is left off so the heart stays readable.
 - **Rail badges.** Each agent shows a badge per rail: Cardano on `--lg-tint-blue`, Midnight on `--lg-tint-lilac` with a lock. A Midnight rail that is not set up is a dashed `--lg-veil` outline; one paused is on `--lg-ice`; one that is off because its connection settings are blank says so on `--lg-tint-peach`.
 
 ### The private moment lines
