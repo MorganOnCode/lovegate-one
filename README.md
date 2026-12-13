@@ -3,7 +3,7 @@
 <img src="docs/assets/banner.png" width="100%" alt="LG1 by Lovegate. Smart accounts for AI agents and treasuries on Cardano. Give the agent a budget, not the treasury. Budget per period; owner co-signs big refills; live on preprod; testnet only, not audited.">
 
 <p>
-<a href="https://github.com/MorganOnCode/agentic-defi/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/MorganOnCode/agentic-defi/actions/workflows/ci.yml/badge.svg"></a>
+<a href="https://github.com/MorganOnCode/lovegate-one/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/MorganOnCode/lovegate-one/actions/workflows/ci.yml/badge.svg"></a>
 <a href="#deployed-on-preprod"><img alt="Live on Cardano preprod" src="https://img.shields.io/badge/live-Cardano%20preprod-6d4aff"></a>
 <a href="#hackathon-requirements"><img alt="Built on ContractsLibrary v0.2.0" src="https://img.shields.io/badge/ContractsLibrary-v0.2.0-2f6feb"></a>
 <a href="#give-an-ai-agent-its-vault-over-mcp"><img alt="MCP server with four vault tools" src="https://img.shields.io/badge/MCP-4%20vault%20tools-1f883d"></a>
