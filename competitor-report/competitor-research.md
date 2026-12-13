@@ -6,6 +6,8 @@ date: "12 December 2026, 15:30 UTC (22:30 Bangkok)"
 
 # Latest takeaway (13 Dec 2026)
 
+**13 Dec 13:00 reading** (details in `snapshots/2026-12-13-1300Z.md`): 216 of 276 queried builder-watch repositories pushed in the last 48 h and 178 in the last 24 h. Material change: Tope pushed five commits since 09:00, adding a 15-attack prompt-injection eval suite and dashboard page, two recorded preprod Claude runs and, per a commit message, 122 off-chain tests (README still says 41 guard tests); this is the largest jump among the core rivals. MANDATE's new 2:24 demo film and pitch PDF were already in the 11:00 reading; SAFI and Citax Vault did not push. No new serious rival. The 11:00 reading follows.
+
 **13 Dec 11:00 reading** (details in `snapshots/2026-12-13-1100Z.md`): 214 of 277 queried builder-watch repositories pushed in the last 48 h and 175 in the last 24 h. Among the agent-spending entries, Yada, Tope, AgentSpend, MANDATE and AgentVault pushed again since 09:00. One material change: Tope added a scored prompt-injection eval suite (15 variants) with a page in its dashboard, per its commit message, which widens the gap where LG1 trails on a real-model injection run. Its README test figures are unchanged. MANDATE swapped in a new 2:24 demo film with voice-over and a pitch PDF. No new serious rival. The 09:00 reading follows.
 
 **13 Dec 09:00 reading** (details in `snapshots/2026-12-13-0900Z.md`): 214 of 277 queried builder-watch repositories pushed in the last 48 h and 174 in the last 24 h. Among the agent-spending entries, Yada, AgentVault and MANDATE pushed again since 07:05. The six core rivals' README test figures are unchanged; MANDATE added a link to a hosted live console on Vercel, a demo addition and not a test jump. No new serious rival; no material change to the ranking. The 07:05 reading follows.
@@ -62,13 +64,14 @@ This section adds the builder-watch sweep to the 12 Dec report below. Every figu
 
 "Regular" means a push on 11 Dec and another after 12 Dec 04:38 UTC. Of 196 repositories pushed on 11 Dec in the snapshot, 25 of the 165 pushed in the last 24 h had no 11 Dec push, which leaves 140.
 
-| Measure | Count of 279 (read 04:38) | Cut-off (UTC) | Count (read 07:05 to 07:16) | Cut-off (UTC), anchored at 07:05 | Count (read 09:01 to 09:10) | Cut-off (UTC), anchored at 09:00 | Count (read 11:01 to 11:09) | Cut-off (UTC), anchored at 11:00 |
-|---|---|---|---|---|---|---|---|---|
-| Pushed in the last 48 h | 211 | since 11 Dec 04:38 | 215 | since 11 Dec 07:05 | 214 | since 11 Dec 09:00 | 214 | since 11 Dec 11:00 |
-| Pushed in the last 24 h | 165 | since 12 Dec 04:38 | 174 | since 12 Dec 07:05 | 174 | since 12 Dec 09:00 | 175 | since 12 Dec 11:00 |
-| Regular (11 Dec and last 24 h) | 140 | both | Unknown | no 11 Dec push evidence kept | Unknown | no 11 Dec push evidence kept | Unknown | no 11 Dec push evidence kept |
-| No push in 48 h | 68 | before 11 Dec 04:38 | 62 | before 11 Dec 07:05 | 63 | before 11 Dec 09:00 | 63 | before 11 Dec 11:00 |
+| Measure | Count of 279 (read 04:38) | Cut-off (UTC) | Count (read 07:05 to 07:16) | Cut-off (UTC), anchored at 07:05 | Count (read 09:01 to 09:10) | Cut-off (UTC), anchored at 09:00 | Count (read 11:01 to 11:09) | Cut-off (UTC), anchored at 11:00 | Count (anchor 13:00, read 13:14 to 13:21) | Cut-off (UTC), anchored at 13:00 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Pushed in the last 48 h | 211 | since 11 Dec 04:38 | 215 | since 11 Dec 07:05 | 214 | since 11 Dec 09:00 | 214 | since 11 Dec 11:00 | 216 | since 11 Dec 13:00 |
+| Pushed in the last 24 h | 165 | since 12 Dec 04:38 | 174 | since 12 Dec 07:05 | 174 | since 12 Dec 09:00 | 175 | since 12 Dec 11:00 | 178 | since 12 Dec 13:00 |
+| Regular (11 Dec and last 24 h) | 140 | both | Unknown | no 11 Dec push evidence kept | Unknown | no 11 Dec push evidence kept | Unknown | no 11 Dec push evidence kept | Unknown | no 11 Dec push evidence kept |
+| No push in 48 h | 68 | before 11 Dec 04:38 | 62 | before 11 Dec 07:05 | 63 | before 11 Dec 09:00 | 63 | before 11 Dec 11:00 | 60 | before 11 Dec 13:00 |
 
+The 13:00 column counts 276 of 279 (the list holds LG1 under its old name, which returns nothing, so LG1 is not counted here and the 11:00 column's 277 includes it; twenty-four pushes after the anchor are counted); per-repository times are in `snapshots/pushed-2026-12-13-1300Z.json`, described in `snapshots/2026-12-13-1300Z.md`. The 09:00 column also counts 277 of 279 (eight pushes after the anchor are counted); per-repository times are in `snapshots/pushed-2026-12-13-0900Z.json`, described in `snapshots/2026-12-13-0900Z.md`. The 07:05 column counts 277 of the 279 listed repositories; two returned no search result. Per-repository push times are in `snapshots/pushed-2026-12-13-0705Z.json`, and the reading is described in `snapshots/2026-12-13-0705Z.md`. Collection ran 07:05 to 07:16, so seven pushes after the anchor are counted. The windows move with the read time, so the columns are not like-for-like growth.
 The 11:00 column counts 277 of 279 (three pushes after the anchor are counted; LG1 was read under its new repository name); per-repository times are in `snapshots/pushed-2026-12-13-1100Z.json`, described in `snapshots/2026-12-13-1100Z.md`. The 09:00 column also counts 277 of 279 (eight pushes after the anchor are counted); per-repository times are in `snapshots/pushed-2026-12-13-0900Z.json`, described in `snapshots/2026-12-13-0900Z.md`. The 07:05 column counts 277 of the 279 listed repositories; two returned no search result. Per-repository push times are in `snapshots/pushed-2026-12-13-0705Z.json`, and the reading is described in `snapshots/2026-12-13-0705Z.md`. Collection ran 07:05 to 07:16, so seven pushes after the anchor are counted. The windows move with the read time, so the columns are not like-for-like growth.
 
 Kickoff was 10 Dec 12:00 UTC.
