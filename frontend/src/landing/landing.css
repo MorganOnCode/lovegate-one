@@ -257,7 +257,7 @@ html,body{margin:0;background:#0e0c1d;color-scheme:dark}
 /* Between the width where the section links appear and 1280 px, the
    header has no room for the mark, "by Lovegate", the chip, the links and
    both buttons on one row; dropping "by Lovegate" keeps it on one row
-   down to about 1200 px. */
+   down to about 1120 px. */
 @container (min-width: 861px) and (max-width: 1279px){
 .brand-by{display:none}
 }
