@@ -7,7 +7,7 @@ The kit is three files and two folders in [`app/brand/`](../app/brand/):
 | File | What it holds |
 |---|---|
 | [`lovegate.css`](../app/brand/lovegate.css) | Colour, type, shape and motion tokens, the night-sky ground, the mascot size caps, Keeper's cover, the gate drawing and the four motion classes. Every name starts with `lg-`. |
-| [`gate-scene.html`](../app/brand/gate-scene.html) and [`gate-scene.js`](../app/brand/gate-scene.js) | The gate scene: Orbit pays through the gate, an over-budget payment waits for you, a stolen key bounces off, and one freeze stops the fleet. It runs from disk with no build step. |
+| [`gate-scene.html`](../app/brand/gate-scene.html) and [`gate-scene.js`](../app/brand/gate-scene.js) | The gate scene: Orbit pays through the gate, an over-budget payment bounces back, a stolen key bounces off, and one freeze stops the fleet. It runs from disk with no build step. |
 | `cast/` | The ten mascot files. |
 | `fonts/` | Space Grotesk and Inter, self-hosted. Both are under the SIL Open Font License 1.1; the upstream licence and copyright notice sit beside each font as `space-grotesk-OFL.txt` and `inter-OFL.txt`, and travel with any copy of the fonts. |
 
@@ -53,7 +53,7 @@ A warm parent with firm rules. LG1 is kind to the person and exact about money.
 
 1. **Yes takes five words or fewer.** "Paid." "Session live." "Approved." "Back to work."
 2. **Every no names the rule and the number.** Say which limit stopped it and its value: "400 tADA is over Orbit's 100 a day".
-3. **"You" is the owner, and the agent goes by name.** "It waits for your yes." "Orbit sent Pinch 12 tADA." Never "the user" or "the agent" when the name is known.
+3. **"You" is the owner, and the agent goes by name.** "Only you can raise the budget." "Orbit sent Pinch 12 tADA." Never "the user" or "the agent" when the name is known.
 4. **No exclamation marks, and no jokes next to an amount.** Warmth goes in the words around the number, never in the number's sentence.
 5. **Only the names above.** LG1 by Lovegate, and the cast by name.
 
@@ -64,7 +64,7 @@ These are the lines for the four moments every surface shows. Use them word for 
 | Moment | LG1 says | Never |
 |---|---|---|
 | Paid | Paid. Orbit sent Pinch 12 tADA. 88 tADA left today. | Transaction successful! |
-| Over budget | Not this one. 400 tADA is over Orbit's 100 a day, so it waits for your yes. | Error: validator failed |
+| Over budget | Not this one. 400 tADA is over Orbit's 100 a day, so the chain said no. | Error: validator failed |
 | Stolen key | Nice try. That address isn't on Orbit's list, so the chain said no. | Your funds are 100% safe |
 | Freeze | Everyone's paused. No agent spends until you unfreeze. | Emergency shutdown |
 
@@ -75,9 +75,9 @@ The gate scene also says these, in the same voice:
 | Idle | Orbit has a key, a 100 tADA budget a day and two payees. |
 | A payment while frozen | Everyone's paused. No agent spends until you unfreeze. |
 | Unfreeze | Back to work. Orbit can spend again, inside its budget. |
-| Over what is left today | Not this one. 12 tADA is over the 4 tADA Orbit has left today, so it waits for your yes. |
+| Over what is left today | Not this one. 12 tADA is over the 4 tADA Orbit has left today, so the chain said no. |
 
-Refusal wording must stay true to what the chain refused. If the app cannot tell which rule refused a payment, it says what it knows and does not guess.
+Refusal wording must stay true to what the chain refused. An over-budget payment is a hard no: your co-sign is needed above the vault's co-sign amount, but it never lifts the budget per period, so never promise an approval past it. If the app cannot tell which rule refused a payment, it says what it knows and does not guess.
 
 ## The look
 

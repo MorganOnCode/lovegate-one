@@ -34,8 +34,8 @@
     idle: () => `Orbit has a key, a ${BUDGET} tADA budget a day and two payees.`,
     pass: () => `Paid. Orbit sent Pinch ${PASS} tADA. ${left} tADA left today.`,
     bounce: (amount) => amount === OVER
-      ? `Not this one. ${OVER} tADA is over Orbit's ${BUDGET} a day, so it waits for your yes.`
-      : `Not this one. ${amount} tADA is over the ${left} tADA Orbit has left today, so it waits for your yes.`,
+      ? `Not this one. ${OVER} tADA is over Orbit's ${BUDGET} a day, so the chain said no.`
+      : `Not this one. ${amount} tADA is over the ${left} tADA Orbit has left today, so the chain said no.`,
     boo: () => "Nice try. That address isn't on Orbit's list, so the chain said no.",
     freeze: () => "Everyone's paused. No agent spends until you unfreeze.",
     thaw: () => "Back to work. Orbit can spend again, inside its budget.",
