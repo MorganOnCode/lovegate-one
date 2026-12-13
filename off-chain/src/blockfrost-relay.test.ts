@@ -273,7 +273,7 @@ describe("what the hosted console gives its page", () => {
   });
 
   it("serves preprod only, even when the pin names the other network's connection", () => {
-    // The brief: preprod test ADA only, never mainnet (review finding honor-hosted-preprod-boundary).
+    // Intent: the hosted demo spends preprod test ADA only, never mainnet.
     const pin = signerConnection(hostedSettings);
     for (const network of ["mainnet", "preview"] as const) {
       const settings = { ...hostedSettings, BLOCKFROST_NETWORK: network, CARDANO_INIT_EXPECT_CONNECTION: pin.replace(/^preprod/, network) };
