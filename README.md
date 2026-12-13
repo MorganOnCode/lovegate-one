@@ -1,33 +1,56 @@
 <div align="center">
 
-<img src="pitch/assets/core.png" alt="The LG1 mascot, a round robot" width="160">
+<img src="docs/assets/banner.png" width="100%" alt="LG1 by Lovegate. Smart accounts for AI agents and treasuries on Cardano. Give the agent a budget, not the treasury. Budget per period; owner co-signs big refills; live on preprod; testnet only, not audited.">
 
-# LG1
-
-[![CI](https://github.com/MorganOnCode/agentic-defi/actions/workflows/ci.yml/badge.svg)](https://github.com/MorganOnCode/agentic-defi/actions/workflows/ci.yml)
-
-<p align="center">
-  <b>Give the agent a budget, not the treasury.</b><br>
-  On-chain budget vaults on Cardano that let AI agents spend a treasury's money inside limits the chain enforces.
+<p>
+<a href="https://github.com/MorganOnCode/agentic-defi/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/MorganOnCode/agentic-defi/actions/workflows/ci.yml/badge.svg"></a>
+<a href="#deployed-on-preprod"><img alt="Live on Cardano preprod" src="https://img.shields.io/badge/live-Cardano%20preprod-6d4aff"></a>
+<a href="#hackathon-requirements"><img alt="Built on ContractsLibrary v0.2.0" src="https://img.shields.io/badge/ContractsLibrary-v0.2.0-2f6feb"></a>
+<a href="#give-an-ai-agent-its-vault-over-mcp"><img alt="MCP server with four vault tools" src="https://img.shields.io/badge/MCP-4%20vault%20tools-1f883d"></a>
+<a href="#tests"><img alt="56 Aiken tests and a devnet attack suite" src="https://img.shields.io/badge/Aiken%20tests-56-0a7ea4"></a>
 </p>
 
-<p align="center">
-  <a href="#deployed-on-preprod"><img alt="Live on Cardano preprod" src="https://img.shields.io/badge/live-Cardano%20preprod-6d4aff"></a>
-  <a href="#hackathon-requirements"><img alt="Built on ContractsLibrary v0.2.0" src="https://img.shields.io/badge/ContractsLibrary-v0.2.0-2f6feb"></a>
-  <a href="#give-an-ai-agent-its-vault-over-mcp"><img alt="MCP server with four vault tools" src="https://img.shields.io/badge/MCP-4%20vault%20tools-1f883d"></a>
-  <a href="#tests"><img alt="56 Aiken tests and a devnet attack suite" src="https://img.shields.io/badge/Aiken%20tests-56-0a7ea4"></a>
-</p>
-
-<p align="center">
+<p>
+  <a href="https://lovegate.one/"><b>Open the site and demo: lovegate.one</b></a> ·
+  <a href="docs/video/lg1-submission-3min.mp4"><b>Watch the 3-minute video</b></a> ·
+  <a href="pitch/pitch.pdf"><b>Read the pitch (PDF)</b></a> ·
+  <a href="#run-it"><b>Run it: <code>just frontend</code></b></a> ·
   <a href="https://preprod.adastat.net/addresses/addr_test1wr4pwc9qesdek4nqk5d7tyntwqsy6w5f4kvc5hw5xcl2kjg304uph"><b>Live vault on preprod</b></a>
   (<a href="https://preprod.cardanoscan.io/address/addr_test1wr4pwc9qesdek4nqk5d7tyntwqsy6w5f4kvc5hw5xcl2kjg304uph">Cardanoscan</a>) ·
   <a href="docs/demo-walkthrough.md">Demo walkthrough</a> ·
-  <a href="pitch/pitch.pdf">Pitch (PDF)</a> ·
   <a href="pitch/one-pager.pdf">One-pager</a> ·
   <a href="spec/agent-vault.md">Spec and threat model</a>
 </p>
 
 </div>
+
+**LG1 gives each AI agent a Cardano vault it can spend from only inside
+limits the chain enforces:** a budget per period, an owner co-sign above a set
+amount, a key that expires and one switch that stops every agent's spends from
+its vault (what an agent already holds in its float stays spendable). The owner
+can always close a vault and take back everything still in it, and every agent
+refill pays a small protocol fee. It runs on preprod today, on the
+ContractsLibrary smart wallet. Testnet only; not audited.
+
+| Judging criterion | Where to check it |
+|---|---|
+| Technical execution | The [agent rule](on-chain/lib/agent_vault/rule.ak) every vault spend runs, against its [specification](spec/agent-vault.md); [how it works](#how-it-works) |
+| Innovation and real-world use | The audit gap it fills, its buyers and what sets it apart, in [How LG1 differs](#how-lg1-differs-from-other-agent-wallets) and the [pitch](pitch/pitch.pdf) |
+| Completion | Every transaction of the [preprod deployment](#deployed-on-preprod); `just build`, `just test` and `just frontend` from the root ([Run it](#run-it)) |
+| Security | The [threat model](spec/agent-vault.md), the [devnet attack suite](off-chain/test/vault.integration.test.ts) and [what it may and may not claim](#what-it-may-and-may-not-claim) |
+| Tools | First commit from cardano-init, ContractsLibrary v0.2.0, Aiken, MeshJS and Yaci DevKit: [Pre-existing and open-source components](#pre-existing-and-open-source-components) |
+
+<p align="center">
+  <img src="docs/assets/flow.gif" width="100%" alt="The lovegate.one homepage stepping through its feature menu: hand over a key with a budget, period, expiry and payees; the agent pays alone inside the policy with the protocol fee; a payment above the owner's limit waits for the owner's co-sign; a cold treasury drips into the account; every vault spend leaves a trail. Its figures, such as 100 tADA an hour, are the homepage's illustration, not preprod readings. Labelled testnet only, not audited.">
+</p>
+
+**The flow, step by step** (the GIF is the homepage's illustration, with example figures): 1. the owner hands the agent a key with a budget, an
+expiry and a payee list; 2. inside that policy the agent pays alone, and each
+refill pays the protocol fee; 3. above the owner's limit a refill waits for the
+owner's co-sign; 4. a cold treasury drips into the vault on a schedule; 5. every
+vault spend leaves a trail. **On preprod, the most a stolen agent-3 key can take is its 6.22
+test ADA wallet plus 30 test ADA an hour, until you freeze it: 88 seconds in an
+earlier preprod run.** (agent-3 read on 11 Dec 2026.)
 
 <img align="right" width="380" src="docs/assets/console-agent-1.png" alt="The treasury console's card for the live preprod vault agent-1: budget left today, float, loss limit, key expiry, the owner co-sign amount, its recent refills with their protocol fees, a disbursement trail CSV button and two active vesting drip locks">
 
@@ -44,7 +67,7 @@ wallet with limits the chain enforces:
 - **one switch that stops every agent** of a fleet from spending its vault
   (what is already in a float stays the agent's to spend);
 - an **owner co-sign** for any single vault spend above a set amount;
-- the owner can **always close a vault** and take everything back.
+- the owner can **always close a vault** and take back everything still in it.
 
 Every agent refill pays a small **protocol fee** to the protocol treasury, from
 the same script as the limits. No server sits between the agents and the chain,
