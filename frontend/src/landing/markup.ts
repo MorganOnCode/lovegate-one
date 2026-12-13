@@ -16,6 +16,7 @@ import {
   REFILL,
   REFILL_LEAVES,
   REPO,
+  SITE,
   TXS,
   type Hash,
 } from "./data";
@@ -63,7 +64,7 @@ function header(): string {
 <a href="#earns">How it earns</a>
 <a href="#mcp">MCP tools</a>
 </nav>
-<a class="btn" href="${REPO}" ${ext}>Repository ↗</a>
+<div style="display: flex; flex-wrap: wrap; gap: 8px"><a class="btn" href="${SITE}" ${ext}>lovegate.one ↗</a><a class="btn" href="${REPO}" ${ext}>Repository ↗</a></div>
 </div>
 </header>`;
 }
@@ -117,7 +118,7 @@ function hero(): string {
 <div class="wrap hero-grid">
 <div class="hero-copy">
 <span class="pill">Cardano preprod test network · agent vaults</span>
-<h1>Give the agent a budget, <span class="glow">not the treasury.</span></h1>
+<h1>Give your agent a key. <span class="glow">Keep the treasury.</span></h1>
 <p class="lead">Each AI agent gets a vault on Cardano with a budget, an approval limit and an off switch that the chain enforces, so a stolen agent key can take only so much.</p>
 <div class="cta">
 <a class="btn pri" href="#flow">See how it works ↓</a>
@@ -211,8 +212,8 @@ ${items}
 </ol>
 <div class="payoff">
 <p class="pk">The result</p>
-<p class="pv">${AGENT3.lossLimit} <small>test ADA</small></p>
-<p class="pt">The most a stolen agent-3 key could ever take: its ${AGENT3.wallet.toFixed(2)} ADA wallet plus ${AGENT3.budget} ADA for each hour left before it expires on ${AGENT3.expires}. A freeze stops it sooner. Read on ${READ_AT}; it falls by ${AGENT3.budget} ADA each hour.</p>
+<p class="pv">${AGENT3.wallet.toFixed(2)} <small>test ADA</small> + ${AGENT3.budget} <small>test ADA ${AGENT3.period}</small></p>
+<p class="pt">The most a stolen agent-3 key can take: its ${AGENT3.wallet.toFixed(2)} test ADA wallet plus ${AGENT3.budget} test ADA ${AGENT3.period}, until you freeze it. On preprod the freeze took ${FREEZE_SECONDS} seconds. Read on ${READ_AT}.</p>
 </div>
 </div>
 </section>`;
@@ -367,7 +368,7 @@ function agents(): string {
 <div style="margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted)">
 <p>${fact("Doing now:")} <span data-t="doing"></span></p>
 <p>${fact("Last action:")} <span data-t="last"></span></p>
-<p>${fact("Loss limit:")} ${AGENT3.lossLimit} test ADA · ${fact("Vault:")} <span data-t="vaultS"></span> test ADA</p>
+<p>${fact("Loss limit:")} ${AGENT3.wallet.toFixed(2)} test ADA + ${AGENT3.budget} ${AGENT3.period}, until frozen · ${fact("Vault:")} <span data-t="vaultS"></span> test ADA</p>
 </div>
 </div>
 <div class="card" style="padding: 16px 20px; display: flex; flex-direction: column; gap: 8px">
@@ -481,9 +482,9 @@ function earns(): string {
 <p style="font-size: 14px; color: var(--muted)">Ceilings in code: 1% and 1 ADA. Any change waits a 24-hour public delay. Owner actions pay no protocol fee, only the network fee. On preprod: 4.55 test ADA from four refills in the original run.</p>
 </div>
 <div class="card" style="padding: 16px 20px; display: flex; flex-direction: column; gap: 6px">
-<div style="display: flex; align-items: center; justify-content: space-between; gap: 8px"><h3 style="font-size: 16px; font-weight: 650">Hosted console</h3><span class="chip wait">Proposed</span></div>
-<p style="font-size: 28px; line-height: 1.2; font-weight: 650; letter-spacing: -0.015em">$49 <span style="font-size: 14px; font-weight: 500; letter-spacing: 0; color: var(--muted)">a month per fleet</span></p>
-<p style="font-size: 14px; color: var(--muted)">Not built. Break-even: three treasuries with five agents each, against an estimated $200 a month to run. The refill rate is an assumption.</p>
+<div style="display: flex; align-items: center; justify-content: space-between; gap: 8px"><h3 style="font-size: 16px; font-weight: 650">LG1 plan</h3><span class="chip wait">Free on testnet</span></div>
+<p style="font-size: 28px; line-height: 1.2; font-weight: 650; letter-spacing: -0.015em">$12 <span style="font-size: 14px; font-weight: 500; letter-spacing: 0; color: var(--muted)">per agent a month</span></p>
+<p style="font-size: 14px; color: var(--muted)">One price per agent, as on <a href="https://lovegate.one/" ${ext}>lovegate.one</a>. Nothing is charged while LG1 runs on testnet.</p>
 </div>
 <div id="mcp" class="card" style="padding: 16px 20px; display: flex; flex-direction: column; gap: 6px">
 <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px"><h3 style="font-size: 16px; font-weight: 650">Four MCP tools</h3><span class="chip held">Built</span></div>

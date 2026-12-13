@@ -313,6 +313,15 @@ describe("homepage", () => {
     const unknown = await fetch(`${home}/no-such-page`);
     assert.equal(unknown.status, 404);
   });
+
+  it("answers a missing page with the 404 page that links the GitHub Pages backup", async () => {
+    // Intent: the captain asked for the GitHub Pages copy to be the backup named on the 404 and error pages.
+    const missing = await fetch(`${home}/deep/no-such-page`);
+    assert.equal(missing.status, 404);
+    assert.equal(missing.headers.get("content-type"), "text/html; charset=utf-8");
+    const html = await missing.text();
+    assert.match(html, /<a class="btn alt" href="https:\/\/morganoncode\.github\.io\/lovegate-one\/">Backup copy on GitHub Pages<\/a>/);
+  });
 });
 
 describe("hosted origin", () => {
