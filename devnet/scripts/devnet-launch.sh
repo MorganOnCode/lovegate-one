@@ -105,6 +105,108 @@ real_home=$HOME
 own_home="$(pwd)/.devnet-home/$id"
 test_launch=""
 [ "${1:-}" = --publish ] || test_launch=1
+# The last value devkit.properties gives key $1 (a regular expression), in
+# any of the separators a properties file allows: =, : or blanks.
+prop() {
+  sed -n -e "s/^[[:space:]]*$1[[:space:]]*[=:][[:space:]]*//p" \
+    -e "s/^[[:space:]]*$1[[:space:]][[:space:]]*//p" \
+    "$real_home/.yaci-cli/devkit.properties" 2>/dev/null | tail -n 1 | sed 's/[[:space:]]*$//'
+}
+# Every refusal comes before this launch makes anything, so it leaves only
+# ID.refused, which the caller removes.
+#
+# YACI_NODE_PORT moves the devnet node off its default port (3001) on a
+# machine where something else already listens there. It is passed as one
+# argument; the wrapper hands yaci-cli its arguments, and a second word
+# there would reach Spring above every setting below.
+case "${YACI_NODE_PORT:-}" in
+  '') ;;
+  0* | *[!0-9]* | ??????*) refuse "YACI_NODE_PORT must be a port number; not starting the devnet." ;;
+  *) [ "$YACI_NODE_PORT" -le 65535 ] || refuse "YACI_NODE_PORT must be a port number; not starting the devnet." ;;
+esac
+if [ -n "$test_launch" ]; then
+  # Spring reads SPRING_APPLICATION_JSON (and its spellings) above every
+  # environment variable this sets below, so it could still point yaci-cli
+  # at the user's own cluster or PID files.
+  if env | grep -q -i -E '^spring[._]application[._]json='; then
+    refuse "SPRING_APPLICATION_JSON is set, and it could point the test's yaci-cli at your own cluster; unset it for 'just test'. Not starting the devnet."
+  fi
+  # $1 with each ${key} or ${key:default} in it replaced as Spring would
+  # for these settings, so they keep naming the user's own downloads once
+  # the test's yaci-cli home is its own: user.home is the account's home,
+  # taken as the HOME this launch was started with; yaci.cli.home the
+  # user's own yaci-cli home ($shared, once known); otherwise the
+  # environment variable of that name or of its upper-case form with . and
+  # - as _, then devkit.properties, then the default. Fails, printing
+  # nothing, for a key none of them gives. A value is resolved in turn.
+  resolve() {
+    rest=$1 out="" n=0
+    while :; do
+      case "$rest" in *'${'*'}'*) ;; *) break ;; esac
+      n=$((n + 1))
+      [ "$n" -le 20 ] || return 1
+      out="$out${rest%%'${'*}"
+      rest="${rest#*'${'}"
+      ph="${rest%%'}'*}"
+      rest="${rest#*'}'}"
+      key="${ph%%:*}" val="" found=""
+      case "$key" in
+        user.home) val=$real_home found=1 ;;
+        yaci.cli.home) [ -z "${shared:-}" ] || { val=$shared; found=1; } ;;
+      esac
+      if [ -z "$found" ]; then
+        for name in "$key" "$(printf '%s' "$key" | tr 'a-z.-' 'A-Z__')"; do
+          case "$name" in '' | [0-9]* | *[!A-Za-z0-9_]*) continue ;; esac
+          eval "isset=\${$name+1}"
+          [ -n "$isset" ] || continue
+          eval "val=\${$name}"
+          found=1
+          break
+        done
+      fi
+      if [ -z "$found" ]; then
+        val="$(prop "$(printf '%s' "$key" | sed 's/[].[\*^$]/\\&/g')")"
+        [ -z "$val" ] || found=1
+      fi
+      if [ -z "$found" ]; then
+        case "$ph" in *:*) val="${ph#*:}" ;; *) return 1 ;; esac
+      fi
+      rest="$val$rest"
+    done
+    printf '%s' "$out$rest"
+  }
+  shared=""
+  given="${YACI_CLI_HOME:-}"
+  [ -n "$given" ] || given="$(prop 'yaci\.cli\.home')"
+  [ -n "$given" ] || given="$real_home/.yaci-cli"
+  shared="$(resolve "$given")" ||
+    refuse "Cannot resolve yaci.cli.home ($given); set YACI_CLI_HOME to the folder it names instead. Not starting the devnet."
+  case "$shared" in
+    /*) ;;
+    *) refuse "yaci.cli.home must be an absolute path; not starting the devnet." ;;
+  esac
+  # Each component folder where yaci-cli would find it for the user's own
+  # home: the caller's environment variable, else devkit.properties' setting,
+  # else the folder under that home, resolved here because ${yaci.cli.home}
+  # would otherwise name the test's home. $1 is the variable Spring reads
+  # property $2 from, $3 the folder under the home. An environment variable
+  # outranks devkit.properties.
+  component() {
+    eval "given=\${$1:-}"
+    [ -n "$given" ] || given="$(prop "$2")"
+    [ -n "$given" ] || given="$shared/$3"
+    value="$(resolve "$given")" ||
+      refuse "Cannot resolve the folder $1 or $2 gives ($given); set $1 to the folder it names instead. Not starting the devnet."
+    eval "$1=\$value"
+    export "$1"
+  }
+  component CARDANO_NODE_FOLDER 'cardano\.node\.folder' cardano-node
+  component YACI_STORE_FOLDER 'yaci\.store\.folder' components/store
+  component OGMIOS_FOLDER 'ogmios\.folder' components/ogmios
+  component KUPO_FOLDER 'kupo\.folder' components/kupo
+  component YANO_FOLDER 'yano\.folder' components/yano
+  component JRE_FOLDER 'jre\.folder' components/jre
+fi
 # Set once this launch has made it, never for a folder it did not make.
 cluster=""
 # Before the record is published, only the homes this launch made are its to
@@ -134,6 +236,35 @@ if [ -n "$test_launch" ]; then
   mkdir -m 700 "/tmp/yaci-devnet-$id" ||
     unmake "Could not create /tmp/yaci-devnet-$id, or it already exists; not starting the devnet."
   cluster="/tmp/yaci-devnet-$id"
+  # yaci-cli writes Yaci Store's and Yano's generated config/application.properties
+  # into their component folders, and Yaci Store, run there, its logs/, all
+  # naming this test's cluster. Each gets a folder of its own in the test's
+  # home linking every downloaded entry of the user's but those: $1 the
+  # user's folder, $2 the test's, the rest the names it keeps to itself.
+  # A folder with nothing downloaded yet stays the user's, so the test's
+  # first download lands where later runs find it; no devnet of the user's
+  # can have run from it.
+  private_component() {
+    src=$1 dst=$2
+    shift 2
+    [ -n "$(ls -A "$src" 2>/dev/null)" ] || return 0
+    mkdir -p "$dst" || return 1
+    for e in "$src"/* "$src"/.[!.]* "$src"/..?*; do
+      [ -e "$e" ] || [ -L "$e" ] || continue
+      for keep in "$@"; do [ "${e##*/}" != "$keep" ] || continue 2; done
+      ln -s "$e" "$dst/${e##*/}" || return 1
+    done
+  }
+  store="$own_home/.yaci-cli/components/store"
+  yano="$own_home/.yaci-cli/components/yano"
+  if private_component "$YACI_STORE_FOLDER" "$store" config logs &&
+    private_component "$YANO_FOLDER" "$yano" config logs &&
+    { [ ! -d "$yano" ] || private_component "$YANO_FOLDER/config" "$yano/config" application.properties; }; then
+    [ ! -d "$store" ] || YACI_STORE_FOLDER=$store
+    [ ! -d "$yano" ] || YANO_FOLDER=$yano
+  else
+    unmake "Could not link the downloaded Yaci Store or Yano into $own_home; not starting the devnet."
+  fi
 fi
 # A test launch's record names its cluster folder on a third line, so
 # devnet-stop.sh removes that folder only for a launch that made it.
@@ -153,13 +284,6 @@ release
 if [ -e "$rec.cancel" ]; then
   gone "Cancelled before it started."
 fi
-# The last value devkit.properties gives key $1 (a regular expression), in
-# any of the separators a properties file allows: =, : or blanks.
-prop() {
-  sed -n -e "s/^[[:space:]]*$1[[:space:]]*[=:][[:space:]]*//p" \
-    -e "s/^[[:space:]]*$1[[:space:]][[:space:]]*//p" \
-    "$real_home/.yaci-cli/devkit.properties" 2>/dev/null | tail -n 1 | sed 's/[[:space:]]*$//'
-}
 if [ -z "$test_launch" ]; then
   if [ -z "${YACI_CLI_HOME:-}" ] &&
     ! grep -Eq '^[[:space:]]*yaci\.cli\.home([[:space:]=:]|$)' "$real_home/.yaci-cli/devkit.properties" 2>/dev/null; then
@@ -167,57 +291,6 @@ if [ -z "$test_launch" ]; then
     export YACI_CLI_HOME
   fi
 else
-  # Spring reads SPRING_APPLICATION_JSON (and its spellings) above every
-  # environment variable this sets below, so it could still point yaci-cli
-  # at the user's own cluster or PID files.
-  if env | grep -q -i -E '^spring[._]application[._]json='; then
-    gone "SPRING_APPLICATION_JSON is set, and it could point the test's yaci-cli at your own cluster; unset it for 'just test'. Not starting the devnet."
-  fi
-  # $1 with the placeholders yaci-cli would resolve in these settings:
-  # ${user.home}, the account's home, taken as the HOME this launch was
-  # started with, and ${yaci.cli.home} as the user's own yaci-cli home.
-  subst() {
-    out="" rest=$1
-    while :; do
-      case "$rest" in
-        *"$2"*) out="$out${rest%%"$2"*}$3"; rest="${rest#*"$2"}" ;;
-        *) break ;;
-      esac
-    done
-    printf '%s' "$out$rest"
-  }
-  resolve() { subst "$(subst "$1" '${user.home}' "$real_home")" '${yaci.cli.home}' "${shared:-}"; }
-  shared=""
-  given="${YACI_CLI_HOME:-}"
-  [ -n "$given" ] || given="$(prop 'yaci\.cli\.home')"
-  [ -n "$given" ] || given="$real_home/.yaci-cli"
-  shared="$(resolve "$given")"
-  case "$shared" in
-    /*) case "$shared" in *'${'* | *'\'*) gone "Cannot resolve yaci.cli.home ($given); set YACI_CLI_HOME to the folder it names instead. Not starting the devnet." ;; esac ;;
-    *) gone "yaci.cli.home must be an absolute path; not starting the devnet." ;;
-  esac
-  # Each component folder where yaci-cli would find it for the user's own
-  # home: the caller's environment variable as given, else devkit.properties'
-  # setting or the folder under that home, resolved here because
-  # ${yaci.cli.home} below would otherwise name the test's home. $1 is the
-  # variable Spring reads property $2 from, $3 the folder under the home. An
-  # environment variable outranks devkit.properties.
-  component() {
-    eval "given=\${$1:-}"
-    [ -z "$given" ] || return 0
-    given="$(prop "$2")"
-    [ -n "$given" ] || given="$shared/$3"
-    value="$(resolve "$given")"
-    case "$value" in *'${'*) gone "Cannot resolve $2 ($given) in ~/.yaci-cli/devkit.properties; set $1 to the folder it names instead. Not starting the devnet." ;; esac
-    eval "$1=\$value"
-    export "$1"
-  }
-  component CARDANO_NODE_FOLDER 'cardano\.node\.folder' cardano-node
-  component YACI_STORE_FOLDER 'yaci\.store\.folder' components/store
-  component OGMIOS_FOLDER 'ogmios\.folder' components/ogmios
-  component KUPO_FOLDER 'kupo\.folder' components/kupo
-  component YANO_FOLDER 'yano\.folder' components/yano
-  component JRE_FOLDER 'jre\.folder' components/jre
   # These outrank the caller's environment and devkit.properties alike.
   YACI_CLI_HOME="$own_home/.yaci-cli"
   LOCAL_CLUSTER_HOME="$cluster"
@@ -229,8 +302,6 @@ if [ "${1:-}" = --publish ]; then
   node scripts/set-env.mjs
   echo "Starting Yaci DevKit devnet (Ctrl-C to stop) ..."
 fi
-# YACI_NODE_PORT moves the devnet node off its default port (3001) on a
-# machine where something else already listens there.
 export HOME="$own_home"
 # This shell stays the group's leader until every other process in the group
 # has exited. devnet-stop.sh confirms the group through its live leader; a
@@ -242,8 +313,11 @@ export HOME="$own_home"
 # (this shell included) if anything is left after 10s.
 trap : HUP INT TERM
 r=0
-# shellcheck disable=SC2086 # empty, or two words
-yaci-devkit up --enable-yaci-store ${YACI_NODE_PORT:+--port $YACI_NODE_PORT} || r=$?
+if [ -n "${YACI_NODE_PORT:-}" ]; then
+  yaci-devkit up --enable-yaci-store --port "$YACI_NODE_PORT" || r=$?
+else
+  yaci-devkit up --enable-yaci-store || r=$?
+fi
 kill -TERM 0 2>/dev/null || true
 # Another member: not this shell, and not a child of it (the subshell a
 # command substitution may leave for pgrep).

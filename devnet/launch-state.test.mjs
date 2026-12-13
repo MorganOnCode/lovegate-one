@@ -21,10 +21,13 @@ import { fileURLToPath } from "node:url";
 
 const devnetDir = dirname(fileURLToPath(import.meta.url));
 
-// The stand-in only deletes inside this test's scratch folder ($FAKE_ROOT)
-// or a launch's /tmp/yaci-devnet-* folder, and only kills the processes this
-// test started ($FAKE_PIDS): a launcher that regressed to the developer's own
-// ~/.yaci-cli fails the assertions without harming it.
+// The stand-in changes only the yaci-cli home this test seeded
+// ($FAKE_SEEDED), and only kills the processes this test started
+// ($FAKE_PIDS); anywhere else, the launch's own folders included, it only
+// looks. A launcher that regressed to the developer's own ~/.yaci-cli fails
+// the assertions without harming it. It also writes Yaci Store's and Yano's
+// generated config/application.properties into their component folders, as
+// yaci-cli does when it starts them.
 const FAKE_DEVKIT = `#!/bin/sh
 prop() {
   sed -n -e "s/^[[:space:]]*$1[[:space:]]*[=:][[:space:]]*//p" "$HOME/.yaci-cli/devkit.properties" 2>/dev/null |
@@ -37,8 +40,15 @@ clusters="\${LOCAL_CLUSTER_HOME:-$(prop 'local\\.cluster\\.home')}"
 clusters="\${clusters:-$home/local-clusters}"
 node="\${CARDANO_NODE_FOLDER:-$(prop 'cardano\\.node\\.folder')}"
 node="\${node:-$home/cardano-node}"
-printf 'home=%s\\nclusters=%s\\nnode=%s\\n' "$home" "$clusters" "$node" > "$FAKE_DEVKIT_SAW"
-ours() { case "$1" in "$FAKE_ROOT"/* | /tmp/yaci-devnet-*) return 0 ;; esac; return 1; }
+store="\${YACI_STORE_FOLDER:-$(prop 'yaci\\.store\\.folder')}"
+store="\${store:-$home/components/store}"
+yano="\${YANO_FOLDER:-$(prop 'yano\\.folder')}"
+yano="\${yano:-$home/components/yano}"
+found() { if [ -e "$1" ]; then echo yes; else echo no; fi; }
+printf 'home=%s\\nclusters=%s\\nnode=%s\\nstore=%s\\nyano=%s\\nstoreBinary=%s\\nyanoBinary=%s\\nyanoBundled=%s\\n' \\
+  "$home" "$clusters" "$node" "$store" "$yano" \\
+  "$(found "$store/yaci-store-n2c")" "$(found "$yano/yano")" "$(found "$yano/config/application.yml")" > "$FAKE_DEVKIT_SAW"
+ours() { case "$1" in "$FAKE_SEEDED" | "$FAKE_SEEDED"/*) return 0 ;; esac; return 1; }
 if ours "$home"; then
   for f in "$home"/pids/*.pid; do
     [ -f "$f" ] || continue
@@ -51,6 +61,9 @@ if ours "$clusters"; then
   rm -rf "$clusters/default"
   mkdir -p "$clusters/default"
 fi
+for c in "$store" "$yano"; do
+  if ours "$c"; then echo "store.cardano.n2c-node-socket-path=$clusters/default/node/node.sock" > "$c/config/application.properties"; fi
+done
 echo "Node Port 3001 is not available."
 exit 1
 `;
@@ -64,12 +77,23 @@ function scratch() {
   return { root, bin, home: join(root, "home") };
 }
 
-// A yaci-cli home with a default cluster and the four PID files a running
-// devnet leaves, each naming a live process.
+// A yaci-cli home with a default cluster, the four PID files a running
+// devnet leaves, each naming a live process, and the downloaded Yaci Store
+// and Yano with the config yaci-cli generated for that cluster.
 function seedYaciHome(yaciHome) {
   const cluster = join(yaciHome, "local-clusters", "default");
   mkdirSync(join(cluster, "node"), { recursive: true });
   writeFileSync(join(cluster, "node", "configuration.yaml"), "existing cluster\n");
+  const hostConfig = `store.cardano.n2c-node-socket-path=${join(cluster, "node", "node.sock")}\n`;
+  const store = join(yaciHome, "components", "store");
+  mkdirSync(join(store, "config"), { recursive: true });
+  writeFileSync(join(store, "yaci-store-n2c"), "downloaded executable\n");
+  writeFileSync(join(store, "config", "application.properties"), hostConfig);
+  const yano = join(yaciHome, "components", "yano");
+  mkdirSync(join(yano, "config"), { recursive: true });
+  writeFileSync(join(yano, "yano"), "downloaded executable\n");
+  writeFileSync(join(yano, "config", "application.yml"), "bundled config\n");
+  writeFileSync(join(yano, "config", "application.properties"), hostConfig);
   mkdirSync(join(yaciHome, "pids"));
   const running = {};
   for (const name of ["node", "submit-api", "ogmios", "yaci-store"]) {
@@ -94,7 +118,7 @@ const alive = (pid) => {
 // group of its own, under an id it chose; then stops it as teardown does.
 // The launch sees only this environment, never the developer's own yaci-cli
 // or Spring settings.
-async function launchAndStop({ root, bin, home }, running, env = {}) {
+async function launchAndStop({ root, bin, home }, seeded, running, env = {}) {
   const id = randomBytes(16).toString("hex");
   const saw = join(root, "saw");
   const child = spawn("sh", ["scripts/devnet-launch.sh", id], {
@@ -108,7 +132,7 @@ async function launchAndStop({ root, bin, home }, running, env = {}) {
       // yaci-cli's user.home comes from the account, not HOME, which the
       // launch changes for the wrapper.
       FAKE_USER_HOME: home,
-      FAKE_ROOT: root,
+      FAKE_SEEDED: seeded,
       FAKE_PIDS: Object.values(running).join(" "),
       ...env,
     },
@@ -153,6 +177,16 @@ function assertLeftNothing(r) {
   assert.ok(!existsSync(join(devnetDir, ".devnet-launches", r.id)), "the launch's record is left behind");
 }
 
+// Yaci Store and Yano run from folders of the launch's own, which still
+// reach the user's downloads.
+function assertOwnComponents(r) {
+  assert.equal(r.saw.store, join(r.ownHome, "components", "store"));
+  assert.equal(r.saw.yano, join(r.ownHome, "components", "yano"));
+  assert.equal(r.saw.storeBinary, "yes");
+  assert.equal(r.saw.yanoBinary, "yes");
+  assert.equal(r.saw.yanoBundled, "yes");
+}
+
 function setUp(t, yaciHomeOf) {
   const s = scratch();
   const yaciHome = yaciHomeOf(s);
@@ -172,7 +206,7 @@ function assertUntouched({ yaciHome, running, before }) {
 test("a test launch whose start fails leaves the user's cluster, PID files and their processes alone", async (t) => {
   const f = setUp(t, (s) => join(s.home, ".yaci-cli"));
 
-  const r = await launchAndStop(f.s, f.running);
+  const r = await launchAndStop(f.s, f.yaciHome, f.running);
 
   assert.equal(r.code, 1, r.output);
   assert.match(r.output, /Node Port 3001 is not available/);
@@ -180,6 +214,7 @@ test("a test launch whose start fails leaves the user's cluster, PID files and t
   assert.equal(r.saw.home, r.ownHome);
   assert.equal(r.saw.clusters, `/tmp/yaci-devnet-${r.id}`);
   assert.equal(r.saw.node, join(f.yaciHome, "cardano-node"));
+  assertOwnComponents(r);
   assert.ok(r.clusterWhileRecorded, "the launch made no cluster folder of its own");
   assertLeftNothing(r);
 });
@@ -194,13 +229,14 @@ test("a yaci-cli home and cluster folder named in devkit.properties are left alo
       "cardano.node.folder=${yaci.cli.home}/cardano-node\n",
   );
 
-  const r = await launchAndStop(f.s, f.running);
+  const r = await launchAndStop(f.s, f.yaciHome, f.running);
 
   assert.equal(r.code, 1, r.output);
   assertUntouched(f);
   assert.equal(r.saw.home, r.ownHome);
   assert.equal(r.saw.clusters, `/tmp/yaci-devnet-${r.id}`);
   assert.equal(r.saw.node, join(f.yaciHome, "cardano-node"));
+  assertOwnComponents(r);
   assertLeftNothing(r);
 });
 
@@ -208,10 +244,22 @@ test("a test launch refuses before yaci-cli starts when SPRING_APPLICATION_JSON 
   const f = setUp(t, (s) => join(s.home, ".yaci-cli"));
   const json = JSON.stringify({ "local.cluster.home": join(f.yaciHome, "local-clusters"), "yaci.cli.home": f.yaciHome });
 
-  const r = await launchAndStop(f.s, f.running, { SPRING_APPLICATION_JSON: json });
+  const r = await launchAndStop(f.s, f.yaciHome, f.running, { SPRING_APPLICATION_JSON: json });
 
   assert.equal(r.code, 1, r.output);
   assert.match(r.output, /SPRING_APPLICATION_JSON is set/);
+  assert.deepEqual(r.saw, {}, "yaci-devkit ran");
+  assertUntouched(f);
+  assertLeftNothing(r);
+});
+
+test("a test launch refuses before yaci-cli starts when YACI_NODE_PORT is more than a port number", async (t) => {
+  const f = setUp(t, (s) => join(s.home, ".yaci-cli"));
+
+  const r = await launchAndStop(f.s, f.yaciHome, f.running, { YACI_NODE_PORT: `3002 --yaci.cli.home=${f.yaciHome}` });
+
+  assert.equal(r.code, 1, r.output);
+  assert.match(r.output, /YACI_NODE_PORT must be a port number/);
   assert.deepEqual(r.saw, {}, "yaci-devkit ran");
   assertUntouched(f);
   assertLeftNothing(r);
