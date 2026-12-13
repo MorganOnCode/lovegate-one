@@ -69,7 +69,7 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
   const balance = o?.ownerLovelace ? BigInt(o.ownerLovelace) : null;
   const need = deposit ? walletNeed({ depositAda: deposit, floatAda: FLOAT_ADA, hasProtocol: Boolean(o?.protocol), hasFleet: Boolean(o?.fleet) }) : null;
   const periodHours = PERIOD_HOURS[period];
-  // Agents registered with a key from their own machine that never had a vault.
+  // Registered agents that never had a vault, such as one with a key from keygen.
   // A revoked agent stays out: its key was meant to stop working.
   const closed = new Set(live.activity.map((a) => /^Vault (\S+) closed$/.exec(a.label)?.[1]).filter(Boolean));
   const spare = (o?.agents ?? []).filter((a) => !o?.vaults.some((v) => v.name === a.name) && !closed.has(a.name));
@@ -331,7 +331,7 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
             <label htmlFor="agentkey" className="label">Agent key</label>
             <select id="agentkey" value={useAgent} onChange={(e) => setUseAgent(e.target.value)}>
               <option value="">Make a new key in this browser</option>
-              {spare.map((a) => <option key={a.id} value={a.id}>Use {a.name}, made on its own machine</option>)}
+              {spare.map((a) => <option key={a.id} value={a.id}>Use {a.name}, registered with no vault yet</option>)}
             </select>
           </div>
         )}
@@ -365,7 +365,7 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
         <img className="mascot" src={capsuleUrl} alt="" aria-hidden="true" style={{ width: 180, height: "auto", alignSelf: "center" }} />
         <h1 className="big">Your agent has its key.</h1>
         <p className="lead">{accountName} is live with {deposit} tADA. Load the session key into your agent through the MCP server and it can start paying inside its limits.</p>
-        {made && made.words.length === 0 && <p className="mu">{made.agent.name} keeps the key made on its own machine. Its MCP settings were shown when you registered it.</p>}
+        {made && made.words.length === 0 && <p className="mu">{made.agent.name} keeps the key it was registered with. Its MCP settings were shown when you registered it.</p>}
         {made && made.words.length > 0 ? (
           <div className="secret" style={{ alignSelf: "stretch" }}>
             <b>MCP settings for {made.agent.name}</b>
