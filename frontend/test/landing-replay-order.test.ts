@@ -8,7 +8,7 @@ import { Replay, type DemoState } from "../src/landing/replay";
 // frozen, its ten-minute deadline passes, or Reset or a Jump to pill starts
 // over. No other control ends it or moves its deadline, its countdown keeps
 // reading from the deadline, and it is refilled at most once and never after
-// it ended.
+// it ended. An approval it accepted lands its refill.
 //
 // Bounded check: every sequence of up to DEPTH controls from CONTROLS, run on
 // the real Replay class under a controlled clock, from rest and again from a
@@ -42,12 +42,18 @@ const ENDS = new Set(["approve", "decline", "doFreeze", ...STARTOVER]);
 
 const open = (s: DemoState, now: number) => s.waiting && now < s.deadline;
 
+/** Refills a rise in the budget used stands for: the recorded refill and its fee each time, never a part of one. */
+function refills(rise: number): number | null {
+  const n = Math.round(rise / REFILL_LEAVES);
+  return Math.abs(rise - n * REFILL_LEAVES) < 1e-6 ? n : null;
+}
+
 /** Runs one sequence and returns the first broken part of the rule, or null. */
 function check(seq: string[]): string | null {
   const replay = new Replay(() => {});
   try {
-    // Approvals made while a request was open and the budget covered it,
-    // and refills that landed, since the last start-over.
+    // Since the last start-over: approvals made while a request was open and
+    // the budget covered it, refills that landed, and requests asked.
     let granted = 0;
     let landed = 0;
     let asked = 0;
@@ -60,13 +66,16 @@ function check(seq: string[]): string | null {
       const post = replay.state;
       const now = Date.now();
       if (STARTOVER.has(name)) {
+        // A start-over sets its own figures (the budget-held scene starts at two refills used); they are its baseline, not refills.
         granted = 0;
         landed = 0;
         asked = name === "jumpAsk" ? 1 : 0;
         continue;
       }
       if (!pre.waiting && post.waiting) asked += 1;
-      if (post.used > pre.used + 1e-9) landed += 1;
+      const n = refills(post.used - pre.used);
+      if (n === null) return `the budget used moved by ${post.used - pre.used}, not a whole number of recorded refills`;
+      landed += n;
       if (wasOpen && !ENDS.has(name) && now < pre.deadline) {
         if (!post.waiting) return `${name} ended an open request`;
         if (post.deadline !== pre.deadline) return `${name} moved the deadline`;
@@ -76,6 +85,14 @@ function check(seq: string[]): string | null {
       if (landed > granted) return `a refill landed without an approval made while its request was open`;
       if (granted > asked) return `one request was approved twice`;
     }
+    // Every scene ends within a few seconds: an accepted approval has then
+    // landed its refill, unless a start-over came after it.
+    const pre = replay.state;
+    vi.advanceTimersByTime(5_000);
+    const n = refills(replay.state.used - pre.used);
+    if (n === null) return `the budget used moved by ${replay.state.used - pre.used}, not a whole number of recorded refills`;
+    landed += n;
+    if (landed !== granted) return `${granted} approvals were accepted but ${landed} refills landed`;
     return null;
   } finally {
     replay.stop();

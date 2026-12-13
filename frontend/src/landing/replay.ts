@@ -121,14 +121,19 @@ export class Replay {
     this.ticker = null;
   }
 
-  /** Runs steps in order, each `delayMs` after the one before. */
+  /**
+   * Runs steps in order, each `delayMs` after the one before. A step due at
+   * once runs now, so the state a press claims (busy, the request answered)
+   * is set before any other control can act on the state before it.
+   */
   private seq(steps: Step[]): void {
     this.stop();
     const token = this.token;
     let at = 0;
     for (const [delay, run] of steps) {
       at += delay;
-      this.timers.push(setTimeout(() => token === this.token && run(), at));
+      if (at === 0) run();
+      else this.timers.push(setTimeout(() => token === this.token && run(), at));
     }
   }
 
