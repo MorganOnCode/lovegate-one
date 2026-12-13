@@ -674,7 +674,10 @@ With `GATEWAY_ADDRESS` set, the MCP server adds `tools_list` (the catalog) and
 `tool_rent` (rent one call; the payment goes through the same path as
 `vault_pay`). The vault's rules govern a refill when the float is short; a
 payment from a funded float is outside the vault, like any float spend, and
-is bounded by the renter's own checks. The agent pays only an invoice
+is bounded by the renter's own checks. Like any `vault_pay`, a rental pays
+only one of the vault's approved sellers, so `GATEWAY_ADDRESS` must be on the
+vault's seller list; otherwise the payment is refused with
+`payee-allow-list`. The agent pays only an invoice
 addressed to `GATEWAY_ADDRESS`, in lovelace on preprod, made for the request
 it sent, and priced at most `TOOL_MAX_PRICE_ADA` (default 2); a vault budgeted
 in a token rents nothing. Once a payment is sent, every answer carries its
