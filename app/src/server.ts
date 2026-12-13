@@ -138,6 +138,7 @@ const TYPES: Record<string, string> = {
   ".png": "image/png",
   ".woff2": "font/woff2",
   ".txt": "text/plain; charset=utf-8",
+  ".md": "text/markdown; charset=utf-8",
 };
 
 function serveFile(res: ServerResponse, root: string, file: string, status = 200): boolean {
