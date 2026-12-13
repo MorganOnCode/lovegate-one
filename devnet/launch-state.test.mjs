@@ -14,7 +14,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,11 +23,12 @@ const devnetDir = dirname(fileURLToPath(import.meta.url));
 
 // The stand-in changes only the yaci-cli home this test seeded
 // ($FAKE_SEEDED), and only kills the processes this test started
-// ($FAKE_PIDS); anywhere else, the launch's own folders included, it only
-// looks. A launcher that regressed to the developer's own ~/.yaci-cli fails
-// the assertions without harming it. It also writes Yaci Store's and Yano's
-// generated config/application.properties into their component folders, as
-// yaci-cli does when it starts them.
+// ($FAKE_PIDS); anywhere else it only looks. A launcher that regressed to
+// the developer's own ~/.yaci-cli fails the assertions without harming it.
+// It also writes Yaci Store's and Yano's generated config/application.properties
+// into their component folders, as yaci-cli does when it starts them, to
+// wherever that file physically is once links are followed, if that is in
+// the seeded home or the launches' own homes ($FAKE_PRIVATE).
 const FAKE_DEVKIT = `#!/bin/sh
 prop() {
   sed -n -e "s/^[[:space:]]*$1[[:space:]]*[=:][[:space:]]*//p" "$HOME/.yaci-cli/devkit.properties" 2>/dev/null |
@@ -61,8 +62,23 @@ if ours "$clusters"; then
   rm -rf "$clusters/default"
   mkdir -p "$clusters/default"
 fi
-for c in "$store" "$yano"; do
-  if ours "$c"; then echo "store.cardano.n2c-node-socket-path=$clusters/default/node/node.sock" > "$c/config/application.properties"; fi
+physical() {
+  if [ -d "$1" ]; then (cd -P "$1" && pwd -P); else echo "$(cd -P "$(dirname "$1")" && pwd -P)/$(basename "$1")"; fi
+}
+inside() { case "$1" in "$2"/*) return 0 ;; esac; return 1; }
+for c in store yano; do
+  if [ "$c" = store ]; then folder=$store; else folder=$yano; fi
+  file="$(physical "$folder/config")/application.properties"
+  if [ -L "$file" ]; then
+    to="$(readlink "$file")"
+    case "$to" in /*) ;; *) to="$(dirname "$file")/$to" ;; esac
+    file="$(physical "$(dirname "$to")")/$(basename "$to")"
+  fi
+  echo "\${c}Config=$file" >> "$FAKE_DEVKIT_SAW"
+  if inside "$file" "$FAKE_SEEDED_PHYSICAL" || inside "$file" "$FAKE_PRIVATE"; then
+    mkdir -p "$(dirname "$file")"
+    echo "store.cardano.n2c-node-socket-path=$clusters/default/node/node.sock" > "$file"
+  fi
 done
 echo "Node Port 3001 is not available."
 exit 1
@@ -80,21 +96,16 @@ function scratch() {
 // A yaci-cli home with a default cluster, the four PID files a running
 // devnet leaves, each naming a live process, and the downloaded Yaci Store
 // and Yano with the config yaci-cli generated for that cluster.
-function seedYaciHome(yaciHome) {
+function seedYaciHome(yaciHome, { downloaded = true } = {}) {
   const cluster = join(yaciHome, "local-clusters", "default");
   mkdirSync(join(cluster, "node"), { recursive: true });
   writeFileSync(join(cluster, "node", "configuration.yaml"), "existing cluster\n");
   const hostConfig = `store.cardano.n2c-node-socket-path=${join(cluster, "node", "node.sock")}\n`;
   const store = join(yaciHome, "components", "store");
-  mkdirSync(join(store, "config"), { recursive: true });
-  writeFileSync(join(store, "yaci-store-n2c"), "downloaded executable\n");
-  writeFileSync(join(store, "config", "application.properties"), hostConfig);
-  const yano = join(yaciHome, "components", "yano");
-  mkdirSync(join(yano, "config"), { recursive: true });
-  writeFileSync(join(yano, "yano"), "downloaded executable\n");
-  writeFileSync(join(yano, "config", "application.yml"), "bundled config\n");
-  writeFileSync(join(yano, "config", "application.properties"), hostConfig);
+  if (!downloaded) mkdirSync(store, { recursive: true });
+  else seedDownloads(store, hostConfig);
   mkdirSync(join(yaciHome, "pids"));
+
   const running = {};
   for (const name of ["node", "submit-api", "ogmios", "yaci-store"]) {
     const child = spawn("sleep", ["600"], { stdio: "ignore", detached: true });
@@ -103,6 +114,19 @@ function seedYaciHome(yaciHome) {
     writeFileSync(join(yaciHome, "pids", `${name}.pid`), String(child.pid));
   }
   return running;
+}
+
+// Yaci Store and Yano as yaci-cli downloads them, beside the config it
+// generated for the existing cluster when it last started them.
+function seedDownloads(store, hostConfig) {
+  mkdirSync(join(store, "config"), { recursive: true });
+  writeFileSync(join(store, "yaci-store-n2c"), "downloaded executable\n");
+  writeFileSync(join(store, "config", "application.properties"), hostConfig);
+  const yano = join(dirname(store), "yano");
+  mkdirSync(join(yano, "config"), { recursive: true });
+  writeFileSync(join(yano, "yano"), "downloaded executable\n");
+  writeFileSync(join(yano, "config", "application.yml"), "bundled config\n");
+  writeFileSync(join(yano, "config", "application.properties"), hostConfig);
 }
 
 const alive = (pid) => {
@@ -133,6 +157,8 @@ async function launchAndStop({ root, bin, home }, seeded, running, env = {}) {
       // launch changes for the wrapper.
       FAKE_USER_HOME: home,
       FAKE_SEEDED: seeded,
+      FAKE_SEEDED_PHYSICAL: realpathSync(seeded),
+      FAKE_PRIVATE: realpathSync(join(devnetDir, ".devnet-home")),
       FAKE_PIDS: Object.values(running).join(" "),
       ...env,
     },
@@ -179,18 +205,25 @@ function assertLeftNothing(r) {
 
 // Yaci Store and Yano run from folders of the launch's own, which still
 // reach the user's downloads.
-function assertOwnComponents(r) {
+// and write their generated config there; with downloads, they still reach
+// the user's executables and Yano's bundled config.
+function assertOwnComponents(r, { downloaded = true } = {}) {
   assert.equal(r.saw.store, join(r.ownHome, "components", "store"));
   assert.equal(r.saw.yano, join(r.ownHome, "components", "yano"));
-  assert.equal(r.saw.storeBinary, "yes");
-  assert.equal(r.saw.yanoBinary, "yes");
-  assert.equal(r.saw.yanoBundled, "yes");
+  const own = realpathSync(join(devnetDir, ".devnet-home"));
+  for (const c of ["store", "yano"]) {
+    assert.equal(r.saw[`${c}Config`], join(own, r.id, ".yaci-cli", "components", c, "config", "application.properties"));
+  }
+  const reached = downloaded ? "yes" : "no";
+  assert.equal(r.saw.storeBinary, reached);
+  assert.equal(r.saw.yanoBinary, reached);
+  assert.equal(r.saw.yanoBundled, reached);
 }
 
-function setUp(t, yaciHomeOf) {
+function setUp(t, yaciHomeOf, seeding) {
   const s = scratch();
   const yaciHome = yaciHomeOf(s);
-  const running = seedYaciHome(yaciHome);
+  const running = seedYaciHome(yaciHome, seeding);
   t.after(() => {
     for (const pid of Object.values(running)) if (alive(pid)) process.kill(pid, "SIGKILL");
     rmSync(s.root, { recursive: true, force: true });
@@ -262,5 +295,18 @@ test("a test launch refuses before yaci-cli starts when YACI_NODE_PORT is more t
   assert.match(r.output, /YACI_NODE_PORT must be a port number/);
   assert.deepEqual(r.saw, {}, "yaci-devkit ran");
   assertUntouched(f);
+  assertLeftNothing(r);
+});
+
+test("with nothing downloaded yet, Yaci Store's and Yano's generated config stays out of the user's folder", async (t) => {
+  const f = setUp(t, (s) => join(s.home, ".yaci-cli"), { downloaded: false });
+
+  const r = await launchAndStop(f.s, f.yaciHome, f.running);
+
+  assert.equal(r.code, 1, r.output);
+  assertUntouched(f);
+  assertOwnComponents(r, { downloaded: false });
+  assert.deepEqual(readdirSync(join(f.yaciHome, "components")), ["store"]);
+  assert.deepEqual(readdirSync(join(f.yaciHome, "components", "store")), []);
   assertLeftNothing(r);
 });

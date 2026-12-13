@@ -46,6 +46,16 @@ refuse() {
 started="$(start_of $$)"
 [ -n "$started" ] || refuse "Could not read this launch's start time; not starting the devnet."
 
+# YACI_NODE_PORT moves the devnet node off its default port (3001) on a
+# machine where something else already listens there. It is passed as one
+# argument; the wrapper hands yaci-cli its arguments, and a second word
+# there would reach Spring above every setting below. Checked before a new
+# `just dev` stops the running devnet, which a refusal leaves running.
+case "${YACI_NODE_PORT:-}" in
+  '') ;;
+  0* | *[!0-9]* | ??????*) refuse "YACI_NODE_PORT must be a port number; not starting the devnet." ;;
+  *) [ "$YACI_NODE_PORT" -le 65535 ] || refuse "YACI_NODE_PORT must be a port number; not starting the devnet." ;;
+esac
 # A new `just dev` replaces this checkout's running devnet, as the wrapper's
 # own restart did when every launch shared one PID file; devnet-stop.sh
 # stops it through its record, checking it is that launch first. This launch
@@ -105,25 +115,29 @@ real_home=$HOME
 own_home="$(pwd)/.devnet-home/$id"
 test_launch=""
 [ "${1:-}" = --publish ] || test_launch=1
-# The last value devkit.properties gives key $1 (a regular expression), in
+# The last value devkit.properties gives key $1, compared as plain text, in
 # any of the separators a properties file allows: =, : or blanks.
 prop() {
-  sed -n -e "s/^[[:space:]]*$1[[:space:]]*[=:][[:space:]]*//p" \
-    -e "s/^[[:space:]]*$1[[:space:]][[:space:]]*//p" \
-    "$real_home/.yaci-cli/devkit.properties" 2>/dev/null | tail -n 1 | sed 's/[[:space:]]*$//'
+  K=$1 awk '
+    {
+      line = $0
+      sub(/^[ \t\f]+/, "", line)
+      if (line == "" || line ~ /^[#!]/) next
+      i = match(line, /[=: \t\f]/)
+      if (i == 0) { key = line; val = "" }
+      else {
+        key = substr(line, 1, i - 1)
+        val = substr(line, i)
+        sub(/^[ \t\f]*[=:]?[ \t\f]*/, "", val)
+      }
+      if (key == ENVIRON["K"]) found = val
+    }
+    END { sub(/[ \t\r\f]+$/, "", found); printf "%s", found }
+  ' "$real_home/.yaci-cli/devkit.properties" 2>/dev/null || true
 }
 # Every refusal comes before this launch makes anything, so it leaves only
 # ID.refused, which the caller removes.
-#
-# YACI_NODE_PORT moves the devnet node off its default port (3001) on a
-# machine where something else already listens there. It is passed as one
-# argument; the wrapper hands yaci-cli its arguments, and a second word
-# there would reach Spring above every setting below.
-case "${YACI_NODE_PORT:-}" in
-  '') ;;
-  0* | *[!0-9]* | ??????*) refuse "YACI_NODE_PORT must be a port number; not starting the devnet." ;;
-  *) [ "$YACI_NODE_PORT" -le 65535 ] || refuse "YACI_NODE_PORT must be a port number; not starting the devnet." ;;
-esac
+
 if [ -n "$test_launch" ]; then
   # Spring reads SPRING_APPLICATION_JSON (and its spellings) above every
   # environment variable this sets below, so it could still point yaci-cli
@@ -136,9 +150,10 @@ if [ -n "$test_launch" ]; then
   # the test's yaci-cli home is its own: user.home is the account's home,
   # taken as the HOME this launch was started with; yaci.cli.home the
   # user's own yaci-cli home ($shared, once known); otherwise the
-  # environment variable of that name or of its upper-case form with . and
-  # - as _, then devkit.properties, then the default. Fails, printing
-  # nothing, for a key none of them gives. A value is resolved in turn.
+  # exported environment variable of that name or of its upper-case form
+  # with . and - as _, then devkit.properties, then the default; never a
+  # variable of this script's own. Fails, printing nothing, for a key none
+  # of them gives. A value is resolved in turn.
   resolve() {
     rest=$1 out="" n=0
     while :; do
@@ -157,15 +172,11 @@ if [ -n "$test_launch" ]; then
       if [ -z "$found" ]; then
         for name in "$key" "$(printf '%s' "$key" | tr 'a-z.-' 'A-Z__')"; do
           case "$name" in '' | [0-9]* | *[!A-Za-z0-9_]*) continue ;; esac
-          eval "isset=\${$name+1}"
-          [ -n "$isset" ] || continue
-          eval "val=\${$name}"
-          found=1
-          break
+          if val="$(printenv "$name")"; then found=1; break; fi
         done
       fi
       if [ -z "$found" ]; then
-        val="$(prop "$(printf '%s' "$key" | sed 's/[].[\*^$]/\\&/g')")"
+        val="$(prop "$key")"
         [ -z "$val" ] || found=1
       fi
       if [ -z "$found" ]; then
@@ -177,7 +188,7 @@ if [ -n "$test_launch" ]; then
   }
   shared=""
   given="${YACI_CLI_HOME:-}"
-  [ -n "$given" ] || given="$(prop 'yaci\.cli\.home')"
+  [ -n "$given" ] || given="$(prop yaci.cli.home)"
   [ -n "$given" ] || given="$real_home/.yaci-cli"
   shared="$(resolve "$given")" ||
     refuse "Cannot resolve yaci.cli.home ($given); set YACI_CLI_HOME to the folder it names instead. Not starting the devnet."
@@ -200,12 +211,12 @@ if [ -n "$test_launch" ]; then
     eval "$1=\$value"
     export "$1"
   }
-  component CARDANO_NODE_FOLDER 'cardano\.node\.folder' cardano-node
-  component YACI_STORE_FOLDER 'yaci\.store\.folder' components/store
-  component OGMIOS_FOLDER 'ogmios\.folder' components/ogmios
-  component KUPO_FOLDER 'kupo\.folder' components/kupo
-  component YANO_FOLDER 'yano\.folder' components/yano
-  component JRE_FOLDER 'jre\.folder' components/jre
+  component CARDANO_NODE_FOLDER cardano.node.folder cardano-node
+  component YACI_STORE_FOLDER yaci.store.folder components/store
+  component OGMIOS_FOLDER ogmios.folder components/ogmios
+  component KUPO_FOLDER kupo.folder components/kupo
+  component YANO_FOLDER yano.folder components/yano
+  component JRE_FOLDER jre.folder components/jre
 fi
 # Set once this launch has made it, never for a folder it did not make.
 cluster=""
@@ -238,16 +249,17 @@ if [ -n "$test_launch" ]; then
   cluster="/tmp/yaci-devnet-$id"
   # yaci-cli writes Yaci Store's and Yano's generated config/application.properties
   # into their component folders, and Yaci Store, run there, its logs/, all
-  # naming this test's cluster. Each gets a folder of its own in the test's
-  # home linking every downloaded entry of the user's but those: $1 the
-  # user's folder, $2 the test's, the rest the names it keeps to itself.
-  # A folder with nothing downloaded yet stays the user's, so the test's
-  # first download lands where later runs find it; no devnet of the user's
-  # can have run from it.
+  # naming this test's cluster. Each always runs from a folder of its own in
+  # the test's home, which links every downloaded entry of the user's folder
+  # but those: $1 the user's folder, $2 the test's, the rest the names it
+  # keeps to itself. What the user's folder lacks, or what cannot be read
+  # there, yaci-cli downloads into the test's folder, and it goes with it.
   private_component() {
     src=$1 dst=$2
     shift 2
-    [ -n "$(ls -A "$src" 2>/dev/null)" ] || return 0
+    # yaci-cli reads a relative folder from devnet/, where it runs; a link
+    # is read from its own folder, so it names the absolute one.
+    case "$src" in /*) ;; *) src="$(pwd)/$src" ;; esac
     mkdir -p "$dst" || return 1
     for e in "$src"/* "$src"/.[!.]* "$src"/..?*; do
       [ -e "$e" ] || [ -L "$e" ] || continue
@@ -257,14 +269,12 @@ if [ -n "$test_launch" ]; then
   }
   store="$own_home/.yaci-cli/components/store"
   yano="$own_home/.yaci-cli/components/yano"
-  if private_component "$YACI_STORE_FOLDER" "$store" config logs &&
+  private_component "$YACI_STORE_FOLDER" "$store" config logs &&
     private_component "$YANO_FOLDER" "$yano" config logs &&
-    { [ ! -d "$yano" ] || private_component "$YANO_FOLDER/config" "$yano/config" application.properties; }; then
-    [ ! -d "$store" ] || YACI_STORE_FOLDER=$store
-    [ ! -d "$yano" ] || YANO_FOLDER=$yano
-  else
+    private_component "$YANO_FOLDER/config" "$yano/config" application.properties ||
     unmake "Could not link the downloaded Yaci Store or Yano into $own_home; not starting the devnet."
-  fi
+  YACI_STORE_FOLDER=$store
+  YANO_FOLDER=$yano
 fi
 # A test launch's record names its cluster folder on a third line, so
 # devnet-stop.sh removes that folder only for a launch that made it.

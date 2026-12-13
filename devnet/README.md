@@ -69,8 +69,8 @@ that state:
 - It shares only the downloaded components with you: cardano-node, Ogmios, Kupo and the Java
   runtime in place, and Yaci Store and Yano through folders of its own that link to your downloads,
   so the config and logs yaci-cli writes beside them stay in the test's home too. If Yaci Store or
-  Yano is not downloaded yet, the test downloads it into your folder, where later runs find it;
-  that first run's generated config lands there too, before any devnet of yours has used it.
+  Yano is not downloaded yet, the test downloads it into its own folder, and it goes with the
+  test; a `just dev` downloads them into your own folder, where every later test reuses them.
   Folder settings in `devkit.properties`, `${user.home}` and other placeholders included, keep
   naming the same downloads.
 - It refuses to start while `SPRING_APPLICATION_JSON` is set, since that setting could still point
