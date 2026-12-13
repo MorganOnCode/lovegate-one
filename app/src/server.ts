@@ -114,6 +114,8 @@ async function handle(ctx: Ctx, req: IncomingMessage, res: ServerResponse, serve
     return;
   }
   if (serveFile(res, homeDir, path === "/" ? "index.html" : path.slice(1))) return;
+  // The same 404.html is the GitHub Pages copy's missing-page answer, so both point visitors to the backup.
+  if (serveFile(res, homeDir, "404.html", 404)) return;
   send(res, 404, { error: "Not found" });
 }
 
@@ -127,11 +129,11 @@ const TYPES: Record<string, string> = {
   ".txt": "text/plain; charset=utf-8",
 };
 
-function serveFile(res: ServerResponse, root: string, file: string): boolean {
+function serveFile(res: ServerResponse, root: string, file: string, status = 200): boolean {
   const full = resolve(root, file);
   // resolve() folds "..", so a path that leaves the root fails this prefix check.
   if (!full.startsWith(root + sep) || !existsSync(full) || !statSync(full).isFile()) return false;
-  res.writeHead(200, { "content-type": TYPES[extname(full)] ?? "application/octet-stream" });
+  res.writeHead(status, { "content-type": TYPES[extname(full)] ?? "application/octet-stream" });
   res.end(readFileSync(full));
   return true;
 }

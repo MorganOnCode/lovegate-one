@@ -18,6 +18,8 @@ export function hash(full: string): Hash {
 }
 
 export const REPO = "https://github.com/MorganOnCode/lovegate-one";
+/** LG1's website; this replay is published beside it as its backup (vite.pages.config.ts). */
+export const SITE = "https://lovegate.one/";
 
 export const TXS = {
   agent3Created: hash("0c0c926477e709a7c448f7ce72af954b0312062066ad9c3ea39309f448e8f5de"),
@@ -36,7 +38,6 @@ export const AGENT3 = {
   period: "an hour",
   cosignAbove: 8,
   expires: "18 Dec 2026",
-  lossLimit: "4,896.22",
   // The recorded runs: the live agent then ran a round every 120 s (its status reads roundSeconds 120).
   roundEvery: "2 minutes",
   lastAction: "paid the seller 1 ADA · 11:13 UTC",
@@ -159,6 +160,7 @@ export const BUILT_WITH: { label: string; href: string }[] = [
 ];
 
 export const DOCS: { label: string; href: string }[] = [
+  { label: "lovegate.one", href: SITE },
   { label: "Repository", href: REPO },
   { label: "README", href: `${REPO}#readme` },
   { label: "Pitch PDF", href: `${REPO}/blob/main/pitch/pitch.pdf` },

@@ -1,0 +1,64 @@
+# Publishes lovegate.one's backup to GitHub Pages from main: the homepage
+# lovegate.one serves (app/home) at the site's root, its 404 and offline pages,
+# and the homepage replay (frontend/landing.html) at /replay/. The replay plays
+# back recorded preprod transactions: it signs nothing, holds no key and
+# reaches no relay. The operator console and the user app are not published;
+# they need a server.
+#
+# No secrets: the Pages build reads no environment or provider file
+# (frontend/vite.pages.config.ts), and the job's token can only deploy Pages.
+name: Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deployment at a time; a newer push to main replaces a queued one.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build the Pages site
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install the frontend's packages
+        working-directory: frontend
+        run: npm ci --no-fund --no-audit
+
+      - name: Build the backup site and the replay
+        working-directory: frontend
+        run: npm run build:pages
+
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: frontend/dist-pages
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

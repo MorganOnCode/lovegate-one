@@ -13,6 +13,7 @@
 <p>
   <a href="https://lovegate.one/"><b>Open the site and demo: lovegate.one</b></a> ·
   <a href="docs/video/lg1-submission-3min.mp4"><b>Watch the 3-minute video</b></a> ·
+  <a href="https://morganoncode.github.io/lovegate-one/replay/"><b>Play the preprod replay</b></a> ·
   <a href="pitch/pitch.pdf"><b>Read the pitch (PDF)</b></a> ·
   <a href="#run-it"><b>Run it: <code>just frontend</code></b></a> ·
   <a href="https://preprod.adastat.net/addresses/addr_test1wr4pwc9qesdek4nqk5d7tyntwqsy6w5f4kvc5hw5xcl2kjg304uph"><b>Live vault on preprod</b></a>
@@ -310,6 +311,18 @@ and a refill the budget refuses are illustrations and name no transaction.
 It reads nothing from the server and signs nothing, so a static build of it
 can be hosted anywhere. Its figures, hashes and log rows live in
 `frontend/src/landing/data.ts`.
+
+Every push to main publishes a backup of lovegate.one on GitHub Pages
+(`.github/workflows/pages.yml`): the homepage from `app/home/` at
+<https://morganoncode.github.io/lovegate-one/>, with its app links pointing at
+lovegate.one, and this replay at
+<https://morganoncode.github.io/lovegate-one/replay/>. The site's `404.html` and
+`offline.html`, which `just app` also serves, link the backup, and so do
+`cf-500.html` and `cf-1000.html`, the pages Cloudflare can serve for
+lovegate.one when its server does not answer.
+`npm run build:pages` in `frontend/` builds the same files into
+`frontend/dist-pages/`; it reads no `.env` or provider key file and passes no
+environment variable to the page.
 
 `just frontend` reads `CARDANO_NETWORK` from `.env` (preprod) and a provider
 key from `.env.local`: copy [`.env.example`](.env.example) and set
