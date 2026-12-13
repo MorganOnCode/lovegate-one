@@ -301,8 +301,14 @@ async function forced(command: { command: string; args: string[]; env: Record<st
   }
 }
 
-const cell = (s: string) => s.replace(/\|/g, "\\|").replace(/\n+/g, " ");
-const showArgs = (a: Record<string, unknown>) => (Object.keys(a).length === 0 ? "" : Object.entries(a).map(([k, v]) => `${k}=${String(v)}`).join(", "));
+// Declarations, not consts: run() is awaited from the top of the module,
+// before a const below it would be initialised.
+function cell(s: string): string {
+  return s.replace(/\|/g, "\\|").replace(/\n+/g, " ");
+}
+function showArgs(a: Record<string, unknown>): string {
+  return Object.keys(a).length === 0 ? "" : Object.entries(a).map(([k, v]) => `${k}=${String(v)}`).join(", ");
+}
 function showResult(r: { isError: boolean; body: Record<string, unknown> | string }): string {
   if (typeof r.body === "string") return `${r.isError ? "error: " : ""}${r.body}`;
   const b = r.body;
