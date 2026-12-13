@@ -1,6 +1,7 @@
-import { BrowserWallet, YaciProvider, customNetwork, type UTxO } from "@meshsdk/core";
+import { BlockfrostProvider, BrowserWallet, YaciProvider, customNetwork, type UTxO } from "@meshsdk/core";
 import {
   ADA_BUDGET,
+  blockfrostThrough,
   cosignAndSubmit,
   Fleet,
   bigintReplacer,
@@ -21,11 +22,29 @@ import {
 
 import { api, type Agent } from "./api";
 
-// The owner's key stays in the CIP-30 wallet. UTxOs and submission use the
-// local devnet indexer, because a wallet pointed at preprod would read the
-// wrong chain. Each step is one wallet signature.
+// The owner's key stays in the CIP-30 wallet. UTxOs and submission go through
+// the server's chain: the local devnet indexer, or on a public test network
+// the same-origin relay, which adds the provider key on the server, so a
+// wallet's own backend never decides which chain is read. Each step is one
+// wallet signature.
 
-type Clock = {
+/** Where the page reaches the chain, from /api/config. */
+export type ChainAt = { indexerUrl: string | null; relayUrl?: string | null };
+
+type ChainReader = YaciProvider | BlockfrostProvider;
+
+/** Whether the page can reach the server's chain at all. */
+export function reachable(at: ChainAt | null | undefined): at is ChainAt {
+  return Boolean(at?.indexerUrl || at?.relayUrl);
+}
+
+function readerFor(at: ChainAt): ChainReader {
+  if (at.indexerUrl) return new YaciProvider(at.indexerUrl);
+  if (at.relayUrl) return blockfrostThrough(new URL(at.relayUrl, location.origin).href, 1);
+  throw new Error("This server has no chain to write to");
+}
+
+type Clock = string | {
   name?: string;
   magic?: number;
   systemStart?: number;
@@ -45,15 +64,15 @@ type SigningWallet = {
 };
 
 type Owner = {
-  provider: YaciProvider;
+  provider: ChainReader;
   wallet: SigningWallet;
   network: ReturnType<typeof customNetwork>;
   address: string;
 };
 
-export async function ownerOf(walletName: string, address: string, indexerUrl: string, clock: Clock): Promise<Owner> {
+export async function ownerOf(walletName: string, address: string, at: ChainAt, clock: Clock): Promise<Owner> {
   const browser = await BrowserWallet.enable(walletName);
-  const provider = new YaciProvider(indexerUrl);
+  const provider = readerFor(at);
   const wallet = {
     getChangeAddress: async () => address,
     getUtxos: () => provider.fetchAddressUTxOs(address),
@@ -66,6 +85,8 @@ export async function ownerOf(walletName: string, address: string, indexerUrl: s
 }
 
 function networkOf(clock: Clock): ReturnType<typeof customNetwork> {
+  // A public network is known by name ("preprod"); a devnet sends its slot clock.
+  if (typeof clock === "string") return clock as unknown as ReturnType<typeof customNetwork>;
   return clock.slotConfig
     ? clock as ReturnType<typeof customNetwork>
     : customNetwork({
@@ -78,8 +99,8 @@ function networkOf(clock: Clock): ReturnType<typeof customNetwork> {
 }
 
 /** Whether the fleet is frozen now, read from the chain; it needs no wallet. */
-export async function fleetFrozen(indexerUrl: string, clock: Clock, fleet: SettingsDeployment): Promise<boolean> {
-  const reader = new Fleet({ provider: new YaciProvider(indexerUrl), network: networkOf(clock) }, fleet);
+export async function fleetFrozen(at: ChainAt, clock: Clock, fleet: SettingsDeployment): Promise<boolean> {
+  const reader = new Fleet({ provider: readerFor(at), network: networkOf(clock) }, fleet);
   return (await reader.read()).frozen;
 }
 
@@ -90,8 +111,10 @@ async function send(owner: Owner, built: { sign(): Promise<unknown>; submit(): P
   return built.txHash;
 }
 
-async function seen(provider: YaciProvider, txHash: string): Promise<void> {
-  for (let i = 0; i < 40; i++) {
+// A devnet block comes each second; a preprod block about every 20 seconds,
+// sometimes minutes apart, so the wait covers several missed blocks.
+async function seen(provider: ChainReader, txHash: string): Promise<void> {
+  for (let i = 0; i < 300; i++) {
     try {
       const info = await provider.fetchTxInfo(txHash);
       if (info) return;
@@ -100,7 +123,7 @@ async function seen(provider: YaciProvider, txHash: string): Promise<void> {
     }
     await new Promise((r) => setTimeout(r, 1000));
   }
-  throw new Error(`Transaction ${txHash} was sent but is not on the devnet yet`);
+  throw new Error(`Transaction ${txHash} was sent but is not on the chain yet`);
 }
 
 function wire(value: unknown): string {

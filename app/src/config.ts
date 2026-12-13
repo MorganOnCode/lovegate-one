@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
 
-import { createProvider, loadEnv, type ChainProvider, type NodeEnv } from "agentic-defi-off-chain/node";
+import { createProvider, demoEnvFiles, loadEnv, type ChainProvider, type NodeEnv } from "agentic-defi-off-chain/node";
 
-// Chain writes in this component run only against a local devnet. The
-// operator's preprod deployment file is never read or written here, and a
-// provider that needs a key is not handed to the browser.
-
-const DEADLINE = Date.parse("2026-12-13T18:00:00.000Z");
+// Chain writes run against a local devnet, or against a public test network
+// through a Blockfrost-compatible URL whose key stays on this server: the
+// browser reaches it only through the same-origin relay (server.ts). The
+// operator's preprod deployment file is never read or written here, and
+// mainnet is never written.
 
 export type AppConfig = {
   env: NodeEnv;
@@ -14,29 +14,34 @@ export type AppConfig = {
   chainWrites: boolean;
   reason: string;
   indexerUrl: string | null;
+  // Server-only: the key is added by the relay and never sent to a browser.
+  relay?: { url: string; key: string } | null;
 };
 
 export function loadConfig(): AppConfig {
-  const env = loadEnv(["../.env", "../.env.local"]);
+  // The root connection files and the provider file, never off-chain/.env.local.
+  const env = loadEnv(demoEnvFiles());
   const yaci = env.provider.kind === "yaci" ? env.provider : null;
-  const loopback = yaci ? isLoopback(yaci.url) : false;
-  let provider: ChainProvider | null = null;
-  let chainWrites = false;
-  let reason = "Chain writes need a local devnet (INDEXER_URL on this machine).";
-  if (yaci && loopback && Date.now() < DEADLINE) {
-    provider = createProvider(env.provider);
-    chainWrites = true;
-    reason = "Local devnet. Preprod stays closed until 13 Dec 18:00 UTC.";
-  } else if (yaci && loopback) {
-    provider = createProvider(env.provider);
-    chainWrites = true;
-    reason = "Local devnet.";
-  } else if (!yaci && Date.now() < DEADLINE) {
-    reason = "Preprod stays closed until 13 Dec 18:00 UTC. Chain writes need a local devnet.";
-  } else if (yaci && !loopback) {
-    reason = "INDEXER_URL is not on this machine. Chain writes stay off.";
+  if (yaci) {
+    if (!isLoopback(yaci.url)) return off(env, "INDEXER_URL is not on this machine. Chain writes stay off.");
+    return { env, provider: createProvider(env.provider), chainWrites: true, reason: "Local devnet.", indexerUrl: yaci.url, relay: null };
   }
-  return { env, provider, chainWrites, reason, indexerUrl: yaci && loopback ? yaci.url : null };
+  if (env.network === "mainnet") return off(env, "LG1 runs on test networks only. Chain writes stay off on mainnet.");
+  if (env.provider.kind === "blockfrost-url") {
+    return {
+      env,
+      provider: createProvider(env.provider),
+      chainWrites: true,
+      reason: `Live on ${env.network}.`,
+      indexerUrl: null,
+      relay: { url: env.provider.url, key: env.provider.key },
+    };
+  }
+  return off(env, "Chain writes need a local devnet (INDEXER_URL) or a Blockfrost URL and key on this server (BLOCKFROST_URL, BLOCKFROST_PROJECT_ID).");
+}
+
+function off(env: NodeEnv, reason: string): AppConfig {
+  return { env, provider: null, chainWrites: false, reason, indexerUrl: null, relay: null };
 }
 
 function isLoopback(url: string): boolean {

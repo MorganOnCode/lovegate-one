@@ -9,6 +9,7 @@ export type Config = {
   chainWrites: boolean;
   reason: string;
   indexerUrl: string | null;
+  relayUrl: string | null;
   priceUsdPerAgent: number;
 };
 

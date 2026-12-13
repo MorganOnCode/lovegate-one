@@ -15,6 +15,7 @@ import {
   fundVault,
   launchFleet,
   ownerOf,
+  reachable,
   readLoss,
   steerFleet,
   type Step,
@@ -31,7 +32,8 @@ type Overview = {
   vaults: VaultRow[];
   openApprovals: number;
   agents: Agent[];
-  networkClock: { name: string; magic?: number; systemStart: number; slotLengthMs: number; epochLength: number } | null;
+  // A public network by name ("preprod"); a local devnet sends its slot clock.
+  networkClock: string | { name: string; magic?: number; systemStart: number; slotLengthMs: number; epochLength: number } | null;
   ownerLovelace: string | null;
 };
 
@@ -39,6 +41,15 @@ type Overview = {
 // scripts, stake deposits, deposit and float: about 140 test ADA in all, the
 // amount the devnet button adds. Below this the checklist asks for funds first.
 const LAUNCH_LOVELACE = 120_000_000n;
+
+// Cardano's testnet faucet: free test ADA for preprod and preview.
+const FAUCET = "https://docs.cardano.org/cardano-testnets/tools/faucet";
+
+function networkLabel(config: Config | null): string {
+  if (!config?.chainWrites) return "Read only";
+  if (config.network === "devnet") return "Local devnet";
+  return config.network.charAt(0).toUpperCase() + config.network.slice(1);
+}
 
 export function App() {
   const [account, setAccount] = useState<Account | null>(null);
@@ -71,7 +82,7 @@ export function App() {
     <div className="app">
       <header className="top">
         <Wordmark />
-        <span className={`pill ${config?.chainWrites ? "" : "wa"}`}>{config?.chainWrites ? "Local devnet" : "Preprod opens 13 Dec"}</span>
+        <span className={`pill ${config?.chainWrites ? "" : "wa"}`}>{networkLabel(config)}</span>
         <span className="sp" />
         <ThemeSwitch />
         <span className="who"><Icon name="wallet" size={16} /><span className="mono">{short(account.address)}</span></span>
@@ -231,14 +242,14 @@ function OverviewPage({ account, config, walletName, setWalletName }: { account:
   }, [data, agentId]);
   async function refresh() {
     const vault = vaultFor(data, agentId);
-    if (!config?.indexerUrl || !data?.networkClock || !data.protocol || !data.fleet || !vault || !walletName) return setFail("Pick a wallet in Settings first.");
+    if (!reachable(config) || !data?.networkClock || !data.protocol || !data.fleet || !vault || !walletName) return setFail("Pick a wallet in Settings first.");
     setFail("");
     try {
-      const owner = await ownerOf(walletName, account.address, config.indexerUrl, data.networkClock);
+      const owner = await ownerOf(walletName, account.address, config, data.networkClock);
       const lovelace = await readLoss(owner, data.protocol as never, data.fleet as never, vault as never);
       setLive(lovelaceToAda(lovelace));
     } catch (e) {
-      setFail(errorText(e, "The devnet read failed"));
+      setFail(errorText(e, "The chain read failed"));
     }
   }
   async function fund() {
@@ -255,11 +266,11 @@ function OverviewPage({ account, config, walletName, setWalletName }: { account:
     }
   }
   async function launch() {
-    if (!config?.indexerUrl || !data?.networkClock || !walletName) return setFail("Pick a wallet and connect a local devnet first.");
+    if (!reachable(config) || !data?.networkClock || !walletName) return setFail("Pick the wallet that signs in Settings first.");
     setFail("");
     setLaunching(true);
     try {
-      const owner = await ownerOf(walletName, account.address, config.indexerUrl, data.networkClock);
+      const owner = await ownerOf(walletName, account.address, config, data.networkClock);
       await launchFleet(owner, Boolean(data.protocol), (s) => setSteps((prev) => [...prev.filter((p) => p.id !== s.id), s]));
       await reload();
     } catch (e) {
@@ -278,7 +289,9 @@ function OverviewPage({ account, config, walletName, setWalletName }: { account:
       title: "Add test ADA to your wallet",
       text: balance === null ? "Your wallet pays the launch fees, the vault deposit and its float." : `Your wallet holds ${lovelaceToAda(balance)} test ADA. The launch and a first vault use about 130.`,
       done: funded || Boolean(data?.fleet),
-      action: config?.chainWrites ? <button className="btn" disabled={funding} onClick={fund}>{funding ? "Adding test ADA" : "Add devnet test ADA"}</button> : null,
+      action: config?.network === "devnet" && config.chainWrites
+        ? <button className="btn" disabled={funding} onClick={fund}>{funding ? "Adding test ADA" : "Add devnet test ADA"}</button>
+        : config?.chainWrites ? <a className="btn" href={FAUCET} target="_blank" rel="noreferrer">Get test ADA</a> : null,
     },
     {
       id: "fleet",
@@ -433,7 +446,7 @@ function AgentsPage({ config }: { config: Config | null }) {
         <section className="card accent">
           <h2>Connect it over MCP</h2>
           <p className="notice">Agent token, shown once: <span className="mono">{token}</span> <Copy text={token} /></p>
-          <p className="mu">Paste this into the agent's MCP client settings, with the mnemonic keygen printed in place of the placeholder. The agent can then check its budget, refill its float and pay the sellers you approved on the Budget page{config?.chainWrites ? " on the local devnet" : ""}.</p>
+          <p className="mu">Paste this into the agent's MCP client settings, with the mnemonic keygen printed in place of the placeholder. The agent can then check its budget, refill its float and pay the sellers you approved on the Budget page{config?.chainWrites ? ` on ${config.network === "devnet" ? "the local devnet" : config.network}` : ""}.</p>
           <div className="code"><pre className="box">{mcp}</pre><Copy text={mcp} /></div>
         </section>
       )}
@@ -495,8 +508,8 @@ function BudgetPage({ config, walletName, setWalletName }: { config: Config | nu
     }
   }
   function owner() {
-    if (!config?.indexerUrl || !overview?.networkClock || !overview.protocol || !overview.fleet || !walletName) throw new Error("Launch the fleet on the local devnet, and pick a wallet, first.");
-    return ownerOf(walletName, overview.account.address, config.indexerUrl, overview.networkClock);
+    if (!reachable(config) || !overview?.networkClock || !overview.protocol || !overview.fleet || !walletName) throw new Error("Launch the fleet, and pick a wallet, first.");
+    return ownerOf(walletName, overview.account.address, config, overview.networkClock);
   }
   const fund = () => run("fund", async () => {
     const agent = overview?.agents.find((a) => a.id === agentId);
@@ -629,13 +642,13 @@ function ApprovalsPage({ config, walletName, onCount }: { config: Config | null;
   }
   async function approve(row: Approval) {
     const vault = overview?.vaults.find((v) => v.name === row.request.vault);
-    if (!config?.indexerUrl || !overview?.networkClock || !overview.protocol || !overview.fleet || !vault || !walletName) {
+    if (!reachable(config) || !overview?.networkClock || !overview.protocol || !overview.fleet || !vault || !walletName) {
       return setFail("Pick a wallet in Settings. Approve checks the refill, then your wallet signs it. Nothing is sent without that signature.");
     }
     setFail("");
     setBusy(row.id);
     try {
-      const owner = await ownerOf(walletName, overview.account.address, config.indexerUrl, overview.networkClock);
+      const owner = await ownerOf(walletName, overview.account.address, config, overview.networkClock);
       await cosign(owner, row.request, overview.protocol as never, overview.fleet as never, vault as never);
       await load();
     } catch (e) {
@@ -687,7 +700,7 @@ function ActivityPage() {
   useEffect(() => { api<{ activity: typeof rows }>("/api/activity").then((r) => setRows(r.activity)).catch((e: Error) => setFail(e.message)); }, []);
   return (
     <main className="page">
-      <PageHead title="Activity" lead="Every transaction signed from LG1, newest first. On the local devnet the hash is the chain record." />
+      <PageHead title="Activity" lead="Every transaction signed from LG1, newest first. Each hash is the chain record." />
       <section className="card">
         {rows.length === 0 ? (
           <div className="empty"><Icon name="activity" size={28} /><b>No transactions yet</b><span className="mu">Launching the fleet adds the first row.</span></div>
@@ -778,14 +791,14 @@ function Copy({ text }: { text: string }) {
 }
 
 // The fleet's frozen flag lives on chain, so it is read there; null while
-// unknown (no fleet, no devnet, or the read failed). `again` rereads it after
+// unknown (no fleet, no chain to read, or the read failed). `again` rereads it after
 // a steer action ends.
 function useFrozen(config: Config | null, data: Overview | null, again?: unknown): boolean | null {
   const [frozen, setFrozen] = useState<boolean | null>(null);
   useEffect(() => {
-    if (!config?.indexerUrl || !data?.networkClock || !data.fleet) return setFrozen(null);
+    if (!reachable(config) || !data?.networkClock || !data.fleet) return setFrozen(null);
     let live = true;
-    fleetFrozen(config.indexerUrl, data.networkClock, data.fleet as never).then((f) => { if (live) setFrozen(f); }).catch(() => { if (live) setFrozen(null); });
+    fleetFrozen(config, data.networkClock, data.fleet as never).then((f) => { if (live) setFrozen(f); }).catch(() => { if (live) setFrozen(null); });
     return () => { live = false; };
   }, [config, data, again]);
   return frozen;

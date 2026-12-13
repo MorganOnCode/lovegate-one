@@ -1,6 +1,9 @@
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 
@@ -29,7 +32,7 @@ before(async () => {
       env: { network: "preprod", networkId: 0, provider: { kind: "koios", network: "preprod" } },
       provider: null,
       chainWrites: false,
-      reason: "Preprod stays closed until 13 Dec 18:00 UTC. Chain writes need a local devnet.",
+      reason: "Chain writes need a local devnet (INDEXER_URL) or a Blockfrost URL and key on this server (BLOCKFROST_URL, BLOCKFROST_PROJECT_ID).",
       indexerUrl: null,
     },
   });
@@ -210,7 +213,7 @@ describe("own agent and approvals", () => {
 });
 
 describe("chain writes and email", () => {
-  it("refuses to record a transaction while preprod is closed", async () => {
+  it("refuses to record a transaction when the server has no chain to write to", async () => {
     const { cookie } = await signedSession();
     const res = await fetch(`${url}/api/chain/note`, {
       method: "POST",
@@ -474,5 +477,122 @@ describe("approved sellers typed on the Budget page", () => {
   it("refuses a mainnet address and an empty list", () => {
     assert.equal(parseSellers(`${TESTNET} ${MAINNET}`).problem, `${MAINNET} is not a test network address`);
     assert.equal(parseSellers("  \n").problem, "Add at least one seller the agent may pay");
+  });
+});
+
+// Intent: the captain's ask that preprod is live in the app now ("its live, it
+// should work"), with the provider key kept on the server and never mainnet.
+describe("preprod chain writes", () => {
+  const configModule = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "config.js");
+  // A Demeter-style Blockfrost URL and key, as the provider file holds them.
+  const KEY = "preprodTestKey0123456789abcdef";
+
+  function configFor(network) {
+    // A fresh directory, so no ../.env from this checkout (a running devnet's
+    // INDEXER_URL) and no provider file on this machine take part.
+    const cwd = mkdtempSync(join(tmpdir(), "app-config-"));
+    const out = execFileSync(
+      process.execPath,
+      ["--input-type=module", "-e", `const m = await import(${JSON.stringify(configModule)}); const c = m.loadConfig(); console.log(JSON.stringify({ chainWrites: c.chainWrites, reason: c.reason, indexerUrl: c.indexerUrl, relay: c.relay }));`],
+      {
+        cwd,
+        env: {
+          PATH: process.env.PATH,
+          HOME: cwd,
+          DEVEX_PROVIDER_ENV: join(cwd, "none.env"),
+          CARDANO_NETWORK: network,
+          BLOCKFROST_URL: "https://blockfrost-preprod.example.demeter.run/api/v0",
+          BLOCKFROST_PROJECT_ID: KEY,
+          BLOCKFROST_NETWORK: network,
+        },
+      },
+    );
+    return JSON.parse(out);
+  }
+
+  it("turns chain writes on for preprod with a Blockfrost URL and key, and names no closing date", () => {
+    const c = configFor("preprod");
+    assert.equal(c.chainWrites, true);
+    assert.equal(c.reason, "Live on preprod.");
+    assert.equal(c.indexerUrl, null);
+    assert.deepEqual(c.relay, { url: "https://blockfrost-preprod.example.demeter.run/api/v0", key: KEY });
+  });
+
+  it("keeps chain writes off on mainnet with the same settings", () => {
+    const c = configFor("mainnet");
+    assert.equal(c.chainWrites, false);
+    assert.equal(c.relay, null);
+  });
+
+  describe("the relay to the provider", () => {
+    // Stands in for the Blockfrost API: it records what reached it and answers
+    // with a preprod latest-block body.
+    const seen = [];
+    let upstream;
+    let relayUrl = "";
+    let closeRelay = async () => {};
+    const BLOCK = { hash: "4ebf5ca0bce4e5c9aa4fc4f7d0b6d1e2c3f4a5b6c7d8e9f00112233445566778", slot: 108_000_000, height: 4_100_000, epoch: 230 };
+
+    before(async () => {
+      upstream = createServer((req, res) => {
+        seen.push({ url: req.url, key: req.headers["dmtr-api-key"] });
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(BLOCK));
+      });
+      await new Promise((done) => upstream.listen(0, "127.0.0.1", done));
+      const base = `http://127.0.0.1:${upstream.address().port}/api/v0`;
+      const started = await start({
+        port: 0,
+        dbPath: join(mkdtempSync(join(tmpdir(), "app-relay-")), "app.sqlite"),
+        serveClient: false,
+        config: {
+          env: { network: "preprod", networkId: 0, provider: { kind: "blockfrost-url", url: base, key: KEY } },
+          provider: null,
+          chainWrites: true,
+          reason: "Live on preprod.",
+          indexerUrl: null,
+          relay: { url: base, key: KEY },
+        },
+      });
+      relayUrl = started.url;
+      closeRelay = started.close;
+    });
+
+    after(async () => {
+      await closeRelay();
+      await new Promise((done) => upstream.close(done));
+    });
+
+    it("tells the page where the relay is and never the key", async () => {
+      const res = await fetch(`${relayUrl}/api/config`);
+      const text = await res.text();
+      const body = JSON.parse(text);
+      assert.equal(body.network, "preprod");
+      assert.equal(body.chainWrites, true);
+      assert.equal(body.relayUrl, "/blockfrost");
+      assert.equal(text.includes(KEY), false);
+    });
+
+    it("refuses a visitor who has not signed in and sends nothing upstream", async () => {
+      const before = seen.length;
+      const res = await fetch(`${relayUrl}/blockfrost/blocks/latest`);
+      assert.equal(res.status, 401);
+      assert.equal(seen.length, before);
+    });
+
+    it("relays a signed-in owner's read with the key added on the server", async () => {
+      const saved = url;
+      url = relayUrl;
+      let cookie;
+      try {
+        ({ cookie } = await signedSession());
+      } finally {
+        url = saved;
+      }
+      const res = await fetch(`${relayUrl}/blockfrost/blocks/latest`, { headers: { cookie } });
+      assert.equal(res.status, 200);
+      assert.deepEqual(await res.json(), BLOCK);
+      assert.deepEqual(seen.at(-1), { url: "/api/v0/blocks/latest", key: KEY });
+    });
   });
 });
