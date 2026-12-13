@@ -2,7 +2,7 @@
   "name": "agentic-defi-frontend",
   "version": "0.0.0",
   "private": true,
-  "description": "Operator console for the devex-hackathon agent vault",
+  "description": "Operator console for the LG1 by Lovegate agent vault",
   "type": "module",
   "engines": {
     "node": ">=22"
