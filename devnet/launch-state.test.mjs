@@ -19,7 +19,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const devnetDir = dirname(fileURLToPath(import.meta.url));
+// Physical, as the stand-in's paths are; .devnet-home below it need not
+// exist until the launch makes it.
+const devnetDir = realpathSync(dirname(fileURLToPath(import.meta.url)));
 
 // The stand-in changes only the yaci-cli home this test seeded
 // ($FAKE_SEEDED), and only kills the processes this test started
@@ -28,7 +30,7 @@ const devnetDir = dirname(fileURLToPath(import.meta.url));
 // It also writes Yaci Store's and Yano's generated config/application.properties
 // into their component folders, as yaci-cli does when it starts them, to
 // wherever that file physically is once links are followed, if that is in
-// the seeded home or the launches' own homes ($FAKE_PRIVATE).
+// the seeded home or this launch's own home ($FAKE_PRIVATE).
 const FAKE_DEVKIT = `#!/bin/sh
 prop() {
   sed -n -e "s/^[[:space:]]*$1[[:space:]]*[=:][[:space:]]*//p" "$HOME/.yaci-cli/devkit.properties" 2>/dev/null |
@@ -62,19 +64,34 @@ if ours "$clusters"; then
   rm -rf "$clusters/default"
   mkdir -p "$clusters/default"
 fi
-physical() {
-  if [ -d "$1" ]; then (cd -P "$1" && pwd -P); else echo "$(cd -P "$(dirname "$1")" && pwd -P)/$(basename "$1")"; fi
+# The file $1 physically is, every link on its way followed, at most 8 on
+# the file itself; nothing when that cannot be told.
+physical_file() {
+  f=$1 n=0
+  while :; do
+    d="$(cd -P "$(dirname "$f")" 2>/dev/null && pwd -P)" || return 1
+    f="$d/$(basename "$f")"
+    [ -L "$f" ] || { printf '%s\n' "$f"; return 0; }
+    n=$((n + 1))
+    [ "$n" -le 8 ] || return 1
+    to="$(readlink "$f")"
+    case "$to" in /*) f=$to ;; *) f="$d/$to" ;; esac
+  done
+}
+# Where yaci-cli writes component folder $1's config/application.properties:
+# it makes a missing config folder, and cannot make one through a dangling link.
+config_target() {
+  if [ -e "$1/config" ]; then physical_file "$1/config/application.properties"
+  elif [ -L "$1/config" ]; then return 1
+  else d="$(cd -P "$1" 2>/dev/null && pwd -P)" && printf '%s\n' "$d/config/application.properties"
+  fi
 }
 inside() { case "$1" in "$2"/*) return 0 ;; esac; return 1; }
 for c in store yano; do
   if [ "$c" = store ]; then folder=$store; else folder=$yano; fi
-  file="$(physical "$folder/config")/application.properties"
-  if [ -L "$file" ]; then
-    to="$(readlink "$file")"
-    case "$to" in /*) ;; *) to="$(dirname "$file")/$to" ;; esac
-    file="$(physical "$(dirname "$to")")/$(basename "$to")"
-  fi
-  echo "\${c}Config=$file" >> "$FAKE_DEVKIT_SAW"
+  file="$(config_target "$folder")" || file=""
+  echo "\${c}Config=\${file:-unresolved}" >> "$FAKE_DEVKIT_SAW"
+  [ -n "$file" ] || continue
   if inside "$file" "$FAKE_SEEDED_PHYSICAL" || inside "$file" "$FAKE_PRIVATE"; then
     mkdir -p "$(dirname "$file")"
     echo "store.cardano.n2c-node-socket-path=$clusters/default/node/node.sock" > "$file"
@@ -158,7 +175,7 @@ async function launchAndStop({ root, bin, home }, seeded, running, env = {}) {
       FAKE_USER_HOME: home,
       FAKE_SEEDED: seeded,
       FAKE_SEEDED_PHYSICAL: realpathSync(seeded),
-      FAKE_PRIVATE: realpathSync(join(devnetDir, ".devnet-home")),
+      FAKE_PRIVATE: join(devnetDir, ".devnet-home", id),
       FAKE_PIDS: Object.values(running).join(" "),
       ...env,
     },
@@ -210,9 +227,8 @@ function assertLeftNothing(r) {
 function assertOwnComponents(r, { downloaded = true } = {}) {
   assert.equal(r.saw.store, join(r.ownHome, "components", "store"));
   assert.equal(r.saw.yano, join(r.ownHome, "components", "yano"));
-  const own = realpathSync(join(devnetDir, ".devnet-home"));
   for (const c of ["store", "yano"]) {
-    assert.equal(r.saw[`${c}Config`], join(own, r.id, ".yaci-cli", "components", c, "config", "application.properties"));
+    assert.equal(r.saw[`${c}Config`], join(r.ownHome, "components", c, "config", "application.properties"));
   }
   const reached = downloaded ? "yes" : "no";
   assert.equal(r.saw.storeBinary, reached);
@@ -252,12 +268,12 @@ test("a test launch whose start fails leaves the user's cluster, PID files and t
   assertLeftNothing(r);
 });
 
-test("a yaci-cli home and cluster folder named in devkit.properties are left alone too, and still give the downloads", async (t) => {
-  const f = setUp(t, (s) => join(s.home, "yaci-elsewhere"));
+test("a yaci-cli home and cluster folder named in devkit.properties, escapes and placeholders included, are left alone too, and still give the downloads", async (t) => {
+  const f = setUp(t, (s) => join(s.home, "yaci elsewhere"));
   mkdirSync(join(f.s.home, ".yaci-cli"), { recursive: true });
   writeFileSync(
     join(f.s.home, ".yaci-cli", "devkit.properties"),
-    "yaci.cli.home=${user.home}/yaci-elsewhere\n" +
+    "yaci.cli.home=${user.home}/yaci\\ elsewhere\n" +
       "local.cluster.home : ${yaci.cli.home}/local-clusters\n" +
       "cardano.node.folder=${yaci.cli.home}/cardano-node\n",
   );

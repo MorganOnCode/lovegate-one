@@ -115,24 +115,64 @@ real_home=$HOME
 own_home="$(pwd)/.devnet-home/$id"
 test_launch=""
 [ "${1:-}" = --publish ] || test_launch=1
-# The last value devkit.properties gives key $1, compared as plain text, in
-# any of the separators a properties file allows: =, : or blanks.
+# The last value devkit.properties gives key $1, compared as plain text,
+# read as Java reads a properties file, as yaci-cli does: logical lines
+# joined at a trailing backslash, the key ending at the first unescaped =,
+# : or blank, and \t, \n, \r, \f, \uXXXX and \<any> decoded in key and
+# value, so `Application\ Support` names a folder with a space in it.
 prop() {
-  K=$1 awk '
+  K=$1 LC_ALL=C awk '
+    function utf8(v) {
+      if (v < 128) return sprintf("%c", v)
+      if (v < 2048) return sprintf("%c%c", 192 + int(v / 64), 128 + v % 64)
+      return sprintf("%c%c%c", 224 + int(v / 4096), 128 + int(v / 64) % 64, 128 + v % 64)
+    }
+    function unescape(s,   out, i, n, c, h, v, j) {
+      out = ""; n = length(s); i = 1
+      while (i <= n) {
+        c = substr(s, i, 1)
+        if (c != "\\") { out = out c; i++; continue }
+        c = substr(s, i + 1, 1); i += 2
+        if (c == "t") out = out "\t"
+        else if (c == "n") out = out "\n"
+        else if (c == "r") out = out "\r"
+        else if (c == "f") out = out "\f"
+        else if (c == "u") {
+          h = tolower(substr(s, i, 4)); i += 4; v = 0
+          for (j = 1; j <= 4; j++) v = v * 16 + index("0123456789abcdef", substr(h, j, 1)) - 1
+          out = out utf8(v)
+        } else out = out c
+      }
+      return out
+    }
+    function entry(s,   key, i, n, c, rest) {
+      key = ""; n = length(s); i = 1
+      while (i <= n) {
+        c = substr(s, i, 1)
+        if (c == "\\") { key = key substr(s, i, 2); i += 2; continue }
+        if (c ~ /[=: \t\f]/) break
+        key = key c; i++
+      }
+      rest = substr(s, i)
+      sub(/^[ \t\f]*/, "", rest)
+      if (rest ~ /^[=:]/) rest = substr(rest, 2)
+      sub(/^[ \t\f]*/, "", rest)
+      if (unescape(key) == ENVIRON["K"]) found = unescape(rest)
+    }
     {
       line = $0
+      sub(/\r$/, "", line)
       sub(/^[ \t\f]+/, "", line)
-      if (line == "" || line ~ /^[#!]/) next
-      i = match(line, /[=: \t\f]/)
-      if (i == 0) { key = line; val = "" }
+      if (joining) buf = buf line
       else {
-        key = substr(line, 1, i - 1)
-        val = substr(line, i)
-        sub(/^[ \t\f]*[=:]?[ \t\f]*/, "", val)
+        if (line == "" || line ~ /^[#!]/) next
+        buf = line
       }
-      if (key == ENVIRON["K"]) found = val
+      joining = 0
+      if (match(buf, /\\+$/) && RLENGTH % 2 == 1) { buf = substr(buf, 1, length(buf) - 1); joining = 1; next }
+      entry(buf)
     }
-    END { sub(/[ \t\r\f]+$/, "", found); printf "%s", found }
+    END { if (joining) entry(buf); printf "%s", found }
   ' "$real_home/.yaci-cli/devkit.properties" 2>/dev/null || true
 }
 # Every refusal comes before this launch makes anything, so it leaves only
