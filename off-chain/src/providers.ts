@@ -232,17 +232,15 @@ export interface ReadSource {
 
 /** Why a chain read failed and what the operator can do about it. */
 export interface ReadFailure {
-  kind: "rate-limit" | "down" | "unreachable" | "key-refused" | "refused" | "other";
   cause: string;
-  /** Null when there is nothing to advise beyond the cause. */
+  /** Null when the error is not a provider's failure, so there is no advice to give. */
   recovery: string | null;
 }
 
 // Axios codes for a request that got no answer at all.
 const NO_ANSWER_CODES = new Set(["ERR_NETWORK", "ECONNREFUSED", "ECONNRESET", "ENOTFOUND", "ETIMEDOUT", "ECONNABORTED", "EAI_AGAIN"]);
 
-const KEY_SETUP =
-  "set DEMETER_API_KEY or BLOCKFROST_PROJECT_ID (or KOIOS_API_KEY for a higher Koios limit) in .env.local at the project root, as .env.example shows, and restart just frontend";
+const RESTART = "in .env.local at the project root, as .env.example shows, and restart just frontend";
 
 /**
  * A failed chain read as the operator reads it: the provider's refusal by
@@ -256,7 +254,7 @@ const KEY_SETUP =
  * when its server starts.
  */
 export function readFailure(err: unknown, source: ReadSource): ReadFailure {
-  if (unknownSubmitHash(err)) return { kind: "other", cause: failureText(err), recovery: null };
+  if (unknownSubmitHash(err)) return { cause: failureText(err), recovery: null };
   let status: number | undefined;
   let code: string | undefined;
   for (let e: unknown = err, depth = 0; e != null && depth < 5 && status === undefined && code === undefined; e = (e as { cause?: unknown }).cause, depth++) {
@@ -271,44 +269,46 @@ export function readFailure(err: unknown, source: ReadSource): ReadFailure {
   const name = source.name;
   if (status === 429) {
     return {
-      kind: "rate-limit",
       cause: source.keyed
         ? `${name} answered 429 Too Many Requests: the key's request limit is used up for now.`
         : `${name} answered 429 Too Many Requests: its free request limit for this computer's internet address is used up for now.`,
       recovery: source.keyed
         ? "Wait a minute and reload. Keep one console page open per key: pages and commands on one key share its limit."
-        : `Wait a few minutes and reload, or read through your own provider key: ${KEY_SETUP}.`,
+        : `Wait a few minutes and reload, or read through your own provider key: set DEMETER_API_KEY or BLOCKFROST_PROJECT_ID (or KOIOS_API_KEY for a higher Koios limit) ${RESTART}.`,
     };
   }
   if (status === 401 || status === 403) {
     return {
-      kind: "key-refused",
       cause: `${name} refused the read with ${status}${source.keyed ? ": it did not accept the key" : ""}.`,
       recovery: source.keyed
         ? "Check the key in .env.local (or the provider file outside the project) against the provider's dashboard and network, then restart just frontend."
-        : `Reload in a few minutes, or read through your own provider key: ${KEY_SETUP}.`,
+        : `Reload in a few minutes, or read through your own provider key: set DEMETER_API_KEY or BLOCKFROST_PROJECT_ID ${RESTART}.`,
     };
   }
   if (status !== undefined && status >= 500) {
+    // The console's server relays Koios and answers 500 itself when Koios
+    // cannot be reached, so a 5xx may come from either; a Koios key would read
+    // through the same upstream, so only another provider is a way around it.
     return {
-      kind: "down",
-      cause: `${name} answered ${status}: the provider is down or cannot be reached from this computer.`,
+      cause: `The read through ${name} failed with ${status}: the provider, or the way to it from this computer, is down.`,
       recovery: source.keyed
         ? "Reload once the provider answers again."
-        : `Reload once it answers again, or read through another provider: ${KEY_SETUP}.`,
+        : `Reload once it answers again, or read through another provider: set DEMETER_API_KEY or BLOCKFROST_PROJECT_ID ${RESTART}.`,
     };
   }
   if (status !== undefined) {
-    return { kind: "refused", cause: `${name} answered ${status} to a chain read.`, recovery: null };
+    return {
+      cause: `${name} answered ${status} to a chain read.`,
+      recovery: `Check that CARDANO_NETWORK in .env names the network the provider serves, and the provider settings in .env.local, then restart just frontend.`,
+    };
   }
   if (code !== undefined) {
     return {
-      kind: "unreachable",
       cause: `${name} did not answer (${code}).`,
       recovery: "Check this computer's network connection and that the console's server is still running, then reload.",
     };
   }
-  return { kind: "other", cause: failureText(err), recovery: null };
+  return { cause: failureText(err), recovery: null };
 }
 
 /**

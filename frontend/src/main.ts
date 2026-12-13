@@ -99,6 +99,11 @@ const readFailureLine = (err: unknown) => {
   const f = readFailure(err, source);
   return f.recovery ? `${f.cause} ${f.recovery}` : f.cause;
 };
+/** A history's gaps for people, the provider's refusal that ended it named as readFailure reads it. */
+const gapsOf = (history: VaultHistory) =>
+  history.failure === undefined
+    ? history.gaps
+    : [...history.gaps.slice(0, -1), `the history could not be read to the end: ${readFailureLine(history.failure)}`];
 const input = { provider: provider as unknown as IFetcher & BlockfrostProvider, network };
 
 const explorer = (hash: string) =>
@@ -151,7 +156,7 @@ function trailDownload(name: string, history: VaultHistory): HTMLElement {
     "div",
     {},
     download,
-    history.complete ? "" : h("p", { class: "muted" }, `Not checked as complete: ${history.gaps.join("; ")}.`),
+    history.complete ? "" : h("p", { class: "muted" }, `Not checked as complete: ${gapsOf(history).join("; ").replace(/([^.])$/, "$1.")}`),
   );
 }
 
@@ -294,6 +299,7 @@ async function feesPanel(d: DeploymentRecord, historyByVault: Map<string, VaultH
   const fee = await protocol.read();
   const spendsByVault = new Map([...historyByVault].map(([name, x]) => [name, x.spends]));
   const incomplete = [...historyByVault].filter(([, x]) => !x.complete).map(([name]) => name);
+  const stopped = [...historyByVault].filter(([, x]) => x.failure !== undefined);
   const all = [...spendsByVault.values()].flat();
   const total = feesByAsset(all);
   const rows = h("ul", { class: "plain" });
@@ -310,7 +316,12 @@ async function feesPanel(d: DeploymentRecord, historyByVault: Map<string, VaultH
     h("h2", {}, "Protocol fees earned"),
     h("p", { class: "big" }, incomplete.length > 0 ? `${headline} (at least: history incomplete)` : headline),
     incomplete.length > 0
-      ? h("p", { class: "bad" }, `The history of ${incomplete.join(", ")} could not be checked as complete, so this total may miss fees.`)
+      ? h(
+          "p",
+          { class: "bad" },
+          `The history of ${incomplete.join(", ")} could not be checked as complete, so this total may miss fees.`,
+          ...stopped.map(([name, x]) => ` ${name}: ${readFailureLine(x.failure)}`),
+        )
       : "",
     h(
       "p",
@@ -446,7 +457,7 @@ function walletBar(): HTMLElement {
     const b = h("button", { type: "button" }, `Connect ${name}`);
     b.addEventListener("click", async () => {
       wallet = await connectWallet(name);
-      await render();
+      await load();
     });
     bar.append(b);
   }
@@ -475,7 +486,7 @@ async function render(): Promise<void> {
   // panel's failure may take the freeze control off the page.
   const orError = (title: string, panel: Promise<HTMLElement>) =>
     panel.catch((err: unknown) =>
-      h("section", { class: "card" }, h("h2", {}, title), h("p", { class: "bad" }, `Could not be read: ${readFailureLine(err)}`)),
+      h("section", { class: "card read-failure" }, h("h2", {}, title), ...failureParagraphs(err, "Could not be read: ")),
     );
   const [fleet, fees, pending, ...agents] = await Promise.all([
     orError("Fleet", fleetPanel(d)),
@@ -499,18 +510,24 @@ async function render(): Promise<void> {
   );
 }
 
-render().catch((err) => {
+/** Draw the page, or say why it could not be drawn and what to do. */
+async function load(): Promise<void> {
+  try {
+    await render();
+  } catch (err) {
+    document.getElementById("app")!.replaceChildren(
+      h("section", { class: "card read-failure load-failure", role: "alert" }, h("h2", {}, "The console could not load"), ...failureParagraphs(err)),
+    );
+  }
+}
+
+/** A failed read's cause, marked as bad, then what to do about it. */
+function failureParagraphs(err: unknown, lead = ""): HTMLElement[] {
   const f = readFailure(err, source);
-  document.getElementById("app")!.replaceChildren(
-    h(
-      "section",
-      { class: "card load-failure", role: "alert" },
-      h("h2", {}, "The console could not load"),
-      h("p", { class: "bad" }, f.cause),
-      f.recovery ? h("p", {}, ...asCode(f.recovery)) : "",
-    ),
-  );
-});
+  return [h("p", { class: "bad" }, `${lead}${f.cause}`), ...(f.recovery ? [h("p", {}, ...asCode(f.recovery))] : [])];
+}
+
+void load();
 
 /** Text with the names an operator types (keys, files, commands) set as code. */
 function asCode(text: string): (Node | string)[] {

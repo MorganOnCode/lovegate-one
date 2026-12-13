@@ -1,11 +1,14 @@
+import { readFileSync } from "node:fs";
 import { createServer, type RequestListener } from "node:http";
 import type { AddressInfo } from "node:net";
 
 import { KoiosProvider } from "@meshsdk/core";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { contextOf, parseDeployment } from "./deployment.js";
+import { vaultHistory } from "./history.js";
 import { readAddressUTxOs, readFailure } from "./providers.js";
-import { chainTime } from "./vault.js";
+import { chainTime, Vault } from "./vault.js";
 
 // The operator console printed "Could not load: undefined" when Koios's public
 // preprod API answered 429 to its first read: Mesh throws an HTTP failure as
@@ -37,43 +40,52 @@ afterEach(() => {
 
 describe("a failed chain read as the console shows it", () => {
   it("names Koios's rate limit and the way out when the keyless console's first read is refused with 429", async () => {
-    const err = await failureOf(chainTime(await koiosAnswering(429, "")));
-    expect(readFailure(err, KEYLESS)).toEqual({
-      kind: "rate-limit",
-      cause: "Koios public API answered 429 Too Many Requests: its free request limit for this computer's internet address is used up for now.",
-      recovery:
-        "Wait a few minutes and reload, or read through your own provider key: set DEMETER_API_KEY or BLOCKFROST_PROJECT_ID (or KOIOS_API_KEY for a higher Koios limit) in .env.local at the project root, as .env.example shows, and restart just frontend.",
-    });
+    const f = readFailure(await failureOf(chainTime(await koiosAnswering(429, ""))), KEYLESS);
+    expect(f.cause).toMatch(/^Koios public API answered 429 Too Many Requests: .*request limit/);
+    expect(f.recovery).toMatch(/^Wait a few minutes and reload/);
+    for (const key of ["DEMETER_API_KEY", "BLOCKFROST_PROJECT_ID", "KOIOS_API_KEY", ".env.local", "restart just frontend"]) expect(f.recovery).toContain(key);
   });
 
-  it("names an outage, not a rate limit, when Koios answers 503 or the relay cannot reach it", async () => {
-    const outage = readFailure(await failureOf(chainTime(await koiosAnswering(503, "Service Unavailable"))), KEYLESS);
-    expect(outage.kind).toBe("down");
-    expect(outage.cause).toBe("Koios public API answered 503: the provider is down or cannot be reached from this computer.");
-    const relay = readFailure(await failureOf(chainTime(await koiosAnswering(500, ""))), KEYLESS);
-    expect(relay.kind).toBe("down");
-    expect(relay.cause).toContain("answered 500");
-    expect(relay.recovery).toContain("Reload once it answers again");
+  it("names an outage, not a rate limit, and offers only another provider, when Koios answers 503 or the relay cannot reach it", async () => {
+    for (const [status, body] of [[503, "Service Unavailable"], [500, ""]] as const) {
+      const f = readFailure(await failureOf(chainTime(await koiosAnswering(status, body))), KEYLESS);
+      expect(f.cause).toMatch(new RegExp(`^The read through Koios public API failed with ${status}: .*down`));
+      expect(f.cause).not.toContain("429");
+      expect(f.recovery).toMatch(/^Reload once it answers again/);
+      expect(f.recovery).toContain("DEMETER_API_KEY");
+      // A Koios key reads through the same Koios, so it is no way around an outage.
+      expect(f.recovery).not.toContain("KOIOS_API_KEY");
+    }
+  });
+
+  it("gives a next step for any other refused read", async () => {
+    const f = readFailure(await failureOf(chainTime(await koiosAnswering(404, ""))), KEYLESS);
+    expect(f.cause).toBe("Koios public API answered 404 to a chain read.");
+    expect(f.recovery).toContain("CARDANO_NETWORK");
   });
 
   it("finds the 429 inside the error a panel's address read wraps it in", async () => {
     const err = await failureOf(readAddressUTxOs(await koiosAnswering(429, ""), "addr_test1wr4pwc9qesdek4nqk5d7tyntwqsy6w5f4kvc5hw5xcl2kjg304uph"));
     expect((err as Error).message).toMatch(/^Could not read addr_test1wr4pwc9q/);
-    expect(readFailure(err, KEYLESS).kind).toBe("rate-limit");
+    expect(readFailure(err, KEYLESS).cause).toContain("answered 429");
+  });
+
+  it("keeps the refusal that cut a vault's history short, so the console can name it beside what was read", async () => {
+    // The deployment record the console reads on preprod.
+    const d = parseDeployment(readFileSync(new URL("../../deployments/preprod.json", import.meta.url), "utf-8"));
+    const provider = await koiosAnswering(429, "");
+    const vault = new Vault({ provider: provider as never, network: "preprod" }, d.vaults[0]!, contextOf(d));
+    const history = await vaultHistory(vault, d.protocol.treasury);
+    expect(history.complete).toBe(false);
+    expect(history.gaps.at(-1)).toMatch(/^the history could not be read to the end/);
+    expect(readFailure(history.failure, KEYLESS).cause).toContain("answered 429");
   });
 
   it("reads a browser's no-answer error by its code, and keeps any other error's own words", () => {
     // What Mesh's provider throws in a browser when the request gets no answer.
     const noAnswer = readFailure('{"code":"ERR_NETWORK","message":"Network Error"}', KEYLESS);
-    expect(noAnswer).toEqual({
-      kind: "unreachable",
-      cause: "Koios public API did not answer (ERR_NETWORK).",
-      recovery: "Check this computer's network connection and that the console's server is still running, then reload.",
-    });
-    expect(readFailure(new Error("deployment record: vaults missing"), KEYLESS)).toEqual({
-      kind: "other",
-      cause: "deployment record: vaults missing",
-      recovery: null,
-    });
+    expect(noAnswer.cause).toBe("Koios public API did not answer (ERR_NETWORK).");
+    expect(noAnswer.recovery).toContain("network connection");
+    expect(readFailure(new Error("deployment record: vaults missing"), KEYLESS)).toEqual({ cause: "deployment record: vaults missing", recovery: null });
   });
 });
