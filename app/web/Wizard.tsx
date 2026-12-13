@@ -58,6 +58,8 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
   const [steps, setSteps] = useState<Step[]>([]);
   const [made, setMade] = useState<Made | null>(null);
   const [key, setKey] = useState<{ words: string[]; keyHash: string; floatAddress: string } | null>(null);
+  // The on-chain signatures run after the Done screen opens: each one waits for a block, minutes on preprod.
+  const [chain, setChain] = useState<"idle" | "running" | "done" | "error">("idle");
   useEffect(() => { if (account?.name) setAccountName(account.name); }, [account?.name]);
 
   const devnet = config?.network === "devnet";
@@ -144,14 +146,32 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
         registered = { agent: res.agent, words: agentKey.words, token: res.token };
         setMade(registered);
       }
+      // On a public network the fee settings every vault shares come only from LG1's operator wallet.
+      if (!o?.fleet && !o?.protocol && !devnet && config?.operatorAddress !== account?.address) {
+        throw new Error("LG1's fee settings on this network launch from the operator's wallet first; your vault can start once they are on chain.");
+      }
+      go(6);
+      void storeOnChain(signer, registered);
+    });
+  }
+
+  async function retryChain() {
+    if (!made) return;
+    setNotice("");
+    try {
+      await storeOnChain(await owner(), made);
+    } catch (e) {
+      setNotice(errorText(e, "The wallet step failed"));
+    }
+  }
+
+  async function storeOnChain(signer: Awaited<ReturnType<typeof owner>>, registered: Made) {
+    setChain("running");
+    try {
       // The fleet the vault joins is launched here the first time, in the same list of signatures.
       let protocol = o?.protocol;
       let fleet = o?.fleet;
       if (!fleet) {
-        // On a public network the fee settings every vault shares come only from LG1's operator wallet.
-        if (!protocol && !devnet && config?.operatorAddress !== account?.address) {
-          throw new Error("LG1's fee settings on this network launch from the operator's wallet first; your vault can start once they are on chain.");
-        }
         await launchFleet(signer, Boolean(protocol), (s) => setSteps((prev) => upsert(prev, s)));
         // Reload at once, so a retry after a later failure sees the fleet and does not launch another.
         await live.reload();
@@ -171,8 +191,12 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
         sellers: payees.map((p) => p.address),
       }, protocol as never, fleet as never, (s) => setSteps((prev) => upsert(prev, s)));
       await live.reload();
-      go(6);
-    });
+      setChain("done");
+    } catch (e) {
+      setSteps((prev) => prev.map((s) => (s.state === "signing" || s.state === "waiting" ? { ...s, state: "error" } : s)));
+      setNotice(errorText(e, "The wallet step failed"));
+      setChain("error");
+    }
   }
 
   function next() {
@@ -366,7 +390,11 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
       <div className="wz-step start">
         <img className="mascot" src={capsuleUrl} alt="" aria-hidden="true" style={{ width: 180, height: "auto", alignSelf: "center" }} />
         <h1 className="big">Your agent has its key.</h1>
-        <p className="lead">{accountName} is live with {deposit} tADA. Give your agent its key words below. It can spend only inside the limits you set.</p>
+        <p className="lead">{chain === "done"
+          ? `${accountName} is live with ${deposit} tADA. Give your agent its key words below. It can spend only inside the limits you set.`
+          : `Give your agent its key words below. Your wallet now asks for each signature that stores the policy on chain; the vault goes live with ${deposit} tADA once they land, and you can open the dashboard meanwhile.`}</p>
+        <Steps steps={steps} />
+        {chain === "error" && <button className="btn lg" onClick={() => void retryChain()}>Try the signatures again</button>}
         {made ? (
           <div className="secret" style={{ alignSelf: "stretch" }}>
             <b>Key words for {made.agent.name}</b>
