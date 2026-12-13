@@ -156,12 +156,14 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
   }
 
   async function retryChain() {
-    if (!made) return;
+    if (!made || chain === "running") return;
     setNotice("");
+    setChain("running");
     try {
       await storeOnChain(await owner(), made);
     } catch (e) {
       setNotice(errorText(e, "The wallet step failed"));
+      setChain("error");
     }
   }
 
@@ -411,7 +413,7 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
         ) : null}
         <div className="acts">
           <button className="btn lg blue" onClick={onDone}>Open the dashboard</button>
-          <button className="btn lg" onClick={() => { setMade(null); setKey(null); setNewName(""); setDeposit(0); go(1); }}>Run the wizard again</button>
+          <button className="btn lg" disabled={chain === "running"} onClick={() => { setMade(null); setKey(null); setNewName(""); setDeposit(0); go(1); }}>Run the wizard again</button>
         </div>
       </div>
     );
@@ -428,7 +430,7 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
           {!done && (onDemo
             ? <button className="btn sm" disabled={busy !== ""} onClick={() => run("demo", onDemo)}>Skip for demo</button>
             : <button className="btn sm" onClick={onDone}>See the dashboard</button>)}
-          <button className="btn sm" onClick={restart}>Start over</button>
+          <button className="btn sm" disabled={chain === "running"} onClick={restart}>Start over</button>
         </div>
       </header>
       <div className="wz-body">
