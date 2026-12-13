@@ -1,14 +1,13 @@
-import { readFileSync } from "node:fs";
 import { createServer, type RequestListener } from "node:http";
 import type { AddressInfo } from "node:net";
 
 import { KoiosProvider } from "@meshsdk/core";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { contextOf, parseDeployment } from "./deployment.js";
+import { hasBundledBlueprint } from "./blueprint.js";
 import { vaultHistory } from "./history.js";
 import { readAddressUTxOs, readFailure } from "./providers.js";
-import { chainTime, Vault } from "./vault.js";
+import { ADA_BUDGET, chainTime, Vault, type VaultContext, type VaultDeployment } from "./vault.js";
 
 // The operator console printed "Could not load: undefined" when Koios's public
 // preprod API answered 429 to its first read: Mesh throws an HTTP failure as
@@ -19,6 +18,31 @@ import { chainTime, Vault } from "./vault.js";
 // the dev server's relay does when Koios cannot be reached (500, empty body).
 
 const KEYLESS = { name: "Koios public API", keyed: false };
+
+// A vault in the spec's example shape (spec/agent-vault.md: 50 ADA a day,
+// 7-day key, co-sign above 20 ADA), so the history read needs no deployment record.
+const ADA = 1_000_000n;
+const DAY = 86_400_000;
+const TREASURY = "addr_test1vz42424242424242424242424242424242424242424242s7p3w6y";
+const CONTEXT: VaultContext = {
+  fleet: { seedUtxo: { txHash: "11".repeat(32), outputIndex: 0 }, authKeyHash: "0e".repeat(28), applyDelay: 0 },
+  protocol: { seedUtxo: { txHash: "22".repeat(32), outputIndex: 1 }, authKeyHash: "7e".repeat(28), applyDelay: DAY },
+};
+const VAULT: VaultDeployment = {
+  name: "example",
+  seedUtxo: { txHash: "33".repeat(32), outputIndex: 2 },
+  owner: "0e".repeat(28),
+  agent: "a1".repeat(28),
+  float: TREASURY,
+  expiresAt: 1_796_860_800_000 + 7 * DAY,
+  budget: ADA_BUDGET,
+  interval: DAY,
+  maxSpend: 50n * ADA,
+  cosignAbove: 20n * ADA,
+  sellers: [],
+  treasury: TREASURY,
+  maxTxFee: 3n * ADA,
+};
 const servers: { close(): void }[] = [];
 
 async function koiosAnswering(status: number, body: string): Promise<KoiosProvider> {
@@ -70,12 +94,11 @@ describe("a failed chain read as the console shows it", () => {
     expect(readFailure(err, KEYLESS).cause).toContain("answered 429");
   });
 
-  it("keeps the refusal that cut a vault's history short, so the console can name it beside what was read", async () => {
-    // The deployment record the console reads on preprod.
-    const d = parseDeployment(readFileSync(new URL("../../deployments/preprod.json", import.meta.url), "utf-8"));
+  // A vault's address comes from its scripts, which the blueprint holds.
+  it.runIf(hasBundledBlueprint())("keeps the refusal that cut a vault's history short, so the console can name it beside what was read", async () => {
     const provider = await koiosAnswering(429, "");
-    const vault = new Vault({ provider: provider as never, network: "preprod" }, d.vaults[0]!, contextOf(d));
-    const history = await vaultHistory(vault, d.protocol.treasury);
+    const vault = new Vault({ provider: provider as never, network: "preprod" }, VAULT, CONTEXT);
+    const history = await vaultHistory(vault, TREASURY);
     expect(history.complete).toBe(false);
     expect(history.gaps.at(-1)).toMatch(/^the history could not be read to the end/);
     expect(readFailure(history.failure, KEYLESS).cause).toContain("answered 429");
