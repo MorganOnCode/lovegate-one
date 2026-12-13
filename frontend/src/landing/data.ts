@@ -17,7 +17,7 @@ export function hash(full: string): Hash {
   return { short: `${full.slice(0, 8)}…`, full, href: TX + full };
 }
 
-export const REPO = "https://github.com/MorganOnCode/agentic-defi";
+export const REPO = "https://github.com/MorganOnCode/lovegate-one";
 
 export const TXS = {
   agent3Created: hash("0c0c926477e709a7c448f7ce72af954b0312062066ad9c3ea39309f448e8f5de"),
