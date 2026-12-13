@@ -74,6 +74,10 @@ const LOG_FILE = "lg1-agent-spends.log";
 // Spending limits, in ADA. The person can change them; ask before going above them.
 const MAX_PER_PAYMENT = Number(process.env.LG1_MAX_PER_PAYMENT_ADA ?? 5);
 const MAX_PER_DAY = Number(process.env.LG1_MAX_PER_DAY_ADA ?? 20);
+// A setting that is not a number would turn its limit off (every comparison with NaN is false), so refuse to run.
+for (const [name, value] of [["LG1_MAX_PER_PAYMENT_ADA", MAX_PER_PAYMENT], ["LG1_MAX_PER_DAY_ADA", MAX_PER_DAY]]) {
+  if (!Number.isFinite(value) || value <= 0) throw new Error(`Refused: ${name} must be a positive number of ADA`);
+}
 // Koios preprod with no API key (the URL form of this constructor sends an empty key, which Koios refuses).
 const provider = new KoiosProvider("preprod");
 
@@ -150,6 +154,7 @@ Tell the person this address. It is empty until funded.
 ## 3. Get test ADA
 
 Ask the person to open the faucet, https://docs.cardano.org/cardano-testnets/tools/faucet, choose **Preprod**, and paste your address. Test ADA is free and has no value.
+While judging, the person who holds the judges' demo wallet (`addr_test1qqds7...tgqjpn` above) can instead send test ADA from it straight to your address.
 Check it arrived (it usually takes under a minute):
 
 ```sh
