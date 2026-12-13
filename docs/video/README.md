@@ -22,8 +22,8 @@ Both cuts wear the [brand kit](../brand.md):
   test network, not-audited line and, on the end card, the repository link.
   Cut A keeps its hard open and closes on the same end card, recorded from
   the same page at the cut's 1080 x 1920.
-- **Captions.** Every caption is in the kit's voice and closes on its
-  sign-off, "Love your agents. Gate their spending." A caption's edge takes
+- **Captions.** Every caption is in the kit's voice, and the captions close
+  on its sign-off, "Love your agents. Gate their spending." A caption's edge takes
   the gate's colour for its moment: green for a payment that went through,
   warm for a refusal, ice for a freeze.
 - **Two stingers, one second each.** Boo, the stolen key, bounces off a small
@@ -80,8 +80,8 @@ or script hash, and every still was checked by eye.
   "30 ADA / day" beat becomes that headline.
 - **No face to camera.** Cut A's face-to-camera beats are title cards, since
   the videos carry captions only.
-- **The 3-minute video** adds one line from Cut B after the refusal ("Five
-  ADA, inside the budget, passes. Neither command submits anything."), says
+- **The 3-minute video** adds one line from Cut B after the refusal ("5 ADA
+  fits the budget: accepted. Neither command submits anything."), says
   "a budget per period" where the script says "a budget per day", and shows
   the README's sequence diagram for the paid API, since the stand-in seller
   has no screen of its own.
