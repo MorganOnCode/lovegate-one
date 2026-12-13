@@ -25,9 +25,9 @@
 # group is empty or its number provably belongs to another process; otherwise
 # it keeps the record and fails, so `just clean` stops before clearing ../.env
 # and can run again. With a record it removes the launch's own wrapper home,
-# devnet/.devnet-home/ID, which holds the wrapper's PID file, and, for a test
-# launch, its yaci-cli cluster folder /tmp/yaci-devnet-ID; it never reads
-# what they hold.
+# devnet/.devnet-home/ID, which holds the wrapper's PID file, and the
+# yaci-cli cluster folder /tmp/yaci-devnet-ID when the record names it (a
+# test launch made it); it never reads what they hold.
 set -eu
 
 DIR=.devnet-launches
@@ -181,8 +181,9 @@ elif [ -d "$DIR" ]; then
 else
   set --
 fi
-# The launch has ended: forget its cluster folder (a test launch's only) and
-# its wrapper home, then its record, so a folder that cannot be removed keeps
+# The launch has ended: forget the cluster folder its record names (a test
+# launch's; any other path there is not one a launch makes) and its wrapper
+# home, then its record, so a folder that cannot be removed keeps
 # the record and the next clean tries again.
 # The home also holds the request proxy's FIFO and state file of a test of
 # this launch (scripts/devnet-clients.sh). A proxy still running keeps its
@@ -190,7 +191,7 @@ fi
 # which it cannot write again once the home is gone, any later ownership
 # check fails, as it should once the launch has ended.
 retire() {
-  if ! rm -rf "/tmp/yaci-devnet-$id"; then
+  if [ "$owned" = "/tmp/yaci-devnet-$id" ] && ! rm -rf "$owned"; then
     echo "✗ Could not remove /tmp/yaci-devnet-$id; kept its record so the next 'just clean' tries again."
     status=1
   elif rm -rf ".devnet-home/$id"; then
@@ -207,8 +208,8 @@ for id in "$@"; do
   # Gone since it was listed: another clean, or the launch's own teardown,
   # removed it.
   if absent "$rec"; then continue; fi
-  pgid="" started=""
-  { IFS= read -r pgid && IFS= read -r started; } 2>/dev/null < "$rec" || true
+  pgid="" started="" owned=""
+  { IFS= read -r pgid && IFS= read -r started && { IFS= read -r owned || true; }; } 2>/dev/null < "$rec" || true
   case "$pgid" in *[!0-9]* | '') pgid="" ;; esac
   if [ -z "$pgid" ] || [ -z "$started" ]; then
     # Removed between the two looks: retired by another caller.

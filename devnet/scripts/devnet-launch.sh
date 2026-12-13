@@ -135,7 +135,9 @@ if [ -n "$test_launch" ]; then
     unmake "Could not create /tmp/yaci-devnet-$id, or it already exists; not starting the devnet."
   cluster="/tmp/yaci-devnet-$id"
 fi
-printf '%s\n%s\n' "$$" "$started" > "$rec.$$.tmp" ||
+# A test launch's record names its cluster folder on a third line, so
+# devnet-stop.sh removes that folder only for a launch that made it.
+{ printf '%s\n%s\n' "$$" "$started" && { [ -z "$cluster" ] || printf '%s\n' "$cluster"; }; } > "$rec.$$.tmp" ||
   { rm -f "$rec.$$.tmp"; unmake "Could not write $rec.$$.tmp; not starting the devnet."; }
 # ln, unlike mv, fails when the name is taken: one record per id.
 if ! ln "$rec.$$.tmp" "$rec" 2>/dev/null; then
@@ -165,24 +167,49 @@ if [ -z "$test_launch" ]; then
     export YACI_CLI_HOME
   fi
 else
-  shared="${YACI_CLI_HOME:-}"
-  [ -n "$shared" ] || shared="$(prop 'yaci\.cli\.home')"
-  [ -n "$shared" ] || shared="$real_home/.yaci-cli"
-  # yaci-cli would resolve a placeholder or escape in the file; this script
-  # cannot, and must not guess where the user's downloads are.
+  # Spring reads SPRING_APPLICATION_JSON (and its spellings) above every
+  # environment variable this sets below, so it could still point yaci-cli
+  # at the user's own cluster or PID files.
+  if env | grep -q -i -E '^spring[._]application[._]json='; then
+    gone "SPRING_APPLICATION_JSON is set, and it could point the test's yaci-cli at your own cluster; unset it for 'just test'. Not starting the devnet."
+  fi
+  # $1 with the placeholders yaci-cli would resolve in these settings:
+  # ${user.home}, the account's home, taken as the HOME this launch was
+  # started with, and ${yaci.cli.home} as the user's own yaci-cli home.
+  subst() {
+    out="" rest=$1
+    while :; do
+      case "$rest" in
+        *"$2"*) out="$out${rest%%"$2"*}$3"; rest="${rest#*"$2"}" ;;
+        *) break ;;
+      esac
+    done
+    printf '%s' "$out$rest"
+  }
+  resolve() { subst "$(subst "$1" '${user.home}' "$real_home")" '${yaci.cli.home}' "${shared:-}"; }
+  shared=""
+  given="${YACI_CLI_HOME:-}"
+  [ -n "$given" ] || given="$(prop 'yaci\.cli\.home')"
+  [ -n "$given" ] || given="$real_home/.yaci-cli"
+  shared="$(resolve "$given")"
   case "$shared" in
-    /*) case "$shared" in *'$'* | *'\'*) gone "Cannot read yaci.cli.home in ~/.yaci-cli/devkit.properties; set YACI_CLI_HOME to the same folder instead. Not starting the devnet." ;; esac ;;
+    /*) case "$shared" in *'${'* | *'\'*) gone "Cannot resolve yaci.cli.home ($given); set YACI_CLI_HOME to the folder it names instead. Not starting the devnet." ;; esac ;;
     *) gone "yaci.cli.home must be an absolute path; not starting the devnet." ;;
   esac
-  # Each component folder yaci-cli would find under the user's home, unless
-  # the caller's environment or devkit.properties already names it: $1 is
-  # the variable Spring reads property $2 from, $3 the folder under the home.
-  # An environment variable outranks devkit.properties.
+  # Each component folder where yaci-cli would find it for the user's own
+  # home: the caller's environment variable as given, else devkit.properties'
+  # setting or the folder under that home, resolved here because
+  # ${yaci.cli.home} below would otherwise name the test's home. $1 is the
+  # variable Spring reads property $2 from, $3 the folder under the home. An
+  # environment variable outranks devkit.properties.
   component() {
     eval "given=\${$1:-}"
     [ -z "$given" ] || return 0
-    [ -z "$(prop "$2")" ] || return 0
-    eval "$1=\"\$shared/$3\""
+    given="$(prop "$2")"
+    [ -n "$given" ] || given="$shared/$3"
+    value="$(resolve "$given")"
+    case "$value" in *'${'*) gone "Cannot resolve $2 ($given) in ~/.yaci-cli/devkit.properties; set $1 to the folder it names instead. Not starting the devnet." ;; esac
+    eval "$1=\$value"
     export "$1"
   }
   component CARDANO_NODE_FOLDER 'cardano\.node\.folder' cardano-node
