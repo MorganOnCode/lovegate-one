@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -14,9 +14,11 @@ import {
 } from "@meshsdk/core";
 
 import { type DeploymentRecord, parseDeployment, serializeDeployment } from "./deployment.js";
-import { isPendingId, type PendingCosign, queueRow, type QueueRow } from "./agent.js";
+import { FLEET_CHANGED_EXIT, isPendingId, type PendingCosign, PRE_SIGN_EXIT, queueRow, type QueueRow, RefusedBeforeSigning } from "./agent.js";
+import { waitForTx } from "./chain-wait.js";
+import { fleetIdentity } from "./demo/live-boundary.js";
 import { blockfrostAt, blockfrostUrlServes, DEFAULT_PER_SECOND, demeterUrl, failureText, httpsBaseUrl, pacedBlockfrost, requestRate } from "./providers.js";
-import { mergeEnvSources, providerEnvFile, readEnvFile } from "./provider-env.js";
+import { describeProvider, mergeEnvSources, type ProviderConfig, providerEnvFile, readEnvFile } from "./provider-env.js";
 
 // Node-only helpers: configuration from the environment, the chain provider,
 // wallets, and the deployment record on disk. A frontend imports the package
@@ -39,20 +41,13 @@ export type Network = keyof typeof NETWORK_IDS;
 //   • otherwise              Koios's public API (KOIOS_API_KEY optional)
 export type ChainProvider = BlockfrostProvider | YaciProvider | KoiosProvider;
 
-export type ProviderConfig =
-  | { kind: "yaci"; url: string; adminUrl?: string }
-  | { kind: "blockfrost"; url: string }
-  | { kind: "blockfrost-url"; url: string; key: string }
-  | { kind: "blockfrost-key"; projectId: string }
-  | { kind: "koios"; network: Network; token?: string };
-
 export type NodeEnv = {
   network: Network;
   networkId: 0 | 1;
   provider: ProviderConfig;
 };
 
-export { providerEnvFile } from "./provider-env.js";
+export { describeProvider, type ProviderConfig, providerEnvFile } from "./provider-env.js";
 
 /**
  * What the demo agent and seller read: the root connection files and the
@@ -121,28 +116,6 @@ export function createProvider(config: ProviderConfig): ChainProvider {
       // no Authorization header, which the public API accepts.
       return new KoiosProvider(config.network === "mainnet" ? "api" : config.network, config.token as string);
   }
-}
-
-export function describeProvider(config: ProviderConfig): string {
-  switch (config.kind) {
-    case "yaci":
-      return `local devnet at ${config.url}`;
-    case "blockfrost":
-      return `Demeter (Blockfrost-compatible) ${endpointId(config)}`;
-    case "blockfrost-key":
-      return `Blockfrost ${endpointId(config)}`;
-    case "blockfrost-url":
-      return `Blockfrost-compatible API at BLOCKFROST_URL ${endpointId(config)}`;
-    case "koios":
-      return config.token ? `Koios (with key) ${endpointId(config)}` : "Koios public API";
-  }
-}
-
-// Two keyed endpoints read alike by name; this short digest of the address
-// and key tells them apart, so a pinned run (CARDANO_INIT_EXPECT_CONNECTION)
-// refuses another endpoint, without printing either.
-function endpointId(config: ProviderConfig): string {
-  return `[endpoint ${createHash("sha256").update(JSON.stringify(config)).digest("hex").slice(0, 12)}]`;
 }
 
 /**
@@ -228,9 +201,38 @@ export function deploymentPath(name: string): string {
   return `../deployments/${name}.json`;
 }
 
+/** The deployment record names another fleet than CARDANO_INIT_EXPECT_FLEET; the CLI exits with `exitCode`. */
+export class FleetChanged extends Error {
+  constructor(
+    message: string,
+    readonly exitCode: number,
+  ) {
+    super(message);
+  }
+}
+
+// Whether this process has read the checked fleet's record once. Each
+// command reads it first, before it signs anything; a later read, such as
+// the update that logs a confirmed transaction, may come after a submit.
+let fleetRead = false;
+
+/**
+ * The deployment record `name`, or null when there is none. A process whose
+ * caller checked a fleet (the owner signer, through CARDANO_INIT_EXPECT_FLEET)
+ * reads only that fleet's record: every read, the one a command signs from
+ * and the one it updates, refuses another. Only a refusal at the first read
+ * exits with FLEET_CHANGED_EXIT, which says nothing was signed; a later one
+ * exits 1, as any failure that may follow a submit does.
+ */
 export function loadDeployment(name: string): DeploymentRecord | null {
   const path = deploymentPath(name);
-  return existsSync(path) ? parseDeployment(readFileSync(path, "utf-8")) : null;
+  const d = existsSync(path) ? parseDeployment(readFileSync(path, "utf-8")) : null;
+  const expected = process.env.CARDANO_INIT_EXPECT_FLEET;
+  if (expected && fleetIdentity(d) !== expected) {
+    throw new FleetChanged(`This command was checked for fleet ${expected}, but the deployment record now names ${fleetIdentity(d) ?? "none"}; stopping`, fleetRead ? 1 : FLEET_CHANGED_EXIT);
+  }
+  if (expected) fleetRead = true;
+  return d;
 }
 
 /**
@@ -239,7 +241,7 @@ export function loadDeployment(name: string): DeploymentRecord | null {
  * previous file intact rather than a truncated one. The agent key file is the
  * only copy of funded floats' keys.
  */
-function replaceFile(path: string, content: string, mode = 0o600): void {
+export function replaceFile(path: string, content: string, mode = 0o600): void {
   const tmp = `${path}.${process.pid}.tmp`;
   const fd = openSync(tmp, "w", mode);
   try {
@@ -332,7 +334,7 @@ export function pendingDir(d: DeploymentRecord): string {
 
 /** The queue file of one pending refill; refuses anything but a transaction hash. */
 export function pendingPath(d: DeploymentRecord, id: string): string {
-  if (!isPendingId(id)) throw new Error(`${id} is not a pending co-sign id (a transaction hash)`);
+  if (!isPendingId(id)) throw new RefusedBeforeSigning(`${id} is not a pending co-sign id (a transaction hash)`, PRE_SIGN_EXIT.notARequest);
   return `${pendingDir(d)}/${id}.json`;
 }
 
@@ -385,50 +387,8 @@ export function ensureAgentKey(name: string, make: () => string): string {
 
 // ------------------------------------------------------------ waiting
 
-const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-/**
- * Wait until a submitted tx is on chain (its outputs are queryable). With
- * `address`, also wait until that address lists them: a public indexer can
- * serve a tx before its address index catches up.
- */
-export async function waitForTx(
-  provider: ChainProvider,
-  txHash: string,
-  address?: string,
-  timeoutMs = 300_000,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    try {
-      if (
-        (await provider.fetchUTxOs(txHash)).length > 0 &&
-        (address === undefined ||
-          (await provider.fetchAddressUTxOs(address)).some((u) => u.input.txHash === txHash))
-      )
-        return;
-    } catch {
-      // not indexed yet
-    }
-    await wait(3000);
-  }
-  throw new Error(`tx ${txHash} was not confirmed in time`);
-}
-
-/**
- * Wait until a refill is readable where its next users look: the float's
- * address (a payment builds from it) and the vault's (the budget read and the
- * next refill start from its continuation). Each address index can lag the
- * transaction index on a public provider.
- */
-export async function waitForRefill(
-  provider: ChainProvider,
-  txHash: string,
-  vault: { address: string; deployment: { float: string } },
-): Promise<void> {
-  await waitForTx(provider, txHash, vault.deployment.float);
-  await waitForTx(provider, txHash, vault.address);
-}
+// The waits are browser-safe, so the console uses them too.
+export { addressReflects, waitForRefill, waitForTx, waitPast } from "./chain-wait.js";
 
 // Yaci DevKit funds accounts 0-19 of its published default phrase with 10,000
 // ADA each at genesis and prints their addresses when a devnet starts. It is a

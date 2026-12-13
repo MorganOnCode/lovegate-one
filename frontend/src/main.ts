@@ -9,6 +9,7 @@ import {
   Drip,
   dripSummary,
   blockfrostAt,
+  blockfrostThrough,
   blockfrostUrlServes,
   DEFAULT_PER_SECOND,
   pacedBlockfrost,
@@ -39,9 +40,10 @@ import {
   type VaultHistory,
   vaultHistory,
   verifyPending,
+  waitForRefill,
 } from "agentic-defi-off-chain";
 
-import { connectWallet, type ConnectedWallet, installedWallets, signAndSubmitPartial } from "./wallet";
+import { connectWallet, type ConnectedWallet, installedWallets, settleWalletCosign, signAndSubmitPartial } from "./wallet";
 
 // The treasury console: what each agent may still spend and what it could lose,
 // the fleet freeze switch, refills waiting for the owner's co-sign, and the
@@ -60,6 +62,9 @@ const blockfrostKey = __PROVIDER_KEYS__.BLOCKFROST_PROJECT_ID ?? "";
 const blockfrostUrl = __PROVIDER_KEYS__.BLOCKFROST_URL ?? "";
 const useBlockfrostUrl = blockfrostUrl !== "" && blockfrostKey !== "" && blockfrostUrlServes(__PROVIDER_KEYS__.BLOCKFROST_NETWORK ?? "", network);
 const koiosKey = __PROVIDER_KEYS__.KOIOS_API_KEY ?? "";
+// Set by vite.config.ts when its dev server relays the Blockfrost URL under
+// /blockfrost with the key added there; the page then holds no key.
+declare const __BLOCKFROST_RELAY__: boolean;
 
 /**
  * Koios answers without an Access-Control-Allow-Origin header, so a browser
@@ -79,6 +84,9 @@ function koiosThroughDevServer(koios: KoiosProvider): KoiosProvider {
 const provider = demeterKey
   ? // Four requests a second, as a CLI process: under the key's limit of five.
     pacedBlockfrost(demeterUrl(network, demeterKey), DEFAULT_PER_SECOND)
+  : __BLOCKFROST_RELAY__
+  ? // The relay paces every page together and owns waiting out a 429.
+    blockfrostThrough(`${location.origin}/blockfrost`, 1)
   : useBlockfrostUrl
   ? blockfrostAt(blockfrostUrl, blockfrostKey, DEFAULT_PER_SECOND)
   : blockfrostKey && !blockfrostUrl
@@ -88,6 +96,8 @@ const provider = demeterKey
     koiosThroughDevServer(new KoiosProvider(network === "mainnet" ? "api" : network, (koiosKey || undefined) as string));
 const providerName = demeterKey
   ? "Demeter (your key)"
+  : __BLOCKFROST_RELAY__
+  ? "Blockfrost-compatible API at BLOCKFROST_URL, through this server (your key stays on the server)"
   : useBlockfrostUrl
   ? "Blockfrost-compatible API at BLOCKFROST_URL (your key)"
   : blockfrostKey && !blockfrostUrl
@@ -416,17 +426,31 @@ function pendingRow(d: DeploymentRecord, file: string, p: PendingCosign, now: nu
   button.addEventListener("click", async () => {
     if (!wallet) return say("Connect the owner's wallet first.");
     if (!v) return;
+    // One check of the request, then at most one dispatch from this press.
+    button.setAttribute("disabled", "");
+    let sent = false;
     try {
       // Sign only what the request says: the transaction itself is checked.
-      const problems = await verifyPending(new Vault(input, v, contextOf(d)), p, await chainTime(provider));
+      const vault = new Vault(input, v, contextOf(d));
+      const problems = await verifyPending(vault, p, await chainTime(provider));
       // The request picked is the queue file; it must name the transaction signed.
       if (file !== p.id || p.id !== p.txHash) problems.push("the request's file does not name its transaction");
-      if (problems.length > 0) return say(`Not signed: ${problems.join("; ")}`);
-      const hash = await signAndSubmitPartial(wallet, p.partialTx, (tx) => provider.submitTx(tx));
-      await fetch(`/api/pending/${file}`, { method: "DELETE" });
-      say(`Submitted ${short(hash)}.`);
+      if (problems.length > 0) {
+        button.removeAttribute("disabled");
+        return say(`Not signed: ${problems.join("; ")}`);
+      }
+      let answered: string | undefined;
+      try {
+        answered = await signAndSubmitPartial(wallet, p.partialTx, (tx) => provider.submitTx(tx), () => (sent = true));
+      } catch (err) {
+        // Before the bytes went, nothing was sent; after, the answer is lost
+        // and the request's own hash is settled from the chain below.
+        if (!sent) throw err;
+      }
+      await settleWalletCosign(p.txHash, answered, () => waitForRefill(provider, p.txHash, vault), () => fetch(`/api/pending/${file}`, { method: "DELETE" }), say);
     } catch (err) {
       say(`Failed: ${failureText(err)}`);
+      if (!sent) button.removeAttribute("disabled");
     }
   });
   return h(

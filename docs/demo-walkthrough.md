@@ -86,6 +86,29 @@ The same addresses on a block explorer:
 | Protocol treasury | [`addr_test1qq9j9mc7lr…4n4sr3`](https://preprod.cardanoscan.io/address/addr_test1qq9j9mc7lr4m0cat8gsnwt928j2ur3tc26emnmm8sx5ckz7j2sqsdnph3llu72g9ehwkg7v8pm88yfrphsq5nw6dacds4n4sr3) |
 | Demo seller's address (the paid API is a local stand-in) | [`addr_test1qz62v67xhc…k84mxh`](https://preprod.cardanoscan.io/address/addr_test1qz62v67xhcchpprcpap4ydn53ycgady20990w4hvslma4s60ltf9jz5rmvfyd953gvg6sszwwwyfx7f3jzn8p260ezrqk84mxh) |
 
+### The hosted demo console
+
+The steps above run the operator console: your own browser wallet signs
+owner actions. The hosted live demo runs a different page from the same
+`frontend/`, chosen when its server signs owner actions with a preprod test
+owner key (see "Private hosted demo mode" in the [README](../README.md)).
+It needs no wallet, and anyone who can open it acts as the owner, so it is
+served on a private network only. It tells the demo in three numbered
+steps:
+
+| Step | What to point at |
+|------|------------------|
+| 1. You fund the vault | The vault's balance and "Add 50 test ADA", which the server signs. It funds only the live agent's vault, and waits while a refill request is waiting |
+| 2. The agent spends inside its limits | What the agent is doing now, each payment's Built, Signed, Sent and On chain stages, and coins moving from vault to wallet to seller as each refill and payment lands |
+| 3. You approve anything bigger | A refill that takes more than the approval limit from the vault, fee included, with Approve and sign or Decline |
+
+Beside the steps: the budget left this period, with one bar segment per
+spend from the vault; one block per confirmed paid call; "Your agents",
+with each agent's status, what it is doing and its last action; and
+Emergency stop, a small freeze control with a confirmation. "More" folds
+the fees, the limits, the raw agent log, the spending trail, the vesting
+drips and a check of whether a browser wallet would connect.
+
 ## 2. Follow the story on chain (no keys)
 
 Every transaction below settled on preprod, from the deployment run of

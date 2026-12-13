@@ -313,9 +313,14 @@ spaced evenly. Each console page sends 4 a second, fixed: `BLOCKFROST_MAX_RPS`
 does not reach the page. Processes and pages do not share a schedule, so two
 pages, or a page and a command, on one key at once can go over the key's
 limit: lowering `BLOCKFROST_MAX_RPS` lowers only the Node processes' share,
-so keep one console page open per key. A hosted demo that runs a page, an
-agent and a seller on one key needs its own lower rates for each, page
-included, set in its own build. A `BLOCKFROST_PROJECT_ID` for blockfrost.io is
+so keep one console page open per key. For a `BLOCKFROST_URL`, the console's dev
+server instead relays the API under `/blockfrost` and adds the key itself, so
+the page gets no key: every open page shares the relay's one request a
+second, and the relay alone waits out a 429, with the same rules as below: a
+Retry-After over a minute is answered at once, and a submit and its one
+lookup are not sent again. The hosted demo below sets
+`BLOCKFROST_MAX_RPS` for each of its processes so that together they stay
+under the key's limit. A `BLOCKFROST_PROJECT_ID` for blockfrost.io is
 neither paced nor retried. On a Demeter or `BLOCKFROST_URL` endpoint, a 429
 holds the process's requests until its Retry-After, or 1, 2, 4 … seconds
 without one; reads are then sent again, up to six times, and a Retry-After
@@ -333,6 +338,187 @@ read from the transaction's key witnesses, or "unknown" where the provider
 serves no transaction bytes (a Yaci devnet keeps none by default).
 Owner actions in the console (freeze, co-sign) use a
 CIP-30 browser wallet.
+
+#### Private hosted demo mode (demo branch only)
+
+A hosted demo can instead sign the owner's console actions (co-sign,
+freeze, unfreeze, change an ADA vault's limits, add 50 test ADA to an ADA
+vault) on the server with a test owner key, and decline a waiting refill by
+removing its queue file, which sends nothing. Anyone who can open that page acts as the owner, so it runs on
+public preprod only, and on a private network address only. Its chain
+connection is Koios's preprod API, or a Blockfrost-compatible API at
+`BLOCKFROST_URL` (such as a Demeter endpoint, from the provider file) whose
+`/genesis` is preprod's: network magic 1, started 1654041600. The page reads
+that API through the dev server's `/blockfrost` relay, so the key stays on the
+server; the page gets no provider setting at all, the server installs only
+the provider route it selected (`/blockfrost`, or `/koios` for Koios's API),
+and that route serves every answer as JSON (`nosniff`, no active content)
+with a fixed body for errors.
+The console needs the same `CARDANO_INIT_EXPECT_CONNECTION` as the signer and
+agent, and refuses to start when its connection is another (a different URL or
+key), when `DEMETER_API_KEY` is set, or when the Blockfrost pair cannot be
+relayed for this network:
+
+- `just -f off-chain/Justfile owner-signer` starts the signer on 127.0.0.1
+  (`OWNER_SIGNER_PORT`, default 4403; `OWNER_SIGNER_ORIGINS` names the page's
+  origin). It holds no key: each action runs the CLI's `cosign`, `freeze`,
+  `unfreeze`, `vault-limits` or `deposit` (always 50 ADA), which reads
+  `off-chain/.env.local`. It refuses
+  to start on a devnet, on another network, or through an API that does not
+  show preprod's genesis, and
+  returns only a receipt (steps and transaction hashes), never the command's
+  output. A command that stops after it may have submitted says so: check the
+  chain before acting again. The page names each press with a request id it
+  keeps in the browser before sending; the same id sent again gets the job it
+  already started, and a reloaded page finds that job by its id instead of
+  pressing again. The signer keeps its latest 20 jobs in memory only: after
+  a restart, or once a job leaves those 20, its id is unknown and the page
+  asks the operator to check the chain. Every press, a decline included,
+  also names the fleet the page showed, and a deposit or limits change the
+  exact vault (its name and the output it was created from); the signer
+  refuses a press for any other, and the command it runs checks the record
+  it signs from, and later writes into, against the same names.
+  Before it runs a co-sign or limits change, the signer writes that step to
+  `.owner-unreconciled.json`; when the file cannot be written, it sends
+  nothing and says so. It adds the transaction's hash and marks the step
+  signed when the CLI signs it (from then on it may have been sent), marks
+  it confirmed when the chain shows it, and also holds it in memory should
+  the file stop being writable. Only the job that wrote a step changes it.
+  It shows the step at `/owner/info`. Until the chain and the files agree
+  (the deployment record lists the change, or the co-signed request's queue
+  file is gone) it refuses deposits, co-signs and limits changes; freeze
+  stays on. A step a stopped signer left is settled from the chain, one
+  lookup at a time, never signed again; a co-sign whose request expires can
+  no longer land and clears with it. A file it cannot read counts as an
+  unsettled step, and so does one kept before the CLI signed, as nothing
+  then tells whether it was sent: check the vault on chain before removing
+  that file. Decline removes a waiting request's file, except while the
+  file cannot be read or that request's co-sign may have been sent; removing
+  a request already co-signed on chain is answered, logged and shown as
+  cleared, not declined. Every page shows the same: after a missed limits
+  change the budget is unavailable, a co-signed request is no longer
+  offered, and a request whose approval may still land waits for the chain,
+  not for the owner. The live agent, which runs beside the signer, does not
+  wait for a request the signer keeps as confirmed.
+- The console relays `/api/owner` to it when started with
+  `OWNER_SIGNER_PORT` set, only under the dev server (never `vite preview`),
+  and only when its `--host` is loopback or `OWNER_CONSOLE_HOST`, which must
+  be this machine's own Tailscale address. The page sends owner actions only
+  to the signer, and turns them off while the signer is unreachable or acts
+  on another deployment than the page shows. Each press names the fleet its
+  control was drawn for, and the signer runs nothing for a press naming
+  another fleet than the one it acts on; the command it runs reads only that
+  fleet's deployment record, before it signs and when it logs. Each press
+  also names the latest action the page read from the signer, which runs it
+  only if no other press started since: of two presses made on the same
+  reading, from two tabs or two browsers, only the first runs. After an
+  action that may have submitted before it failed, the signer runs no other
+  press until a page showing the fleet that action ran for says "I checked
+  the chain". A page loaded meanwhile shows that action with its owner
+  controls off (read-only while the readings on screen are of another fleet
+  than the signer acts on), and turns them back on only once the signer
+  answers that it let that action go.
+- Keep the files holding keys outside the console's tree: run the signer, the
+  CLI and the agent from a separate copy and point the console at it with
+  `CONSOLE_DATA_ROOT`, which it reads the deployment record, the co-sign
+  queue and the live agent's log from.
+- `just -f off-chain/Justfile live-agent <name>` runs a demo agent that does
+  not stop: a paid call each round, refills as its float runs low, and now and
+  then a refill above the co-sign amount for the owner. It pauses purchases
+  while the fleet is frozen (the freeze blocks vault withdrawals; the float is
+  the agent's own wallet) and while one of its refills waits for the owner.
+  It keeps 4 ADA in its float for the next refill's own fee: below that plus
+  a call's price and its network fee (at most 1 ADA: a plain payment's fee on
+  preprod's parameters) it asks for a refill instead of paying, and it signs a
+  call only when the float's outputs the payment is built from, less the call
+  and the payment's own fee, keep the 4 ADA. The refill is the most it may
+  take without the owner (the co-sign amount less its protocol fee), or 6 ADA
+  when that is more, cut to what the budget left pays with its protocol fee;
+  when not even 6 ADA fits, it asks for none and says so. A
+  refill it sends is logged with its hash before it waits for it to land. A
+  refill, and each call payment, is held by its hash, its signed validity
+  end (a call is valid for 600 slots), one input it spends and what it moves
+  from the moment its bytes go to the submitter, so one whose answer is lost, times out or fails after sending
+  is never followed by another: each round first looks them up, and the
+  agent spends nothing until the chain shows a held transaction (a refill
+  also where the float's and the vault's outputs are read: they list its
+  output there or, once a later transaction spent that output, the output
+  of the spender the address's history names, read from the refill's own
+  block on, through transactions whose scripts passed only; the history
+  naming the refill alone is not enough, and an output the transaction index
+  reports spent does not count though the outputs still list it, nor does one
+  whose spent status the index leaves out (only Yaci's store, which keeps no
+  such field, is read as reporting none). A check makes
+  the refill's own lookup, then for each of the two addresses one read of its
+  outputs (a request per page of them) and at most twenty more requests,
+  each counted with any retry of a refused one and a provider's own fallback
+  requests (Koios's transaction-CBOR validity read, Yaci's block read), so up
+  to 40 such requests a check; a transaction whose outcome cannot be read yet
+  is asked again rather than taken as failed; the next check goes on where
+  it stopped), or until a lookup made after the
+  chain's tip passed its validity end shows plainly that there is none (a
+  404; on Koios, an empty answer) and the transaction index then shows the
+  input it spends unspent, or spent by another transaction (an index that
+  cannot say keeps it held, as does a hold taken over without an input).
+  On Koios a lookup whose row does not say whether the scripts passed is
+  answered from the transaction's own bytes, as the owner signer reads it. A transaction whose scripts failed on chain settles at
+  once, having moved only its collateral. Any other answer keeps it held.
+  While either is held, the agent's submitter refuses every other
+  transaction, payment or refill, and the held one's own bytes too. A call payment found on
+  chain this way, which must also be past the float's outputs, is finished
+  then: the agent pays nothing more that round. Each confirmed payment's
+  receipt is owed in `live-agent-receipts-<name>.json` before its hold
+  goes, and the seller is asked for it, by the payment's hash, every round
+  until it serves that payment's call (or says it already served that
+  payment; its answer that the payment is still being checked keeps the
+  receipt owed); the payment is never sent again. The holds are saved to
+  `live-agent-held-<name>.json` and `live-agent-held-payment-<name>.json`
+  beside the log before the submit, with what each moves, and a hold or
+  receipts file that cannot be read stops the agent. A transaction an
+  earlier version of the agent left in `.live-unsettled.json` is moved into
+  the matching hold before either opens, with what it moved and whether
+  that was already reported; if it cannot be, or either hold already holds
+  a transaction, the agent does not start. That earlier version reads only its own journal, so it must not
+  run again while a hold file names a transaction. Each round reads the co-sign queue before the balances.
+  A request whose co-sign the chain already shows is removed as landed,
+  expired or not, and only while the deployment record is still the fleet
+  the round read. An expired request is removed only once the tip's time, read and checked,
+  is a slot past its validity end and the chain shows it absent or landed (a
+  co-sign sent just in time); an owner co-sign from the CLI or the console
+  removes its entry only once the refill is readable at both addresses, and
+  a queue file that cannot be read counts as waiting. To lend the float to
+  another task, create `live-agent-pause-<name>` in the agent's folder: from
+  the next round with nothing of its own held or waiting for the owner, the
+  agent logs that it is paused and spends nothing until the file is removed,
+  then reads the float afresh. Errors reach the service journal as their
+  stage, a known error name and code, and HTTP status only. A low-float
+  refill waits for the owner only when 6 ADA and its fee are above the
+  co-sign amount; an unanswered request that expires never leaves the float
+  unable to build its replacement.
+- In this mode the console shows the demo page (`frontend/src/demo.ts`)
+  instead of the operator console: three numbered steps (fund the vault,
+  watch the agent spend, approve a bigger refill), the live agent's money
+  moving between vault, wallet and seller, each payment's stages (built,
+  signed, sent, on chain), a status for every agent, and freeze as a
+  secondary emergency stop. It reads the live agent's log as parsed state at
+  `/api/live-agent/status` every 5 seconds, and the chain every 90 seconds.
+  It shows no wallet button; More holds a check of whether a browser wallet
+  would connect. To serve it under an HTTPS name in front of the dev server
+  (for example with `tailscale serve`), set `CONSOLE_PUBLIC_HOST` to that name
+  and add its origin to `OWNER_SIGNER_ORIGINS`. The console's server
+  forbids other pages to frame any of its answers, its API, relays and the
+  proxied signer included (`X-Frame-Options: DENY` and `frame-ancestors
+  'none'`), so no page can steer a click onto an owner action. The
+  [demo walkthrough](docs/demo-walkthrough.md#the-hosted-demo-console) says
+  what each step shows. `OWNER_DEPOSIT_VAULT` names the one vault "Add 50
+  test ADA" funds, the live agent's; unset, the signer adds to none. A
+  deposit or limits change waits while a refill request for that vault is
+  waiting, since it would void the request. The console's queue deletion
+  serves only the local wallet console; the hosted page declines through
+  the signer.
+- The live agent acts every `LIVE_ROUND_S` seconds (default 30).
+- To stop the mode, stop the signer and the live agent and start the console
+  without `OWNER_SIGNER_PORT`.
 
 On a machine where port 3001 is taken, set `YACI_NODE_PORT` (for example
 `YACI_NODE_PORT=4011 just test`) to move the devnet node.

@@ -646,6 +646,12 @@ function newBuilder(input: ChainInput): TxBuilder {
 /** Options of one agent spend; the overrides exist to build attacks in tests. */
 /** The protocol fee Settings output and its datum, as read at one moment. */
 export type FeeSnapshot = Awaited<ReturnType<SettingsInstance["fetch"]>>;
+/**
+ * Who pays an agent spend's network fee and takes its change: the agent's
+ * wallet, read at the build, or its outputs as given (signed afterwards by
+ * the wallet, `built.sign({ signers })`).
+ */
+export type SpendPayer = TxWallet | { readonly changeAddress: string; readonly utxos: readonly UTxO[] };
 
 /** What one agent spend of `amount` sends to the treasury and takes from the vault. */
 export type SpendQuote = {
@@ -1157,7 +1163,7 @@ export class Vault {
    * this vault. The agent's wallet pays the network fee and signs; above
    * `cosignAbove` the owner must sign too (see `built.missing`).
    */
-  async spend(agentWallet: TxWallet, amount: bigint, opts: SpendOptions = {}): Promise<BuiltTx> {
+  async spend(agentWallet: SpendPayer, amount: bigint, opts: SpendOptions = {}): Promise<BuiltTx> {
     return (await this.prepareSpend(agentWallet, amount, opts)).built;
   }
 
@@ -1167,7 +1173,7 @@ export class Vault {
    * `refusal` set, named from the failed script and this spend's inputs (see refusal.ts).
    */
   async prepareSpend(
-    agentWallet: TxWallet,
+    agentWallet: SpendPayer,
     amount: bigint,
     opts: SpendOptions = {},
   ): Promise<{ built: BuiltTx; quote: SpendQuote; validUntil: number }> {

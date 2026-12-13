@@ -18,6 +18,10 @@ off-chain/.env
 # Agent keys made by vault-create, and refills waiting for a co-sign.
 off-chain/.agent-keys.json
 off-chain/.seller-spent
+# Transactions the live demo agent sent and has not seen land yet.
+off-chain/.live-unsettled.json
+# An owner step the chain confirmed that the record or queue has not taken in.
+off-chain/.owner-unreconciled.json
 off-chain/pending/
 # Devnet logs
 .yaci-devnet.log

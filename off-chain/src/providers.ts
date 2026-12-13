@@ -44,6 +44,29 @@ export function blockfrostAt(url: string, key: string, maxPerSecond = DEFAULT_PE
 }
 
 /**
+ * A Blockfrost-compatible API through a relay on the page's own server, such
+ * as the console dev server's /blockfrost (blockfrost-relay.ts), which adds
+ * the key itself: the page holds none. The relay owns waiting out a 429, so
+ * a read it answers 429 fails here at once instead of being sent again from
+ * every open page.
+ */
+export function blockfrostThrough(relay: string, maxPerSecond = 1): BlockfrostProvider {
+  const base = relay.replace(/\/$/, "");
+  const provider = new BlockfrostProvider(base);
+  const http = (provider as unknown as { _axiosInstance: AxiosLike })._axiosInstance;
+  // A request already marked once (a refused submit's lookup) tells the relay
+  // so, or the relay would send it again; marked here only, as a custom header
+  // to another origin would need a CORS preflight.
+  http.interceptors.request.use(async (config) => ({
+    ...config,
+    ...(config._once ? { headers: { ...(config.headers ?? {}), "x-relay-once": "1" } } : {}),
+    _once: true,
+  }));
+  paceRequests(http, base, maxPerSecond);
+  return provider;
+}
+
+/**
  * Mesh's BlockfrostProvider for Demeter by key, whose URL holds the key,
  * paced and waiting out 429s as blockfrostAt is: the same Demeter limit
  * applies to it.
@@ -55,7 +78,7 @@ export function pacedBlockfrost(url: string, maxPerSecond: number): BlockfrostPr
   return provider;
 }
 
-type AxiosConfig = { _retries?: number; _once?: boolean; method?: string; url?: string; data?: unknown };
+type AxiosConfig = { _retries?: number; _once?: boolean; method?: string; url?: string; data?: unknown; headers?: Record<string, unknown> };
 type AxiosLike = {
   defaults: { baseURL: string; headers: { common: Record<string, string> }; adapter: unknown; fetchOptions: unknown; maxRedirects: number };
   interceptors: {

@@ -46,3 +46,8 @@ button[disabled] { opacity: 0.6; cursor: wait; }
 .status:empty { display: none; }
 .status { margin: 10px 0 0; padding: 8px 10px; border-left: 3px solid var(--accent); background: var(--card); }
 .row { display: flex; justify-content: space-between; gap: 8px; align-items: center; padding: 6px 0; border-top: 1px solid var(--line); }
+.live { margin: 8px 0 16px; }
+pre.log { margin: 0; font-size: 12px; white-space: pre-wrap; word-break: break-all; max-height: 260px; overflow: auto; }
+form.limits label { display: block; margin: 4px 0; font-size: 13px; }
+form.limits input { width: 7em; font: inherit; padding: 3px 6px; }
+form.limits button { margin-top: 6px; }
