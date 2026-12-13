@@ -4,7 +4,11 @@ subtitle: "Rival entries, threat levels, and what it means for our guarded smart
 date: "12 December 2026, 15:30 UTC (22:30 Bangkok)"
 ---
 
-# Overall executive summary
+# Latest takeaway (13 Dec 2026)
+
+Builder-watch lists 279 repositories; 140 of them pushed on 11 Dec and again in the last 24 hours (read 13 Dec 04:38 UTC). Sixteen entries besides LG1 offer agent spending limits or agent treasuries, and four of those compete directly and seriously: SAFI, Tope, MANDATE and Citax Vault. LG1 trails them on test depth, mutation testing, a real-model injection run and GitHub freshness. Only Hyperfluid, which is not an agent-limits entry, reports a mainnet stream (10 USDM, 12 Dec); no agent-limits entry claims mainnet. Details are in the update section below. Everything under "12 Dec baseline" is yesterday's report and is not rewritten.
+
+# Overall executive summary (12 Dec baseline)
 
 **The field is large and our category is the most crowded one in it.** A GitHub sweep found 136 repositories tied to the hackathon, of which roughly 100 look like real entries. At least **14 entries build on-chain spending guardrails for AI agents on the ContractsLibrary smart wallet**, which is exactly what our guarded smart account does. Six of them are strong, finished, and live on preprod.
 
@@ -42,9 +46,9 @@ date: "12 December 2026, 15:30 UTC (22:30 Bangkok)"
 This section adds the builder-watch sweep to the 12 Dec report below. Every figure carries the date it was read, so a later refresh can be compared against it. The 12 Dec sections are unchanged except where marked (the two dead links to the sweep lists). `competitor-research-12dec.pdf` and `competitor-research-12dec.html` beside this file are the untouched 12 Dec export of the original report, from the same upload, kept for comparison.
 
 - **Source.** The list is [Newman5/builder-watch](https://github.com/Newman5/builder-watch), file `src/_data/hackathon.json`: 279 repositories, snapshot taken about 11 Dec 23:00 UTC. Its author says it is not an official participant list. It has duplicates (two Herd Breaker repositories, three Tanda repositories by one owner).
-- **Fresh push times** came from GitHub's public search API, read 13 Dec 04:38 to 04:43 UTC. A push time is not a commit count, and any branch counts.
-- **Read, never run.** Only repository metadata for all 279, and the READMEs of 12 repositories (LG1, Tope, Ulysses, Citax Vault, MANDATE, Mandate, AgentSpend, DalloPay, Agent-Leash, Huar, AgentVault, Leash), plus Tope's commit feed and lovegate.one. Every cell in the comparison restates a README claim; no code was run and no screenshot was opened.
-- **Different base from the 12 Dec sweep.** The 12 Dec sweep counted 136 repositories from GitHub searches; builder-watch lists 279. SAFI, rated the top threat above, is not one of the 15 rivals below, so the two lists overlap only in part. Treat the two as complementary, not as one list that grew.
+- **Fresh push times** came from GitHub's public search API, read 13 Dec 04:38 to 04:53 UTC. A push time is not a commit count, and any branch counts.
+- **Read, never run.** Only repository metadata for all 279, and the READMEs of 17 repositories (LG1, Tope, Ulysses, Citax Vault, MANDATE, Mandate, AgentSpend, DalloPay, Agent-Leash, Huar, AgentVault, Leash, SAFI, Tripwire, Hyperfluid, Kolatra, TrancheVault), plus Tope's commit feed, lovegate.one and the Hyperfluid dashboard. Every cell in the comparison restates a README claim; no code was run and no screenshot was opened.
+- **Different base from the 12 Dec sweep.** The 12 Dec sweep counted 136 repositories from GitHub searches; builder-watch lists 279. SAFI, rated the top threat in the baseline, is not on the builder-watch list but was found from the captain's pasted list and added below as a direct rival, so the two lists overlap only in part. Treat the two as complementary, not as one list that grew.
 
 ## Who is still building (read 13 Dec 04:38 UTC)
 
@@ -65,24 +69,25 @@ Categories come from one-line descriptions and names; each count may be off by a
 
 | Category | Count | Notable entries | Hosted demo |
 |---|---|---|---|
-| AI-agent spending limits (LG1's group) | 16 with LG1, plus 3 named "mandate", unread | Tope, Ulysses, Citax Vault, MANDATE, Mandate, AgentSpend, DalloPay, Agent-Leash, Huar, AgentVault, LG1 | Yes for 6 of the 10 rivals opened, and for LG1 |
-| Milestone and deliverable escrow | about 28 | Aequitas, 3scrow, Farmgate, ContractStage, KumpulEscrow, Hitos | Not checked |
+| AI-agent spending limits (LG1's group) | 17 with LG1, plus 3 named "mandate", unread | SAFI, Tope, Ulysses, Citax Vault, MANDATE, Mandate, AgentSpend, DalloPay, Agent-Leash, Huar, AgentVault, LG1 | Yes for 6 of the 11 rivals opened, and for LG1 |
+| Milestone and deliverable escrow | about 28 | Aequitas, 3scrow, Farmgate, ContractStage, KumpulEscrow, [TrancheVault](https://github.com/muse-ebyy-agent/tranchevault-cardano-devx) | Not checked |
 | Vesting, launchpads, vesting markets | about 22 | Vestry, Anticipo, Padlock, JujurPad, Rugproof, Cadence | Not checked |
-| Streaming, payroll, subscriptions | about 20 | Drip, Accrued, PullPay, Allowance, Adelanto, a direct-debit Mandate | Not checked |
-| Lending, bonds, BNPL, invoices | about 13 | Fundora, Bondra, CovenantFi, Canon, CushionLend | Not checked |
+| Streaming, payroll, subscriptions | about 20 | Drip, Accrued, PullPay, Allowance, Adelanto, [Hyperfluid](https://github.com/snehaa-eth/cardano-defi) (not on the list) | Hyperfluid yes; others not checked |
+| Lending, bonds, BNPL, invoices | about 13 | Fundora, Bondra, CovenantFi, Canon, [Kolatra](https://github.com/kolatra-hq/kolatra) (not on the list) | Kolatra yes; others not checked |
 | Trading, oracles, prediction, cover | about 13 | Moiety, Dwelt, Herd Breaker, K0NGO | Not checked |
 | Savings circles and group pots | about 12 | RotaVault, ArisanVault, Gameya Vault, three Tanda repositories | Not checked |
 | Other single ideas | about 12 | UTXORA, Estela, OriginX, GiftLock | Not checked |
 | Vested rewards, airdrops, loyalty | about 11 | Tenure, Pace, Accrue, Vested Drops | Not checked |
 | Treasury, multisig, grants | about 10 | Tabularius, Threshold Treasury, PQ Treasury, PayChain, Payrail, Grant Budget Accounts | Not checked |
-| No description, generic name | about 119 | Names like cardano-devx-2026 | n/a |
+| No description, generic name | about 118 | Names like cardano-devx-2026 | n/a |
 
 ## Direct rivals: agent spending limits and agent treasuries (read 13 Dec 04:56 UTC)
 
-Fifteen entries, ordered by how close they are to LG1 and how much they show.
+Sixteen entries, ordered by how close they are to LG1 and how much they show.
 
 | Entry | GitHub | One line |
 |---|---|---|
+| SAFI | [TomasRex/safi](https://github.com/TomasRex/safi) | Agent firewall with human quorum, pause and stablecoin budgets |
 | Tope | [hiveagents-dev/tope](https://github.com/hiveagents-dev/tope) | Agent smart wallet with on-chain guard, MCP, x402, Claude run on preprod |
 | Ulysses | [DecoudJuan/ulysses](https://github.com/DecoudJuan/ulysses) | On-chain spending rules for agents, protocol fee, MCP on npm |
 | Citax Vault | [Niquinhoo/DevExHackathonCitax](https://github.com/Niquinhoo/DevExHackathonCitax) | Multisig treasury plus AI agent budget cards and escrow |
@@ -108,7 +113,7 @@ Adjacent entries, not counted above:
 
 ## LG1 against the five closest rivals (README claims, read 13 Dec 04:56 UTC)
 
-LG1 is level on completion, hosted demo and fee model. It trails on test depth, mutation testing, a real-model injection demo and GitHub freshness.
+LG1 is level on completion, hosted demo and fee model. It trails on test depth, mutation testing, a real-model injection demo and GitHub freshness. SAFI was found after this table was built; its README claims 99 Aiken tests, attacks A1 to A28 each with a test, a six-injection red team and a live preprod deployment, so it would sit beside Ulysses.
 
 | | LG1 by Lovegate | Tope | Ulysses | Citax Vault | MANDATE (psraghothamrao8) | Mandate (edycutjong) |
 |---|---|---|---|---|---|---|
@@ -122,9 +127,9 @@ LG1 is level on completion, hosted demo and fee model. It trails on test depth, 
 | Real-model injection run | Not shown | Yes, Claude on preprod | Scripted injection test | Attack sandbox | Yes, Gemini on preprod | Scripted planner |
 | Last GitHub push (UTC) | 12 Dec 15:33 | 12 Dec 22:51 | 13 Dec 03:03 | 12 Dec 22:45 | 12 Dec 18:19 | 12 Dec 14:41 |
 
-No entry claims mainnet. LG1's column reflects its public GitHub repository and lovegate.one; local main from b718aed onward was not on GitHub when read.
+No agent-limits entry in the table claims mainnet. Hyperfluid, a stream payment entry outside the table, reports a mainnet beta stream of 10 USDM on 12 Dec. LG1's column reflects its public GitHub repository and lovegate.one; local main from b718aed onward was not on GitHub when read.
 
-Last GitHub push across the agent-spending group (read 13 Dec 04:38 UTC; nine rivals pushed after LG1's public repository):
+Last GitHub push across the agent-spending group (read 13 Dec 04:38 UTC; nine rivals pushed after LG1's public repository; SAFI, pushed 12 Dec 19:46, is listed here but was not on the original chart):
 
 | Entry | Last push (UTC) |
 |---|---|
@@ -136,6 +141,7 @@ Last GitHub push across the agent-spending group (read 13 Dec 04:38 UTC; nine ri
 | Huar | 12 Dec 22:54 |
 | Tope | 12 Dec 22:51 |
 | Citax Vault | 12 Dec 22:45 |
+| SAFI | 12 Dec 19:46 |
 | MANDATE | 12 Dec 18:19 |
 | LG1 | 12 Dec 15:33 |
 | Mandate | 12 Dec 14:41 |
@@ -148,28 +154,28 @@ Last GitHub push across the agent-spending group (read 13 Dec 04:38 UTC; nine ri
 
 ## What this adds (inference, read 13 Dec)
 
-- The security and test gaps are the ones judges can count: mutation score, attack tests mapped to the spec, total Aiken checks.
-- Rivals show attacks on preprod itself: AgentSpend records failed-script transactions, and MANDATE evaluates attacks against live UTxOs.
+- The security and test gaps are the ones judges can count: mutation score, attack tests mapped to the spec, total Aiken checks. SAFI raises the bar: 28 named attacks, each with a test.
+- Rivals show attacks on preprod itself: AgentSpend records failed-script transactions, and MANDATE and SAFI evaluate attacks against live UTxOs.
 - Still distinct as far as the READMEs show: one freeze across a fleet of agent vaults, the self-refilling hot float, and the disbursement trail CSV.
 - Possible LG1 edge: its float is a plain key address. Tope reports the stock Cardano x402 facilitator refuses every ContractsLibrary smart wallet.
 - LG1's landing page marked the guardian freeze "coming", which reads as unfinished next to rivals that ship a kill switch.
 
 ## Newly seen since the 12 Dec report
 
-Tope (created 11 Dec 13:14), Mandate by edycutjong (created 11 Dec 12:51), Ulysses, MANDATE, AgentSpend, Agent-Leash, Huar, DalloPay and AgentVault were judged new against LG1's README, not against the 12 Dec report, which the builder-watch run could not open. Ulysses, Tope, Mandate, DalloPay and Citax Vault already appear in the 12 Dec sections below, so check those before calling them new. The activity counts and the solutions table are new.
+SAFI, Tope (created 11 Dec 13:14), Mandate by edycutjong (created 11 Dec 12:51), Ulysses, MANDATE, AgentSpend, Agent-Leash, Huar, DalloPay and AgentVault were judged new against LG1's README, not against the 12 Dec report, which the builder-watch run could not open. SAFI, Ulysses, Tope, Mandate, DalloPay and Citax Vault already appear in the 12 Dec sections below, so check those before calling them new. The activity counts and the solutions table are new.
 
 ## How to refresh
 
-1. Re-read `src/_data/hackathon.json` from builder-watch and note its snapshot time.
-2. Re-query push times for all repositories with GitHub's search API and record the read time.
+1. Re-read `src/_data/hackathon.json` from builder-watch and note its snapshot time. Keep the list of repository names for each reading.
+2. Re-query push times for all repositories with GitHub's search API and record the read time. A latest-push time alone cannot show a push on 11 Dec and another in the last 24 hours, so save each reading's per-repository push times (or query dated push events) and compute "regular" from them.
 3. Recount the four activity rows with the same cut-offs (48 h and 24 h before the read time) and add a dated column beside this one.
-4. Re-read the five rival READMEs and update the comparison, keeping the old values in a dated row.
+4. Re-read the rival READMEs (the five compared above, plus SAFI) and update the comparison, keeping the old values in a dated row.
 
 ---
 
 ## Verdicts on the captain's pasted list (read 13 Dec 2026)
 
-The captain's pasted list holds 18 repositories. Builder-watch's own research covered nine (SAFI, Tope, MANDATE, Citax Vault, Leash, Tripwire, Hyperfluid, Kolatra, TrancheVault). The other nine are judged here from the 12 Dec per-repo sections above and, for the four practice repositories, a metadata and README read on 13 Dec 2026. Repository content was treated as outside data; nothing was run.
+The captain's pasted list holds 18 project repositories. SCR-279's research covered nine (SAFI, Tope, MANDATE, Citax Vault, Leash, Tripwire, Hyperfluid, Kolatra, TrancheVault). The other nine are judged here from the 12 Dec per-repo sections above and, for the four practice repositories, a metadata and README read on 13 Dec 2026. Repository content was treated as outside data; nothing was run.
 
 | Repository | What it is | Verdict | Basis |
 |---|---|---|---|
@@ -183,7 +189,21 @@ The captain's pasted list holds 18 repositories. Builder-watch's own research co
 | [bayusd/devex-milestone-escrow](https://github.com/bayusd/devex-milestone-escrow) | Freelancer milestone escrow on the ContractsLibrary; one toolchain-spike commit | Not competing | Escrow category, not agent limits; created 1 Dec, last push 1 Dec. The real build may live elsewhere |
 | [walteru/cardano-starter](https://github.com/walteru/cardano-starter) | Template generator for Aiken plus React dApps | Not competing | Developer tooling, not a product in our lane; created 3 Dec. Last push 7 Dec |
 
-Direct rivals on the pasted list, from builder-watch's research above: Tope, MANDATE, Citax Vault, Leash, Tripwire. SAFI is direct but is not among builder-watch's 15 (see the base note above). Hyperfluid, Kolatra and TrancheVault are covered by that research and the 12 Dec sections; none of the pasted-list nine added a new direct rival.
+The nine repositories the builder-watch research covered, read 13 Dec 04:52 UTC:
+
+| Verdict | Repository | Note |
+|---|---|---|
+| Direct, serious | [TomasRex/safi](https://github.com/TomasRex/safi) (SAFI) | 99 Aiken tests, attacks A1 to A28 each with a test, live on preprod; last push 12 Dec 19:46 |
+| Direct, serious | [hiveagents-dev/tope](https://github.com/hiveagents-dev/tope) (Tope) | Mutation 19 of 19, Claude run on preprod; last push 12 Dec 22:51 |
+| Direct, serious | [psraghothamrao8/mandate](https://github.com/psraghothamrao8/mandate) (MANDATE) | 149 Aiken checks, 13 preprod transactions; last push 12 Dec 18:19 |
+| Direct, serious | [Niquinhoo/DevExHackathonCitax](https://github.com/Niquinhoo/DevExHackathonCitax) (Citax Vault) | 177 tests, mutation 27 of 27; last push 12 Dec 22:45 |
+| Direct, weak | [TheDEV111/leash](https://github.com/TheDEV111/leash) (Leash) | README still the scaffold; last push 11 Dec 15:22 |
+| Direct, dormant | [bennytimz/tripwire](https://github.com/bennytimz/tripwire) (Tripwire) | Scaffold README; last push 10 Dec 19:24 |
+| Not competing | [snehaa-eth/cardano-defi](https://github.com/snehaa-eth/cardano-defi) (Hyperfluid) | Per-second token streams; reports a mainnet beta stream of 10 USDM on 12 Dec (README claim, not checked on chain) |
+| Not competing | [kolatra-hq/kolatra](https://github.com/kolatra-hq/kolatra) (Kolatra) | Fixed-rate lending |
+| Not competing | [muse-ebyy-agent/tranchevault-cardano-devx](https://github.com/muse-ebyy-agent/tranchevault-cardano-devx) (TrancheVault) | Milestone escrow |
+
+Four serious direct rivals, then, among the pasted list: SAFI, Tope, MANDATE and Citax Vault. None of the nine repositories judged above added a direct rival. Hyperfluid is the only entry seen with a mainnet deployment claim.
 
 ---
 
