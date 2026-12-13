@@ -3,6 +3,7 @@ import { core, type IFetcher, type MetadataValueInput } from "@meshsdk/core";
 import type { AgentClient, PayResult } from "./agent.js";
 import { txCbor } from "./history.js";
 import { httpStatusOf, readAddressUTxOs } from "./providers.js";
+import { PREPROD_GENESIS } from "./demo/live-boundary.js";
 import { unitOf } from "./vault.js";
 
 // The tool gateway's shared part: the tools an agent can rent, the invoice a
@@ -66,7 +67,9 @@ export const INVOICE_LIFE_MS = 24 * 3600_000;
 
 /** CIP-20 transaction message label. */
 export const MEMO_LABEL = 674;
-const MEMO_HEAD = "devex-hackathon tool rent";
+const MEMO_HEAD = "LG1 tool rent";
+// Memos written before the product was named LG1; invoices paid with them stay claimable.
+const EARLIER_MEMO_HEADS = ["devex-hackathon tool rent"];
 
 export type Invoice = {
   id: string;
@@ -116,7 +119,7 @@ export function readMemo(txCbor: string): { tool: string; invoice: string; reque
   if (!meta) return undefined;
   const value = core.fromCardanoMetadatum(meta) as unknown;
   const msg = value instanceof Map ? value.get("msg") : undefined;
-  if (!Array.isArray(msg) || msg.length !== 3 || msg[0] !== MEMO_HEAD) return undefined;
+  if (!Array.isArray(msg) || msg.length !== 3 || (msg[0] !== MEMO_HEAD && !EARLIER_MEMO_HEADS.includes(String(msg[0])))) return undefined;
   const m = /^tool (\S+) invoice ([0-9a-f]{32})$/.exec(String(msg[1]));
   if (!m || !/^[0-9a-f]{64}$/.test(String(msg[2]))) return undefined;
   return { tool: m[1]!, invoice: m[2]!, request: String(msg[2]) };
@@ -347,18 +350,32 @@ type OgmiosAnswer = OgmiosBudget[] | { result?: OgmiosBudget[]; error?: { code: 
 /** Ogmios's code for a script that ran and failed; any other failure means the script was not judged. */
 const SCRIPT_FAILED = 3012;
 
-/** Preprod's network magic. */
-const PREPROD_MAGIC = 1;
-
 /**
- * Whether the chain provider itself serves preprod, read from its genesis
- * (Blockfrost and Yaci Store answer an object, Koios a list), not from the
- * network name it was configured with.
+ * Whether the chain provider itself serves public preprod, read from its
+ * genesis (Blockfrost and Yaci Store answer an object, Koios a list), not from
+ * the network name it was configured with. Magic and start time together: a
+ * devnet can reuse preprod's magic, but not its start.
  */
 export async function servesPreprod(provider: IFetcher): Promise<boolean> {
-  const g = (await provider.get("genesis")) as { network_magic?: unknown } | { networkmagic?: unknown }[];
-  const magic = Array.isArray(g) ? g[0]?.networkmagic : g?.network_magic;
-  return Number(magic) === PREPROD_MAGIC;
+  type Genesis = { network_magic?: unknown; system_start?: unknown };
+  type KoiosGenesis = { networkmagic?: unknown; systemstart?: unknown }[];
+  const g = (await provider.get("genesis")) as Genesis | KoiosGenesis;
+  const [magic, start] = Array.isArray(g) ? [g[0]?.networkmagic, g[0]?.systemstart] : [g?.network_magic, g?.system_start];
+  return Number(magic) === PREPROD_GENESIS.network_magic && Number(start) === PREPROD_GENESIS.system_start;
+}
+
+/**
+ * A failure as a caller may see it: the provider's HTTP status, or the
+ * message of an error this code raised. Mesh's provider errors carry the
+ * provider's body and headers, which stay in the process: any message that
+ * holds JSON becomes a fixed category.
+ */
+export function failureForCaller(err: unknown): string {
+  const status = httpStatusOf(err) ?? httpStatusOf((err as { cause?: unknown } | null)?.cause);
+  if (status !== undefined) return `the chain provider answered HTTP ${status}`;
+  const message = err instanceof Error ? err.message : typeof err === "string" ? err : "";
+  if (!message || /[{}]/.test(message)) return "the chain provider request failed";
+  return message.slice(0, 400);
 }
 
 /**
@@ -556,8 +573,10 @@ export async function listTools(gatewayUrl: string): Promise<CatalogEntry[]> {
 
 /**
  * Rent one call of a tool: ask, check the invoice, pay it from the float with
- * its memo (through AgentClient.pay, so every vault limit applies and a short
- * float refills first), then claim the answer with the payment. With
+ * its memo through AgentClient.pay, then claim the answer with the payment.
+ * The vault's rules govern a refill a short float makes first; a payment from
+ * a funded float is bounded by the invoice checks here (address, network,
+ * request and price cap). With
  * `paymentTx` given (even empty), only claim with a payment already made for
  * this request; never pay. Preprod only, and ADA vaults only: an invoice is
  * priced in lovelace, and the pay path pays in the vault's budget asset.
@@ -612,7 +631,7 @@ export async function rentTool(client: AgentClient, opts: RentOptions, tool: Too
   try {
     preprod = await servesPreprod(client.vault.input.provider);
   } catch (e) {
-    return { status: "refused", reason: `could not read which network the chain provider serves: ${e instanceof Error ? e.message : String(e)}` };
+    return { status: "refused", reason: `could not read which network the chain provider serves: ${failureForCaller(e)}` };
   }
   if (!preprod) return { status: "refused", reason: "the chain provider does not serve preprod; tools are rented on preprod only" };
   if (unitOf(client.vault.deployment.budget) !== "lovelace") {

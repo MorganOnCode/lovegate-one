@@ -207,8 +207,9 @@ export function vaultServer(
       {
         title: "Rent one call of a tool",
         description:
-          "Rent one call of a gateway tool, paid from the float like vault_pay (refilling first when short; every " +
-          "vault limit applies). trail: payments out of an address, as CSV and JSON (address, optional limit). " +
+          "Rent one call of a gateway tool, paid from the float like vault_pay. A refill when the float is short " +
+          "obeys every vault rule; a payment from a funded float is bounded by this tool's own checks (gateway " +
+          "address, preprod, this request, price cap). trail: payments out of an address, as CSV and JSON (address, optional limit). " +
           "read: an address's UTxOs, ADA and assets (address). tx-check: whether an unsigned transaction's scripts " +
           "accept it, and which script refuses it (tx, CBOR hex; not for one spending or reading an output with a native " +
           "reference script, which it cannot answer). The payment carries a memo naming this request's " +

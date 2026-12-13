@@ -622,7 +622,7 @@ protocol's.
 
 ### Rent tools from the tool gateway
 
-devex-hackathon also runs its own tools that an agent rents one call at a
+LG1 also runs its own tools that an agent rents one call at a
 time, paid from its float: `off-chain/src/demo/gateway.ts`, a local,
 testnet-only gateway in the shape of HTTP 402 payments. `GET /tools` is a free
 catalog; each tool costs 1 ADA a call:
@@ -658,7 +658,9 @@ just rent agent-1 tx-check refill.cbor   # each script that refuses it, and why
 
 With `GATEWAY_ADDRESS` set, the MCP server adds `tools_list` (the catalog) and
 `tool_rent` (rent one call; the payment goes through the same path as
-`vault_pay`, so every vault limit applies). The agent pays only an invoice
+`vault_pay`). The vault's rules govern a refill when the float is short; a
+payment from a funded float is outside the vault, like any float spend, and
+is bounded by the renter's own checks. The agent pays only an invoice
 addressed to `GATEWAY_ADDRESS`, in lovelace on preprod, made for the request
 it sent, and priced at most `TOOL_MAX_PRICE_ADA` (default 2); a vault budgeted
 in a token rents nothing. Once a payment is sent, every answer carries its

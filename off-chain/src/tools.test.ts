@@ -7,7 +7,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AgentClient } from "./agent.js";
 import { core } from "@meshsdk/core";
 
-import { checkPayment, checkTransaction, type Invoice, invoiceMemo, requestDigest, rentTool, type ToolInput, type ToolName } from "./tools.js";
+import { checkPayment, checkTransaction, failureForCaller, type Invoice, invoiceMemo, requestDigest, rentTool, servesPreprod, type ToolInput, type ToolName } from "./tools.js";
+import { blockfrostAt } from "./providers.js";
 
 // The approved tool gateway plan: "A payment is tied to the tool and request
 // it was made for". A payment serves only the invoice its memo names, for that
@@ -129,6 +130,52 @@ describe("checkPayment", () => {
       reason: "the payment sends 999999 lovelace to the gateway; the invoice asks 1000000",
     });
   });
+
+  // LG1 brand guide: new memos say LG1; a payment made with a memo written
+  // before the rename, for an invoice still open, is still served.
+  it("writes LG1 in new memos and still serves a memo written before the rename", async () => {
+    const inv = invoiceFor("trail", trail);
+    expect(inv.memo.value.msg[0]).toBe("LG1 tool rent");
+    const earlier = { ...inv.memo, value: { msg: ["devex-hackathon tool rent", ...inv.memo.value.msg.slice(1)] } };
+    const tx = await payment(PRICE, earlier);
+    expect(checkPayment({ ...tx, tool: "trail", input: trail, invoices: new Map([[inv.id, inv]]), used: new Set(), now: NOW })).toMatchObject({ ok: true });
+  });
+});
+
+// The approved shelf is public preprod only: a chain is preprod when its
+// genesis has preprod's magic and start time (1 and 1654041600, as preprod's
+// Blockfrost /genesis reports them); a devnet can reuse the magic alone.
+describe("servesPreprod", () => {
+  const answering = (genesis: unknown) => ({ get: async (u: string) => (u === "genesis" ? genesis : undefined) }) as never;
+  it("accepts preprod's genesis, from Blockfrost or Koios", async () => {
+    expect(await servesPreprod(answering({ network_magic: 1, system_start: 1654041600 }))).toBe(true);
+    expect(await servesPreprod(answering([{ networkmagic: "1", systemstart: "1654041600" }]))).toBe(true);
+  });
+  it("refuses a chain with preprod's magic but another start", async () => {
+    expect(await servesPreprod(answering({ network_magic: 1, system_start: 1797000000 }))).toBe(false);
+  });
+});
+
+// A provider's error body and headers stay in the gateway's process: callers
+// and the request log see the HTTP status only.
+describe("failureForCaller", () => {
+  it("names the provider's status and none of its body or headers", async () => {
+    const MARKER = "disposable-marker-91c2";
+    const server: Server = await new Promise((done) => {
+      const s = createServer((_req, res) => res.writeHead(502, { "x-debug": MARKER, "content-type": "application/json" }).end(`{"error":"${MARKER}"}`));
+      s.listen(0, "127.0.0.1", () => done(s));
+    });
+    try {
+      const provider = blockfrostAt("https://failure-test.example-port.dmtr.host", "dmtrKeyForTests", 1);
+      (provider as unknown as { _axiosInstance: { defaults: { baseURL: string } } })._axiosInstance.defaults.baseURL =
+        `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const raw = await provider.get("genesis").catch((e: unknown) => e);
+      expect(String(raw)).toContain(MARKER);
+      expect(failureForCaller(raw)).toBe("the chain provider answered HTTP 502");
+    } finally {
+      server.close();
+    }
+  });
 });
 
 describe("rentTool before paying", () => {
@@ -150,8 +197,9 @@ describe("rentTool before paying", () => {
   afterAll(() => server.close());
 
   const pays: string[] = [];
-  // The provider answers its genesis as Blockfrost does: network_magic 1 is preprod, 2 preview.
-  const providerOf = (magic: number) => ({ get: async (path: string) => (path === "genesis" ? { network_magic: magic } : undefined) });
+  // The provider answers its genesis as Blockfrost does: preprod is magic 1 started at 1654041600, preview magic 2 started at 1666656000.
+  const START: Record<number, number> = { 1: 1654041600, 2: 1666656000 };
+  const providerOf = (magic: number) => ({ get: async (path: string) => (path === "genesis" ? { network_magic: magic, system_start: START[magic] } : undefined) });
   const vaultOf = (budget: { policyId: string; assetName: string }, magic = 1) => ({ input: { network: "preprod", provider: providerOf(magic) }, deployment: { budget } });
   const client = {
     vault: vaultOf({ policyId: "", assetName: "" }),

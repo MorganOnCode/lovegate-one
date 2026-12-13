@@ -6,12 +6,12 @@ import { core } from "@meshsdk/core";
 
 import { txCbor } from "../history.js";
 import { createProvider, demoEnvFiles, loadEnv, resolveNetwork, waitForTx } from "../node.js";
-import { failureText } from "../providers.js";
 import {
   addressTrail,
   type CatalogEntry,
   checkPayment,
   checkTransaction,
+  failureForCaller,
   type Invoice,
   INVOICE_LIFE_MS,
   invoiceMemo,
@@ -42,7 +42,14 @@ import {
 const env = loadEnv(demoEnvFiles());
 const provider = createProvider(env.provider);
 // The resolved connection, not only the label: a local devnet labelled preprod resolves to its own network.
-if ((await resolveNetwork(env, provider)) !== "preprod" || !(await servesPreprod(provider))) throw new Error("The tool gateway runs on preprod only");
+if ((await resolveNetwork(env, provider)) !== "preprod") throw new Error("The tool gateway runs on preprod only");
+let preprod: boolean;
+try {
+  preprod = await servesPreprod(provider);
+} catch (e) {
+  throw new Error(`The tool gateway runs on preprod only, and could not read which network the chain provider serves: ${failureForCaller(e)}`);
+}
+if (!preprod) throw new Error("The tool gateway runs on preprod only, and the chain provider's genesis is not public preprod's");
 const payTo = (process.env.GATEWAY_ADDRESS ?? "").trim();
 if (!payTo) throw new Error("GATEWAY_ADDRESS is not set");
 if (!payTo.startsWith("addr_test1")) throw new Error("GATEWAY_ADDRESS must be a testnet address");
@@ -146,7 +153,7 @@ type Json = (status: number, body: unknown) => void;
 
 async function handle(req: IncomingMessage, json: Json): Promise<void> {
   const url = new URL(req.url ?? "/", "http://localhost");
-  if (url.pathname === "/tools" && req.method === "GET") return json(200, { gateway: "devex-hackathon tool gateway", network: env.network, tools: catalog() });
+  if (url.pathname === "/tools" && req.method === "GET") return json(200, { gateway: "LG1 tool gateway", network: env.network, tools: catalog() });
   const tool = TOOL_NAMES.find((t) => url.pathname === `/tools/${t}`);
   if (!tool) return json(404, { error: "no such tool; GET /tools lists them" });
   if (req.method !== TOOL_INFO[tool].method) return json(405, { error: `use ${TOOL_INFO[tool].method} for ${tool}` });
@@ -204,7 +211,7 @@ async function handle(req: IncomingMessage, json: Json): Promise<void> {
         result = await run(tool, input);
       } catch (e) {
         // The payment stays unused: the same request with the same payment can try again.
-        return json(502, { error: `the tool failed: ${failureText(e)}`, retry: "send the same request with the same x-payment-tx" });
+        return json(502, { error: `the tool failed: ${failureForCaller(e)}`, retry: "send the same request with the same x-payment-tx" });
       }
       const { [invoiceId]: _served, ...open } = state.invoices;
       commit({ invoices: open, used: { ...state.used, [proof]: invoiceId } });
@@ -225,7 +232,7 @@ const server = createServer((req, res) => {
   };
   handle(req, json).catch((e) => {
     // A bad request or a failed state write ends this request only; a payment it did not record stays claimable.
-    console.error(`${new Date().toISOString()} request failed: ${failureText(e)}`);
+    console.error(`${new Date().toISOString()} request failed: ${failureForCaller(e)}`);
     if (!res.headersSent) json(500, { error: "the gateway failed on this request; a payment it was checking stays unused, so the same request can try again" });
     else res.end();
   });
