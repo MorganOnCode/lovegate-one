@@ -383,7 +383,8 @@ chain, so a model calling the tools can spend no more than the key may. A
 refused call answers with its error and a `refusal`: the `rule` that refused
 it (such as `budget-per-period`, `vault-balance` or `fleet-freeze`), whether the
 client or the chain refused it (`by`), `why`, and what to try instead
-(`tryInstead`). Point an MCP client's server command at:
+(`tryInstead`). Arguments the MCP SDK rejects as malformed never reach a tool, so
+those answers are plain error text with no `refusal`. Point an MCP client's server command at:
 
 ```bash
 just -f mcp/Justfile serve agent-1
