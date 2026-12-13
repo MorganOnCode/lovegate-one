@@ -3,7 +3,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import heroUrl from "../brand/cast/hero.png";
 import capsuleUrl from "../brand/cast/capsule.png";
 import rocketUrl from "../brand/cast/rocket.png";
-import { WIZARD_DEPOSITS, walletNeed } from "../src/shared/session";
+import { DEMO_ONLY, WIZARD_DEPOSITS, walletNeed } from "../src/shared/session";
 import { api, type Account, type Agent, type Config } from "./api";
 import { Wordmark } from "./brand";
 import { fundVault, launchFleet, makeAgentKey, ownerOf, reachable, type Step } from "./chain";
@@ -105,6 +105,7 @@ export function Wizard({ config, account, live, walletName, setWalletName, onSig
 
   async function owner() {
     if (!account) throw new Error("Connect your wallet at step 3 first.");
+    if (account.demo) throw new Error(DEMO_ONLY);
     if (!config?.chainWrites || !reachable(config) || !o?.networkClock) throw new Error("This server has no chain connection for signing.");
     const name = walletName || installedWallets()[0];
     if (!name) throw new Error("Connect a CIP-30 wallet first.");

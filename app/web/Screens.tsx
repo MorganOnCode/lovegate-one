@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import heroUrl from "../brand/cast/hero.png";
-import { sessionStatus, type SessionStatus } from "../src/shared/session";
+import { DEMO_ONLY, sessionStatus, type SessionStatus } from "../src/shared/session";
 import { api, type Account, type Agent, type Approval, type Config } from "./api";
 import { Icon } from "./brand";
 import { changeLimits, closeVault, cosign, depositToVault, ownerOf, reachable, steerFleet, type Step } from "./chain";
@@ -47,6 +47,7 @@ function useOwner({ config, live, account, walletName }: Props) {
   return () => {
     const o = live.overview;
     if (!account) throw new Error("Sign in with your wallet first.");
+    if (account.demo) throw new Error(DEMO_ONLY);
     if (!config?.chainWrites || !reachable(config) || !o?.networkClock || !o.protocol || !o.fleet) throw new Error("This server has no chain connection for signing.");
     const name = walletName || installedWallets()[0];
     if (!name) throw new Error("Connect a CIP-30 wallet in Settings first.");

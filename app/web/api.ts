@@ -1,6 +1,6 @@
 import type { PendingCosign } from "agentic-defi-off-chain";
 
-export type Account = { id: string; address: string; paymentKeyHash: string; email: string | null; name: string | null };
+export type Account = { id: string; address: string; paymentKeyHash: string; email: string | null; name: string | null; demo?: boolean };
 
 export type Config = {
   product: string;

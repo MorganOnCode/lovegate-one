@@ -39,3 +39,6 @@ export function walletNeed(input: { depositAda: number; floatAda: number; hasPro
   const ada = BigInt(input.depositAda + input.floatAda + 76 + (input.hasProtocol ? 0 : 5) + (input.hasFleet ? 0 : 5));
   return ada * 1_000_000n + 3_000_000n;
 }
+
+/** What every change says on the shared demo wallet, whose session only reads. */
+export const DEMO_ONLY = "This is a view-only demo. Connect your own wallet to try it live.";

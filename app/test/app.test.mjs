@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { MeshWallet } from "@meshsdk/core";
 
 import { start } from "../dist/server.js";
-import { openDb, readChain, writeChain } from "../dist/db.js";
+import { openDb, readChain, setEmail, writeChain } from "../dist/db.js";
 
 // Intent: the approved app-core journey (captain's sign-in answer and the plan).
 // The spec's loss-limit example is the fixture: a 7-day key, 10 ADA float and
@@ -797,19 +797,21 @@ describe("setup wizard and sessions", () => {
   });
 });
 
-// Intent: the captain's ask that onboarding offer "skip for demo", "use demo wallet" and
-// "I'm a judge, let me in", reaching the dashboard on preprod without a sign-in, and that
-// lovegate.one/dashboard and /onboarding open the app. The demo wallet is the captain's
-// funded preprod address; every visitor shares it, so its session must not change records.
+// Intent: onboarding offers demo entries that reach the dashboard on preprod without a
+// sign-in, and /dashboard and /onboarding open the app. The demo is one shared view-only
+// wallet: its session, which takes no signature, must not change records or submit
+// transactions through the server's provider key, and entering it adds no session per visit.
 describe("demo access", () => {
   const DEMO = "addr_test1qqds7nlrq0x2yturce4073dm8s77xzde9zgsezxw2wyudu9d0g5yyqtlwkuh3ml86287jxk9e97r0yjhk2vyahk5yc8qtgqjpn";
   let demoUrl = "";
+  let demoDb = "";
   let stop = async () => {};
 
   before(async () => {
+    demoDb = join(mkdtempSync(join(tmpdir(), "app-demo-")), "app.sqlite");
     const started = await start({
       port: 0,
-      dbPath: join(mkdtempSync(join(tmpdir(), "app-demo-")), "app.sqlite"),
+      dbPath: demoDb,
       serveClient: true,
       config: {
         env: { network: "preprod", networkId: 0, provider: { kind: "koios", network: "preprod" } },
@@ -817,6 +819,8 @@ describe("demo access", () => {
         chainWrites: false,
         reason: "Chain writes off in this test.",
         indexerUrl: null,
+        // Nothing listens here: a refused request never reaches the provider.
+        relay: { url: "http://127.0.0.1:9/api/v0", key: "demoTestKey" },
         demoAddress: DEMO,
       },
     });
@@ -844,8 +848,30 @@ describe("demo access", () => {
       body: JSON.stringify({ name: "Taken over" }),
     });
     assert.equal(rename.status, 403);
+    const { DEMO_ONLY } = await import("../dist/shared/session.js");
+    assert.equal((await rename.json()).error, DEMO_ONLY);
+    assert.match(DEMO_ONLY, /view-only demo/);
+    assert.match(DEMO_ONLY, /Connect your own wallet/);
     const me = await (await fetch(`${demoUrl}/api/me`, { headers: { cookie } })).json();
     assert.equal(me.name, null);
+    const again = await fetch(`${demoUrl}/api/session/demo`, { method: "POST" });
+    assert.equal(again.headers.get("set-cookie").split(";")[0], cookie);
+  });
+
+  it("keeps the demo wallet owner's email and the transaction submit away from demo visitors", async () => {
+    const entered = await fetch(`${demoUrl}/api/session/demo`, { method: "POST" });
+    const cookie = entered.headers.get("set-cookie").split(";")[0];
+    const db = openDb(demoDb);
+    setEmail(db, (await entered.json()).account.id, "owner@example.com");
+    db.close();
+    const overview = await (await fetch(`${demoUrl}/api/overview`, { headers: { cookie } })).json();
+    assert.equal(overview.account.email, null);
+    const submit = await fetch(`${demoUrl}/blockfrost/tx/submit`, {
+      method: "POST",
+      headers: { "content-type": "application/cbor", cookie },
+      body: "84a400",
+    });
+    assert.equal(submit.status, 403);
   });
 
   it("offers no demo wallet where none is set", async () => {

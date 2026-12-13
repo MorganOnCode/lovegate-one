@@ -56,7 +56,8 @@ export function App() {
 
   const o = live.overview;
   const ready = checked && (!account || o !== null || live.error !== "");
-  const entry = entryFor({ signedIn: Boolean(account), vaults: o?.vaults.length ?? 0 });
+  // The demo wallet has no vault of its own to set up; its visitors came to see the dashboard.
+  const entry = demo ? "dashboard" : entryFor({ signedIn: Boolean(account), vaults: o?.vaults.length ?? 0 });
   useEffect(() => {
     if (closing && location.pathname !== "/setup") {
       setWizard(null);
@@ -153,7 +154,7 @@ export function App() {
         <div className="topbar">
           <div className="crumb"><span>Home</span><span aria-hidden="true">›</span><b>{CRUMBS[location.pathname] ?? "Dashboard"}</b></div>
           {account && demo
-            ? <span className="acts"><span className="owner" title={account.address}>Demo wallet · {short(account.address)} · view only</span><button className="btn light sm" onClick={leaveDemo}>Use my wallet</button></span>
+            ? <span className="acts"><span className="owner" title={account.address}>Demo wallet · {short(account.address)} · view only</span><button className="btn light sm" onClick={leaveDemo}>Connect your own wallet</button></span>
             : account
             ? <span className="owner" title={account.address}>Owner · {short(account.address)}</span>
             : <span className="acts"><button className="btn blue sm" onClick={() => nav("/setup")}>Set up an account</button><button className="btn light sm" onClick={() => nav("/signin")}>Sign in</button></span>}

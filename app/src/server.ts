@@ -42,7 +42,7 @@ import {
   type Account,
   type ChainRecord,
 } from "./db.js";
-import { WIZARD_DEPOSITS } from "./shared/session.js";
+import { DEMO_ONLY, WIZARD_DEPOSITS } from "./shared/session.js";
 import { paymentAddress, paymentKeyHash, verifySignData } from "./verify.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -68,7 +68,7 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // Without it the request's own address is used, which suits loopback development only.
 // trustedProxyHeader names the header a proxy in front sets to the visitor's address; only
 // trust one that overwrites any value the visitor sent (Cloudflare's CF-Connecting-IP does).
-type Ctx = { config: AppConfig; db: ReturnType<typeof openDb>; publicOrigin: string | null; trustedProxyHeader: string | null; relay: Relay | null };
+type Ctx = { config: AppConfig; db: ReturnType<typeof openDb>; publicOrigin: string | null; trustedProxyHeader: string | null; relay: Relay | null; demoToken?: string };
 
 export function start(opts: { port: number; dbPath: string; config?: AppConfig; serveClient?: boolean; publicOrigin?: string; trustedProxyHeader?: string }): Promise<{ url: string; close: () => Promise<void> }> {
   const publicOrigin = opts.publicOrigin ? new URL(opts.publicOrigin) : null;
@@ -106,6 +106,8 @@ async function handle(ctx: Ctx, req: IncomingMessage, res: ServerResponse, serve
     // Only a signed-in owner's page reaches the chain through the server's key.
     if (!ctx.relay) return send(res, 404, { error: "Not found" });
     if (!currentAccount(ctx, req)) return send(res, 401, { error: "Sign in with your wallet" });
+    // The demo session needs no signature, so through the server's provider key it may only read.
+    if (isDemo(req) && req.method !== "GET") return send(res, 403, { error: DEMO_ONLY });
     ctx.relay(req, res, () => send(res, 404, { error: "Not found" }));
     return;
   }
@@ -181,10 +183,10 @@ async function api(ctx: Ctx, req: IncomingMessage, res: ServerResponse, path: st
   const account = currentAccount(ctx, req);
   if (!account) return send(res, 401, { error: "Sign in with your wallet" });
   // The demo wallet is shared by every visitor, so its session only reads.
-  if (isDemo(req) && req.method !== "GET") return send(res, 403, { error: DEMO_REFUSAL });
+  if (isDemo(req) && req.method !== "GET") return send(res, 403, { error: DEMO_ONLY });
   if (req.method === "GET" && path === "/api/me") return send(res, 200, accountView(account, isDemo(req)));
   if (req.method === "PATCH" && path === "/api/me") return patchMe(ctx, req, res, account);
-  if (req.method === "GET" && path === "/api/overview") return overview(ctx, res, account);
+  if (req.method === "GET" && path === "/api/overview") return overview(ctx, res, account, isDemo(req));
   if (req.method === "GET" && path === "/api/agents") return send(res, 200, { agents: listAgents(ctx.db, account.id).map(publicAgent) });
   if (req.method === "POST" && path === "/api/agents") return addAgent(ctx, req, res, account, url);
   if (req.method === "GET" && path === "/api/approvals") return send(res, 200, { approvals: listApprovals(ctx.db, account.id).map(publicApproval) });
@@ -290,7 +292,7 @@ async function session(ctx: Ctx, req: IncomingMessage, res: ServerResponse): Pro
 }
 
 const DEMO_PREFIX = "demo.";
-const DEMO_REFUSAL = "The demo wallet is view only. Connect your own wallet to sign and make changes.";
+const DEMO_COOKIE_MS = 60 * 60 * 1000;
 
 function isDemo(req: IncomingMessage): boolean {
   return cookie(req, "session")?.startsWith(DEMO_PREFIX) ?? false;
@@ -299,12 +301,21 @@ function isDemo(req: IncomingMessage): boolean {
 // Anyone may open the demo wallet, so its view leaves out the owner's email.
 function accountView(account: Account, demo: boolean) {
   const view = publicAccount(account);
-  return demo ? { ...view, email: null } : view;
+  return demo ? { ...view, email: null, demo: true } : view;
 }
 
 function demoSession(ctx: Ctx, res: ServerResponse): void {
   const raw = ctx.config.demoAddress;
   if (!raw) return send(res, 404, { error: "This server has no demo wallet" });
+  // Every visitor shares one demo session, so entering the demo never adds a session row per call.
+  const demoToken = ctx.demoToken;
+  // A visitor's cookie lasts an hour, so the shared session is reused only while an hour of it remains.
+  const sharedId = demoToken ? accountIdForSession(ctx.db, demoToken, Date.now() + DEMO_COOKIE_MS) : null;
+  const shared = sharedId ? accountById(ctx.db, sharedId) : null;
+  if (demoToken && shared) {
+    res.setHeader("set-cookie", `session=${demoToken}; ${cookieFlags(ctx)}; Max-Age=${DEMO_COOKIE_MS / 1000}`);
+    return send(res, 200, { account: accountView(shared, true), demo: true });
+  }
   const address = paymentAddress(raw);
   let account = accountByAddress(ctx.db, address);
   if (!account) {
@@ -312,14 +323,16 @@ function demoSession(ctx: Ctx, res: ServerResponse): void {
     insertAccount(ctx.db, account);
   }
   const token = DEMO_PREFIX + randomBytes(32).toString("hex");
+  ctx.demoToken = token;
   putSession(ctx.db, token, account.id, Date.now() + SESSION_MS);
-  res.setHeader("set-cookie", `session=${token}; ${cookieFlags(ctx)}; Max-Age=${SESSION_MS / 1000}`);
+  res.setHeader("set-cookie", `session=${token}; ${cookieFlags(ctx)}; Max-Age=${DEMO_COOKIE_MS / 1000}`);
   send(res, 200, { account: accountView(account, true), demo: true });
 }
 
 function signOut(ctx: Ctx, req: IncomingMessage, res: ServerResponse): void {
   const token = cookie(req, "session");
-  if (token) deleteSession(ctx.db, token);
+  // Leaving the demo clears only this visitor's cookie; the shared demo session stays for the others.
+  if (token && !token.startsWith(DEMO_PREFIX)) deleteSession(ctx.db, token);
   res.setHeader("set-cookie", `session=; ${cookieFlags(ctx)}; Max-Age=0`);
   send(res, 200, { ok: true });
 }
@@ -347,12 +360,12 @@ async function patchMe(ctx: Ctx, req: IncomingMessage, res: ServerResponse, acco
   send(res, 200, publicAccount(next));
 }
 
-async function overview(ctx: Ctx, res: ServerResponse, account: Account): Promise<void> {
+async function overview(ctx: Ctx, res: ServerResponse, account: Account, demo: boolean): Promise<void> {
   const record = readChain(ctx.db, account.id, networkKey(ctx));
   const protocol = readProtocol(ctx.db, networkKey(ctx));
   const open = listApprovals(ctx.db, account.id, "open");
   send(res, 200, {
-    account: publicAccount(account),
+    account: accountView(account, demo),
     chainWrites: ctx.config.chainWrites,
     reason: ctx.config.reason,
     protocol,
